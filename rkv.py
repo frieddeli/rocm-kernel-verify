@@ -37,6 +37,8 @@ LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
 MODULES = ["RKV/Expr.lean", "RKV/Spec/Coverage.lean"]
 
+VERSION = "0.1.0"
+
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
 
@@ -267,6 +269,8 @@ def _finish(report: dict, args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="rkv")
+    ap.add_argument("--version", action="version",
+                    version=f"rocm-kernel-verify {VERSION}")
     ap.add_argument("--timeout", type=int, default=900,
                     help="seconds allowed for one lean invocation")
     sub = ap.add_subparsers(dest="cmd", required=True)
