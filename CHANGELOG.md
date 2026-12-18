@@ -44,6 +44,42 @@ single launch goes through. One `native_decide` covers the family, and
 is broken costs one launch rather than all of them. The counterexample
 carries the member's label.
 
+### Added, P0-6 decides a lane conflict from the values
+- The KIR's `ldsStore` carries the stored value when the frontend can
+  translate it. P0-6 compares two lanes directly instead of reasoning about
+  their dependence: equal is a broadcast and passes, different is a **FAIL**
+  with both values in the brief.
+- `examples/lane-conflict/lane_int.hip`, `lane_same.hip` and `lane_fold.hip`
+  are the three new cases.
+
+`lane_fold.hip` is the one that matters. It stores `t / 1000`, which reads
+the lane id and is 0 for every lane of a 64-lane wavefront: the kernel the
+documentation cited to argue dependence cannot license a FAIL. The compiler
+folds it to `icmp ugt` plus `zext`, the slicer translates both, and P0-6
+now passes it by comparing the values. Judging it on its dependence would
+have called a correct kernel a fault, so comparison runs first and
+dependence is only a fallback that can grant a PASS.
+
+The six kernels in `examples/lane-conflict` now separate completely:
+
+| Kernel | Stores to one byte | Verdict |
+|---|---|---|
+| `lane_ok` | no, a byte each | PASS |
+| `lane_same` | `n` | PASS |
+| `lane_fold` | `t / 1000` | PASS |
+| `lane_uniform` | `(float)n` | PASS |
+| `lane_int` | `t` | FAIL |
+| `lane_conflict` | `(float)t` | UNDECIDED |
+
+`value` is the contract's one optional field. A value the slicer cannot
+translate is left out rather than refused, so a float store does not cost a
+kernel its other five verdicts, and P0-6 reads an absent value as unknown.
+
+The slicer marks a stored value in a pass of its own, before register slots
+are handed out. Marking it during emission leaves it without a slot;
+`lane_fold` is what caught that, because its value is in the slice for no
+other reason.
+
 ### Added, P0-6 proves a broadcast safe
 - A site where the stored value reads no lane id now **passes** instead of
   being reported. Every lane stores one thing, so the byte holds it
@@ -268,7 +304,7 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 323 tests, up from 199.
+- 334 tests, up from 199.
 - CI is 25 steps.
 
 ## 0.7.0 — 2026-12-18

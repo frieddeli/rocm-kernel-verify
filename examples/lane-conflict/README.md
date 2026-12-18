@@ -56,14 +56,16 @@ settle the verdict. `t / 1000` reads the lane id and is 0 for every lane of
 a 64-lane wavefront. What it does is tell you which way to look, which an
 UNDECIDED with no detail cannot.
 
-| What the lanes store | Verdict |
+| What is known about the stored value | Verdict |
 |---|---|
-| proved to read no lane id | PASS, a legal broadcast |
-| reads a lane id | UNDECIDED, with the dependence in the brief |
-| could not be told | UNDECIDED |
+| translated, and the two lanes are equal | PASS, a broadcast |
+| not translated, but reads no lane id | PASS, a broadcast |
+| translated, and the two lanes differ | FAIL, with both values |
+| not translated, and reads a lane id | UNDECIDED |
 
-A site proved lane-invariant is not reported at all: every lane stores one
-value, so the byte holds it whichever lane wins.
+P0-6 compares the values when it has them and falls back to their
+dependence when it does not. Comparing comes first, because dependence
+over-approximates difference.
 
 ## Two things the compiler settled
 
@@ -89,28 +91,59 @@ verdict  : PASS
   p0_6  PASS      P0-6 no two lanes write one LDS byte at one instruction
 ```
 
+## A conflict that is a fault
+
+`lane_int.hip` is `lane_conflict.hip` with an integer array, so the stored
+value is `t` itself and the slicer translates it. P0-6 then compares two
+lanes instead of reasoning about their dependence, and reports a fault with
+both values:
+
+```
+python3 rkv.py check --case examples/lane-conflict/lane_int.case.json
+```
+
+```
+verdict  : FAIL
+  p0_6  FAIL      P0-6 no two lanes write one LDS byte at one instruction
+        - counterexample: laneDiffers wg=(0,0,0) site=lane_int.hip:10#0
+          wi=(1,0,0) other=item0 epoch=0 lds=2 byte=0
+          stores 1 where item0 stored 0
+```
+
+Work item 1 stores 1 to the byte where work item 0 stored 0, at the same
+instruction, in the same wavefront. The hardware fixes no order between
+them, so the byte's contents are unspecified. `lane_same.hip` is the same
+kernel storing the argument `n` instead, and it passes: the values are
+compared and found equal.
+
 What counts as proof is narrow on purpose. The walk goes through
 conversions and stops at anything else. Arithmetic is left out: `fadd` is a
 function of its operands under the default floating-point environment, and
 nothing here has checked these kernels are compiled under one.
 
-## Why UNDECIDED and not FAIL
+## Why dependence is not enough
 
-Every lane writing the **same** value to one address is a legal broadcast,
-and that side is now proved rather than assumed: when the stored value
-reads no lane id, every lane stores one thing and the site passes.
+Reading a lane id is not the same as writing a different value.
+`lane_fold.hip` is the proof: `t / 1000` reads the lane id and is 0 for
+every lane of a 64-lane wavefront. Judging it on its dependence would call
+a correct kernel a fault.
 
-The other side is not symmetric. Reading a lane id is not the same as
-writing a different value. `t / 1000` reads the lane id and is 0 for every
-lane of a 64-lane wavefront, and `t & 0` folds to zero. Calling that a FAIL
-would blame a kernel that is correct, so it stays UNDECIDED with the
-dependence in the brief.
+```
+python3 rkv.py check --case examples/lane-conflict/lane_fold.case.json
+```
 
-Deciding it needs the values compared rather than their dependence: carry
-the stored value in the KIR when it is an integer the slicer can translate,
-and evaluate it per lane. `ldsStore` has a site, a pointer and a width, and
-no value operand, so that is a contract widening. Float stores would stay
-UNDECIDED even then, because numerics are out of scope.
+```
+  p0_6  PASS      P0-6 no two lanes write one LDS byte at one instruction
+```
+
+It passes because the values are compared, not their dependence. The
+compiler folds the division to `icmp samesign ugt i32 %3, 999` plus a
+`zext`, both of which the slicer translates, so P0-6 evaluates the store for
+each lane and finds the results equal.
+
+Dependence is the fallback for when the value cannot be translated, and it
+can only ever grant a PASS. `lane_conflict.hip` stores a float and reads a
+lane id, so neither answer is available and it stays UNDECIDED.
 
 ## Why it is opt-in
 

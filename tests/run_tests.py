@@ -1126,11 +1126,28 @@ def test_lane_dep() -> None:
 
 def test_broadcast() -> None:
     print("a proved broadcast is not a conflict (Lean)")
-    # All three write LDS from every lane. What separates them is whether
-    # the lanes write the same thing and whether they write the same byte.
-    want = {"lane_uniform": "PASS",     # one byte, one value: a broadcast
-            "lane_ok": "PASS",          # a byte each: no conflict at all
-            "lane_conflict": "UNDECIDED"}  # one byte, a lane-dependent value
+    # Six kernels that all write LDS from every lane. What separates them is
+    # whether the lanes write the same thing, and how well that is known.
+    want = {
+        # A byte each: no two lanes meet, so nothing to decide.
+        "lane_ok": "PASS",
+        # One byte. The values were compared and are equal.
+        "lane_same": "PASS",
+        # One byte. `t / 1000` reads the lane id, so dependence calls it
+        # varying, and it is 0 for every lane of a 64-lane wavefront. This
+        # is the case that shows why dependence cannot license a FAIL, and
+        # comparing the values decides it.
+        "lane_fold": "PASS",
+        # One byte. The value is a float the slicer cannot translate, but
+        # it reads no lane id, so every lane stores one thing.
+        "lane_uniform": "PASS",
+        # One byte. The values were compared and differ: the byte's
+        # contents are unspecified.
+        "lane_int": "FAIL",
+        # One byte. The value is a float the slicer cannot translate and it
+        # reads a lane id. Nothing here can decide it either way.
+        "lane_conflict": "UNDECIDED",
+    }
     for i, (stem, verdict) in enumerate(sorted(want.items())):
         case = ROOT / f"examples/lane-conflict/{stem}.case.json"
         r = run_rkv(case, f"B{i}")
@@ -1140,12 +1157,54 @@ def test_broadcast() -> None:
         check(f"{stem} passes P0-4", sv(r, "p0_4") == "PASS",
               sv(r, "p0_4"))
 
+    # The brief of a decided fault must carry both values. An operator who
+    # cannot see what the lanes stored cannot act on the finding.
+    r = run_rkv(ROOT / "examples/lane-conflict/lane_int.case.json", "B9")
+    notes = json.dumps(r["specs"]["p0_6"]["notes"])
+    check("the fault names both stored values",
+          "laneDiffers" in notes and "stored 0" in notes, notes)
+
     # The broadcast must be proved, not assumed. A site the frontend said
     # nothing about reads as unknown, so a missing entry is never a PASS.
-    sys.path.insert(0, str(ROOT))
-    import rkv
     check("an absent lane entry is not a broadcast",
           "unknown" in (ROOT / "lean/RKV/Kir.lean").read_text(), "")
+
+
+def test_stored_values() -> None:
+    print("the frontend records a stored value only when it can translate it")
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir
+    import slicing
+
+    def stores(stem: str) -> list[tuple[str, bool]]:
+        text = (ROOT / f"examples/lane-conflict/{stem}.gfx906.ll").read_text()
+        fn = llir.parse_module(text)[f"{stem}_kernel"]
+        kir = slicing.build_kir(fn, {0: "out", 1: "n"})
+        return [(st["lane"], st.get("value") is not None)
+                for b in kir["blocks"] for st in b["steps"]
+                if st["op"] == "ldsStore"]
+
+    # An integer store is translatable, so the value is recorded.
+    check("an integer store records its value",
+          stores("lane_int") == [("varying", True)], str(stores("lane_int")))
+    # A float store is not, and must not refuse the kernel: no other spec
+    # reads a stored value, so the store is kept without one.
+    check("a float store records no value",
+          stores("lane_conflict") == [("varying", False)],
+          str(stores("lane_conflict")))
+    # Dependence and value are recorded independently. `t / 1000` reads a
+    # lane id and is still translatable.
+    check("dependence and value are independent",
+          stores("lane_fold") == [("varying", True)],
+          str(stores("lane_fold")))
+
+    # The value must be marked before register slots are handed out. Marking
+    # it during emission leaves it without a slot, and `lane_fold` is the
+    # case that catches that: its value is in the slice for no other reason.
+    src = (ROOT / "frontend/slicing.py").read_text()
+    check("the value is marked before slots are assigned",
+          src.index("1b. Mark the value") < src.index("2. Give every needed"),
+          "the marking pass must come first")
 
 
 def test_tool_faults() -> None:
@@ -1417,6 +1476,7 @@ def main() -> int:
         test_families()
         test_lds_families()
         test_broadcast()
+        test_stored_values()
     # Its parse checks are cheap; only the Lean runs need the full suite.
     test_gfx12(fast=a.fast)
     test_targets()

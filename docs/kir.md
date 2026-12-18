@@ -112,9 +112,16 @@ Terminators: `{"t":"ret"}`, `{"t":"jmp","b":N}`, or
 | `gep` | `dst`, `base`, `idx`, `idxw`, `scale`, `off` | `base + idx*scale + off` |
 | `store` | `site`, `ptr`, `bytes` | records one global store |
 | `load` | `site`, `ptr`, `bytes` | records one global load |
-| `ldsStore` | `site`, `ptr`, `bytes` | records one LDS store |
+| `ldsStore` | `site`, `ptr`, `bytes`, `value` | records one LDS store |
 | `ldsLoad` | `site`, `ptr`, `bytes` | records one LDS load |
 | `barrier` | `site` | records one `s_barrier` |
+
+`value` is the stored value, and it is the one optional field in the
+contract. The frontend fills it in when it can translate the value and
+leaves it out when it cannot, which keeps a float store from costing a
+kernel its other verdicts. Only P0-6 reads it, to compare two lanes of one
+wavefront that write the same byte; an absent value reads as unknown, never
+as a guess.
 
 `bin` kinds: `add sub mul shl lshr ashr and or xor udiv sdiv urem srem
 smin smax umin umax`.

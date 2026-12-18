@@ -43,6 +43,12 @@ inductive RaceFinding where
       reported as undecided rather than as a fault. -/
   | laneConflict (wg : Ctx) (site : String) (c : Ctx) (other : Nat)
       (epoch : Nat) (buf off : Nat) (dep : LaneDep)
+  /-- Two lanes of one wavefront write one byte at one instruction, and the
+      values were compared and are different. Which lane wins is
+      unspecified, so the byte's contents are unspecified. This one is a
+      fault, not an open question. -/
+  | laneDiffers (wg : Ctx) (site : String) (c : Ctx) (other : Nat)
+      (epoch : Nat) (buf off : Nat) (mine theirs : BitVec 64)
   /-- The kernel ran more barriers than the spec made room for. -/
   | tooManyEpochs (c : Ctx) (epochs : Nat)
   /-- An LDS access landed outside the LDS the compiler declared. -/
@@ -61,6 +67,11 @@ def RaceFinding.brief : RaceFinding → String
       s!"wi=({c.lx},{c.ly},{c.lz}) other=item{o} " ++
       s!"epoch={ep} lds={b} byte={off} " ++
       s!"({dep.brief})"
+  | .laneDiffers wg s c o ep b off mine theirs =>
+      s!"laneDiffers wg=({wg.gx},{wg.gy},{wg.gz}) site={s} " ++
+      s!"wi=({c.lx},{c.ly},{c.lz}) other=item{o} " ++
+      s!"epoch={ep} lds={b} byte={off} " ++
+      s!"stores {mine.toNat} where item{o} stored {theirs.toNat}"
   | .tooManyEpochs c n => s!"tooManyEpochs {ctxBrief c} epochs={n}"
   | .outsideLds s c b off by_ =>
       s!"outsideLds site={s} {ctxBrief c} lds={b} off={off} bytes={by_}"
@@ -153,11 +164,18 @@ structure LaneShadow where
   site : Array Nat
   item : Array Nat
   wave : Array Nat
+  /-- What the last lane stored, when the frontend could translate it.
+      `none` means nothing was recorded, so a byte no lane has written
+      never compares equal to one that has. The whole value is kept, buffer
+      tag included: the same number in two different buffers is two
+      different things. -/
+  val  : Array (Option Val)
   deriving Inhabited
 
 def LaneShadow.empty (cells : Nat) : LaneShadow :=
   { site := Array.replicate cells 0, item := Array.replicate cells 0,
-    wave := Array.replicate cells 0 }
+    wave := Array.replicate cells 0,
+    val  := Array.replicate cells none }
 
 /-- Walk one work item's writes and fold them into the lane shadow. -/
 def scanLanes (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
@@ -190,14 +208,30 @@ def scanLanes (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
           -- the same thing and the byte holds it whichever lane wins: a
           -- legal broadcast, and nothing to report.
           if sh.site[i]! == e.site + 1 && sh.wave[i]! == wave + 1
-              && sh.item[i]! != item + 1
-              && laneDepOf k e.site != .invariant then
-            return .error (.laneConflict wg (siteName k e.site) c
-                            (sh.item[i]! - 1) epoch e.buf (off + d)
-                            (laneDepOf k e.site))
+              && sh.item[i]! != item + 1 then
+            -- Two lanes of one wavefront on one byte at one instruction.
+            -- Three answers, in order of how much is known.
+            match e.val, sh.val[i]! with
+            | some mine, some theirs =>
+                -- Both values were translated, so they can be compared
+                -- rather than guessed at. Equal is a broadcast and fine;
+                -- different means the byte's contents are unspecified.
+                if mine != theirs then
+                  return .error (.laneDiffers wg (siteName k e.site) c
+                                  (sh.item[i]! - 1) epoch e.buf (off + d)
+                                  mine.v theirs.v)
+            | _, _ =>
+                -- At least one value is unknown. A store proved to read no
+                -- lane id is still a broadcast: every lane stores one
+                -- thing, whatever it is.
+                if laneDepOf k e.site != .invariant then
+                  return .error (.laneConflict wg (siteName k e.site) c
+                                  (sh.item[i]! - 1) epoch e.buf (off + d)
+                                  (laneDepOf k e.site))
           sh := { site := sh.site.set! i (e.site + 1),
                   item := sh.item.set! i (item + 1),
-                  wave := sh.wave.set! i (wave + 1) }
+                  wave := sh.wave.set! i (wave + 1),
+                  val  := sh.val.set! i e.val }
     return .ok sh
 
 /-- Run every work item of every workgroup. Return the first race, if any. -/

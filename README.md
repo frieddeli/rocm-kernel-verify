@@ -518,15 +518,14 @@ Not done, in order:
    in those words. Proving a spec for every `n` needs a symbolic argument
    per kernel rather than a decision per launch, which would change what the
    tool is. See "Launch families" in `docs/specs.md`.
-2. A **FAIL** on a lane write conflict. P0-6 proves the safe side: when the
-   stored value reads no lane id, every lane stores one thing and the byte
-   holds it whichever lane wins, so a broadcast passes rather than being
-   called inconclusive. The unsafe side stays UNDECIDED, because dependence
-   over-approximates difference: `t / 1000` reads the lane id while being 0
-   for every lane of a 64-lane wavefront, so reading one cannot license a
-   FAIL. That needs the values compared rather than their dependence, which
-   means carrying the stored value in the KIR, and float stores would stay
-   UNDECIDED even then because numerics are out of scope.
+2. A verdict on a lane write conflict whose stored value is a **float**.
+   P0-6 decides the integer case both ways: it compares what two lanes
+   store, passes them when equal and fails them when they differ, and it
+   passes a store that reads no lane id whatever its type. A float value is
+   not translated, so when it also reads a lane id nothing here can decide
+   it, and the site stays UNDECIDED with the dependence in its brief.
+   Deciding that needs floating-point semantics, which are out of scope:
+   this tool reasons about addresses and ordering, not numerics.
    A kernel that passes data between lanes at different instructions also
    has to stop the compiler reordering the accesses, with
    `__builtin_amdgcn_wave_barrier()` or a volatile access, and no spec here

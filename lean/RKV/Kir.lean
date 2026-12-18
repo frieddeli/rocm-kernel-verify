@@ -44,7 +44,10 @@ inductive Step where
   | load    (site : Nat) (ptr : Opd) (bytes : Nat)
   /-- `s_barrier`: a workgroup-wide rendezvous. -/
   | barrier  (site : Nat)
-  | ldsStore (site : Nat) (ptr : Opd) (bytes : Nat)
+  /-- `val` is the stored value when the frontend could translate it. P0-6
+      compares two lanes' values with it; nothing else reads it, and a
+      value the frontend left out is `none` rather than a guess. -/
+  | ldsStore (site : Nat) (ptr : Opd) (bytes : Nat) (val : Option Opd)
   | ldsLoad  (site : Nat) (ptr : Opd) (bytes : Nat)
   deriving Repr, Inhabited
 
@@ -122,6 +125,9 @@ structure Event where
   buf   : Nat
   off   : BitVec 64
   bytes : Nat
+  /-- What was stored, for an LDS store whose value the frontend could
+      translate. `none` everywhere else. -/
+  val   : Option Val := none
   deriving Repr, Inhabited, DecidableEq
 
 inductive Err where
@@ -195,24 +201,25 @@ def runStep (c : Ctx) (blk : Nat) (st : St) : Step → Except Err St
       let p := rd st.regs ptr
       if p.buf == 0 then .error (.storeToInteger site)
       else .ok { st with
-                 ev := st.ev.push ⟨.store, site, p.buf - 1, p.v, bytes⟩ }
+                 ev := st.ev.push ⟨.store, site, p.buf - 1, p.v, bytes, none⟩ }
   | .load site ptr bytes =>
       let p := rd st.regs ptr
       if p.buf == 0 then .error (.storeToInteger site)
       else .ok { st with
-                 ev := st.ev.push ⟨.load, site, p.buf - 1, p.v, bytes⟩ }
+                 ev := st.ev.push ⟨.load, site, p.buf - 1, p.v, bytes, none⟩ }
   | .barrier site =>
-      .ok { st with ev := st.ev.push ⟨.barrier, site, 0, 0, 0⟩ }
-  | .ldsStore site ptr bytes =>
+      .ok { st with ev := st.ev.push ⟨.barrier, site, 0, 0, 0, none⟩ }
+  | .ldsStore site ptr bytes val =>
       let p := rd st.regs ptr
       if p.buf == 0 then .error (.storeToInteger site)
       else .ok { st with
-                 ev := st.ev.push ⟨.ldsStore, site, p.buf - 1, p.v, bytes⟩ }
+                 ev := st.ev.push ⟨.ldsStore, site, p.buf - 1, p.v, bytes,
+                                   val.map (rd st.regs)⟩ }
   | .ldsLoad site ptr bytes =>
       let p := rd st.regs ptr
       if p.buf == 0 then .error (.storeToInteger site)
       else .ok { st with
-                 ev := st.ev.push ⟨.ldsLoad, site, p.buf - 1, p.v, bytes⟩ }
+                 ev := st.ev.push ⟨.ldsLoad, site, p.buf - 1, p.v, bytes, none⟩ }
 
 /-- Run one block. Returns the next state, or the events when the kernel
     returned. -/

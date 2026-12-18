@@ -346,3 +346,59 @@ bug and found the same way. And a family brief reads `n=16: laneConflict`,
 so deciding on the first token saw the member label and turned P0-6's
 UNDECIDED into a FAIL, blaming a kernel for exactly what the tool cannot
 judge.
+
+## P0-6 decides a lane conflict from the values, not their dependence
+
+The previous step reported whether a conflicting store reads a lane id and
+acted on neither answer. Two steps closed that.
+
+**Step 1, the safe side.** A store proved to read no lane id now passes:
+every lane stores one thing, so the byte holds it whichever lane wins. The
+walk goes through conversions, which are plain functions of their operands,
+and stops at everything else. Arithmetic is deliberately absent, because
+`fadd` is a function of its operands only under a floating-point environment
+nothing here has checked. The suite asserts `fadd` is not on the list.
+
+**Step 2, the verdict.** The KIR's `ldsStore` gained a `value` field, so
+P0-6 compares two lanes instead of reasoning about their dependence. Equal
+is a broadcast. Different is a FAIL, with both values in the brief.
+
+Three kernels were compiled on the cluster for it:
+
+| Kernel | Stores | Verdict | Decided by |
+|---|---|---|---|
+| `lane_int` | `t` | FAIL | values differ |
+| `lane_same` | `n` | PASS | values equal |
+| `lane_fold` | `t / 1000` | PASS | values equal |
+
+`lane_fold` is the point of the exercise. It is the kernel the documentation
+cited to argue dependence cannot license a FAIL: it reads the lane id and is
+0 for every lane of a 64-lane wavefront. The compiler folds it to
+`icmp samesign ugt` plus `zext`, both translatable, so comparing the values
+decides it correctly. Judging it on its dependence would have blamed a
+correct kernel. Comparison therefore runs first, and dependence is only a
+fallback that can grant a PASS.
+
+Two faults were found and fixed while building it.
+
+The first was mine to start with: the stored value was marked during the
+emission pass, which runs after register slots are handed out, so a value
+not already in the slice got no slot and `opd` refused it. `lane_int` hid
+this, because its value is the work-item id and was in the slice anyway.
+`lane_fold` exposed it. The marking now runs in a pass of its own before
+slots are assigned, and the suite asserts that order.
+
+The second was a false lead worth recording. The value looked untranslatable
+and `icmp samesign` resembled the earlier `zext nneg` parser gap, so I
+checked whether `samesign` was being read as the predicate. It was not:
+`samesign` was already in the noise list and the predicate parsed as `ugt`.
+Checking took one command and stopped me rewriting a parser that was right.
+
+A value the slicer cannot translate is left out rather than refused, so a
+float store still gets its other five verdicts. `lane_conflict` stores a
+float and reads a lane id, so neither answer is available and it stays
+UNDECIDED: the one case left, and it needs floating-point semantics, which
+are out of scope.
+
+334 tests. CI is 25 steps, with the two lane steps merged into one that
+checks all six kernels and asserts P0-4 still passes every one of them.

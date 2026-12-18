@@ -89,6 +89,10 @@ class Slicer:
         self.bidx = {l: i for i, l in enumerate(self.order)}
         self.needed: set[str] = set()
         self.reg_index: dict[str, int] = {}
+        # LDS store instruction id -> the token it stores, for the stores
+        # whose value the slicer could translate. P0-6 compares two lanes
+        # with it; an absent entry means the value is not known.
+        self.lds_values: dict[int, str] = {}
         self.refusals: list[dict] = []
         # Loads whose address could not be sliced. These disable the bounds
         # spec, but they do not disable the coverage spec, which never looks
@@ -469,6 +473,22 @@ class Slicer:
             site_of[id(ins)] = len(site_names)
             site_names.append(name_of(ins, "S"))
 
+        # 1b. Mark the value each kept LDS store writes, where it can be
+        #     translated. This has to run before the next step, which hands
+        #     out register slots: a value marked after that has no slot and
+        #     cannot be emitted. A value that cannot be translated is left
+        #     out and the kernel is still accepted, because only P0-6 reads
+        #     a stored value and it treats an absent one as unknown.
+        for label in self.order:
+            for ins in fn.blocks[label].instrs:
+                if ins.op != "store" or id(ins) not in self.kept_lds:
+                    continue
+                try:
+                    self.mark(ins.args[0])
+                except Refusal:
+                    continue
+                self.lds_values[id(ins)] = ins.args[0]
+
         # 2. Give every needed value a register index. Parameters come first,
         #    so the case file can bind them by position. LDS buffers follow.
         for p in fn.params:
@@ -517,6 +537,12 @@ class Slicer:
                             # P0-6 needs this to tell a legal broadcast
                             # from an unordered write.
                             step["lane"] = self.lane_dep(ins.args[0])
+                            # And the value itself when step 1b could
+                            # translate it, so two lanes can be compared
+                            # rather than only their dependence.
+                            tok = self.lds_values.get(id(ins))
+                            if tok is not None:
+                                step["value"] = self.opd(tok)
                         steps.append(step)
                     continue
                 if ins.op == "load" and id(ins) in self.kept_loads:

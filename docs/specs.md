@@ -374,24 +374,47 @@ because the question is about the graph rather than about the instruction:
 `uitofp i32 %tx to float` cannot be translated and carries the lane id
 straight through.
 
-The two directions are not symmetric.
+P0-6 decides such a site from what is known about the stored value, and it
+takes the two in order of strength.
 
-**Lane-invariant settles it.** If every lane stores one value to one byte,
-the byte holds that value whichever lane wins. P0-6 passes such a site
-rather than reporting it, so a legal broadcast is proved safe instead of
-being called inconclusive. `examples/lane-conflict/lane_uniform.hip` is one.
+**The values themselves, when the frontend could translate them.** Two lanes
+are then compared rather than guessed at. Equal is a broadcast and passes.
+Different means the byte's contents are unspecified, and that is a FAIL with
+both values in the brief. This is the only place in the tool where a lane
+conflict becomes a fault.
 
-**Lane-varying does not.** Dependence over-approximates difference:
-`t / 1000` reads the lane id and is 0 for every lane of a 64-lane wavefront,
-so a FAIL on dependence alone would blame correct kernels. That site stays
-UNDECIDED, with the dependence in the brief so a reader knows which way to
-look.
+**Their dependence otherwise.** A value that reads no lane id is the same in
+every lane whatever it is, so the site passes. A value that reads one
+settles nothing, and the site stays UNDECIDED with the dependence in its
+brief.
 
-What counts as proof here is narrow on purpose. The walk goes through
+The order matters, because dependence over-approximates difference.
+`t / 1000` reads the lane id and is 0 for every lane of a 64-lane
+wavefront. `examples/lane-conflict/lane_fold.hip` is exactly that kernel,
+and the compiler folds it to `icmp ugt` plus `zext`, which the slicer
+translates: the values are compared, found equal, and the site passes.
+Judging it on its dependence would have called a correct kernel a fault.
+
+So the kernels in `examples/lane-conflict` divide like this:
+
+| Kernel | Stores to one byte | Verdict | Decided by |
+|---|---|---|---|
+| `lane_ok` | no, a byte each | PASS | no conflict to judge |
+| `lane_same` | `n` | PASS | values compared, equal |
+| `lane_fold` | `t / 1000` | PASS | values compared, equal |
+| `lane_uniform` | `(float)n` | PASS | reads no lane id |
+| `lane_int` | `t` | FAIL | values compared, differ |
+| `lane_conflict` | `(float)t` | UNDECIDED | neither answer available |
+
+What counts as lane-invariant is narrow on purpose. The walk goes through
 conversions, which are plain functions of their operands, and stops at
 anything else. Arithmetic is left out: `fadd` is a function of its operands
 under the default floating-point environment, and nothing here has checked
 these kernels are compiled under one, so it is not assumed.
+
+A stored value the slicer cannot translate is left out rather than refused.
+Only P0-6 reads one, and it treats an absent value as unknown, so a float
+store does not cost a kernel its other five verdicts.
 
 Two compiles bounded the case:
 

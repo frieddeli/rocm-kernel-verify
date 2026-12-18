@@ -49,9 +49,17 @@ def _step(s: dict) -> str:
                 f"{int(s['bytes'])}")
     if op == "barrier":
         return f".barrier {int(s['site'])}"
-    if op in ("ldsStore", "ldsLoad"):
-        return (f".{op} {int(s['site'])} {_opd(s['ptr'])} "
+    if op == "ldsLoad":
+        return (f".ldsLoad {int(s['site'])} {_opd(s['ptr'])} "
                 f"{int(s['bytes'])}")
+    if op == "ldsStore":
+        # The stored value when the frontend could translate it, so P0-6 can
+        # compare two lanes rather than only their dependence. `none` where
+        # it could not: that is not a guess, and P0-6 reads it as one.
+        val = ("none" if s.get("value") is None
+               else f"(some {_opd(s['value'])})")
+        return (f".ldsStore {int(s['site'])} {_opd(s['ptr'])} "
+                f"{int(s['bytes'])} {val}")
     dst = int(s["dst"])
     if op == "sym":
         sym = _SYM.get(s["sym"])
