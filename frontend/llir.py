@@ -1,0 +1,575 @@
+"""Parse the subset of AMDGPU LLVM IR that rocm-kernel-verify needs.
+
+The parser is deliberately small and strict. It records every instruction.
+It does not try to understand every instruction. An instruction it does not
+model becomes an `Instr` with `op == "opaque"`. The slicer refuses a case when
+an address or a predicate depends on an opaque instruction, so an unmodelled
+instruction can never produce a wrong verdict. It can only produce a refusal.
+
+Derived from the design of facebookresearch/lean_kernel_verify (MIT).
+No code was copied; the PTX frontend there has no AMDGPU counterpart.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+
+class ParseError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- data model
+
+
+@dataclass
+class Param:
+    idx: int
+    reg: str
+    ty: str  # "ptr", "i1", "i8", "i16", "i32", "i64", "float", "double"
+    addrspace: int | None = None
+    name: str | None = None  # filled in from the case file
+
+
+@dataclass
+class Instr:
+    dst: str | None
+    op: str
+    args: list[str] = field(default_factory=list)
+    attrs: dict[str, object] = field(default_factory=dict)
+    raw: str = ""
+    line: int = 0
+    block: str = ""
+
+
+@dataclass
+class Block:
+    label: str
+    instrs: list[Instr] = field(default_factory=list)
+    term: Instr | None = None
+    preds: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Function:
+    name: str
+    params: list[Param]
+    blocks: dict[str, Block]
+    order: list[str]
+    # Debug metadata, empty when the IR was built without line tables.
+    dbg_line: dict[int, int] = field(default_factory=dict)
+    source_file: str | None = None
+
+    @property
+    def entry(self) -> str:
+        return self.order[0]
+
+    def line_of(self, instr: Instr) -> int | None:
+        """Source line of an instruction, when the IR carries line tables."""
+        d = instr.attrs.get("dbg")
+        if d is None:
+            return None
+        return self.dbg_line.get(int(d))
+
+
+# ------------------------------------------------------------------ helpers
+
+_INT_TY = re.compile(r"^i(\d+)$")
+
+
+def int_width(ty: str) -> int | None:
+    m = _INT_TY.match(ty)
+    return int(m.group(1)) if m else None
+
+
+def split_top(s: str, sep: str = ",") -> list[str]:
+    """Split on `sep` at nesting depth zero. Honours () [] {} <> and quotes."""
+    out, depth, cur, quote = [], 0, [], False
+    openers, closers = "([{<", ")]}>"
+    for ch in s:
+        if quote:
+            cur.append(ch)
+            if ch == '"':
+                quote = False
+            continue
+        if ch == '"':
+            quote = True
+            cur.append(ch)
+        elif ch in openers:
+            depth += 1
+            cur.append(ch)
+        elif ch in closers:
+            depth -= 1
+            cur.append(ch)
+        elif ch == sep and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        out.append(tail)
+    return out
+
+
+def strip_metadata(s: str) -> str:
+    """Drop trailing `, !tbaa !13` style metadata from an instruction."""
+    parts = split_top(s)
+    keep = [p for p in parts if not p.lstrip().startswith("!")]
+    return ", ".join(keep)
+
+
+# Attributes that carry no semantics for address reasoning.
+_NOISE = {
+    "nsw", "nuw", "exact", "disjoint", "samesign", "inbounds", "noundef",
+    "noalias", "readonly", "writeonly", "nonnull", "dereferenceable",
+    "align", "tail", "musttail", "notail", "contract", "fast", "nnan",
+    "ninf", "nsz", "arcp", "afn", "reassoc", "local_unnamed_addr", "poison",
+    "immarg", "returned", "signext", "zeroext", "range", "captures",
+}
+
+
+def _drop_noise(tokens: list[str]) -> list[str]:
+    out = []
+    for t in tokens:
+        base = t.split("(")[0]
+        if base in _NOISE:
+            continue
+        out.append(t)
+    return out
+
+
+def _operand(tok: str) -> str:
+    """Normalise one operand token to a register, a literal or a symbol."""
+    tok = tok.strip()
+    if tok.startswith("%") or tok.startswith("@"):
+        return tok
+    return tok
+
+
+# ------------------------------------------------------------------- parsing
+
+_DEFINE = re.compile(r"^define\s.*?@([A-Za-z0-9_.$]+)\s*\((.*)\)\s*[^)]*\{\s*$")
+_LABEL = re.compile(r"^([A-Za-z0-9_.$]+):(?:\s*;\s*preds\s*=\s*(.*))?$")
+_ASSIGN = re.compile(r"^(%[A-Za-z0-9_.$]+)\s*=\s*(.*)$")
+
+
+def _parse_params(sig: str) -> list[Param]:
+    params: list[Param] = []
+    for i, raw in enumerate(split_top(sig)):
+        if not raw:
+            continue
+        toks = raw.split()
+        reg = next((t for t in reversed(toks) if t.startswith("%")), None)
+        if reg is None:
+            raise ParseError(f"parameter {i} has no register: {raw!r}")
+        ty = toks[0]
+        asp = None
+        m = re.search(r"addrspace\((\d+)\)", raw)
+        if m:
+            asp = int(m.group(1))
+        params.append(Param(idx=i, reg=reg, ty=ty, addrspace=asp))
+    return params
+
+
+def _parse_gep(body: str, instr: Instr) -> None:
+    """getelementptr [inbounds] <ty>, ptr addrspace(N) <base>, <ity> <idx>"""
+    rest = body[len("getelementptr"):].strip()
+    toks = rest.split()
+    while toks and toks[0].split("(")[0] in _NOISE:
+        toks.pop(0)
+    rest = " ".join(toks)
+    parts = split_top(rest)
+    if len(parts) < 2:
+        raise ParseError(f"gep with too few operands: {instr.raw!r}")
+
+    elem_ty = parts[0].strip()
+    instr.attrs["elem_bytes"] = _ty_bytes(elem_ty)
+
+    base_part = parts[1].strip()
+    m = re.search(r"addrspace\((\d+)\)", base_part)
+    instr.attrs["addrspace"] = int(m.group(1)) if m else 0
+    base_tok = base_part.split()[-1]
+    if "getelementptr" in base_part:
+        # Nested constant gep: base is a constant offset from a global symbol.
+        # Take the parenthesis that follows the inner `getelementptr`, not the
+        # one inside `addrspace(N)`.
+        gi = base_part.index("getelementptr")
+        oi = base_part.index("(", gi)
+        inner = base_part[oi + 1: base_part.rindex(")")]
+        ip = split_top(inner)
+        sym = next((p.split()[-1] for p in ip if "@" in p), None)
+        off = None
+        for p in ip:
+            t = p.split()
+            if t and int_width(t[0]) and t[-1].lstrip("-").isdigit():
+                off = int(t[-1])
+        if sym is None or off is None:
+            raise ParseError(f"nested gep not understood: {instr.raw!r}")
+        instr.attrs["base_sym"] = sym
+        instr.attrs["base_const"] = off * _ty_bytes(ip[0].split()[0])
+        base_tok = sym
+    instr.args.append(_operand(base_tok))
+
+    idx_part = parts[2].strip() if len(parts) > 2 else None
+    if idx_part is None:
+        instr.args.append("0")
+        instr.attrs["index_width"] = 64
+    else:
+        it = idx_part.split()
+        w = int_width(it[0])
+        if w is None:
+            raise ParseError(f"gep index type {it[0]!r}: {instr.raw!r}")
+        instr.attrs["index_width"] = w
+        instr.args.append(_operand(it[-1]))
+    if len(parts) > 3:
+        raise ParseError(f"multi-index gep not supported: {instr.raw!r}")
+
+
+_TY_BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "float": 4, "double": 8,
+             "half": 2, "ptr": 8}
+
+
+def _ty_bytes(ty: str) -> int:
+    ty = ty.strip()
+    if ty in _TY_BYTES:
+        return _TY_BYTES[ty]
+    m = re.match(r"^\[\s*(\d+)\s*x\s*(.+?)\s*\]$", ty)
+    if m:
+        return int(m.group(1)) * _ty_bytes(m.group(2))
+    raise ParseError(f"unknown type width: {ty!r}")
+
+
+_BIN = {
+    "add", "sub", "mul", "shl", "lshr", "ashr", "and", "or", "xor",
+    "udiv", "sdiv", "urem", "srem",
+}
+_CAST = {"zext", "sext", "trunc", "ptrtoint", "inttoptr", "bitcast"}
+
+_INTRINSIC_ID = {
+    "llvm.amdgcn.workgroup.id.x": "bx",
+    "llvm.amdgcn.workgroup.id.y": "by",
+    "llvm.amdgcn.workgroup.id.z": "bz",
+    "llvm.amdgcn.workitem.id.x": "tx",
+    "llvm.amdgcn.workitem.id.y": "ty",
+    "llvm.amdgcn.workitem.id.z": "tz",
+}
+_INTRINSIC_BIN = {"smin": "smin", "smax": "smax", "umin": "umin",
+                  "umax": "umax"}
+
+
+def _parse_call(body: str, instr: Instr) -> None:
+    m = re.search(r"@([A-Za-z0-9_.$]+)", body)
+    if not m:
+        instr.op = "opaque"
+        return
+    fn = m.group(1)
+    if fn in _INTRINSIC_ID:
+        instr.op = "id"
+        instr.attrs["which"] = _INTRINSIC_ID[fn]
+        return
+    base = re.sub(r"^llvm\.", "", fn)
+    base = re.sub(r"\.i\d+$", "", base)
+    if base in _INTRINSIC_BIN:
+        instr.op = "bin"
+        instr.attrs["kind"] = _INTRINSIC_BIN[base]
+        arglist = body[body.index("(") + 1: body.rindex(")")]
+        for p in split_top(arglist):
+            t = p.split()
+            instr.args.append(_operand(t[-1]))
+        w = int_width(body.split()[-2]) if False else None
+        return
+    if fn == "llvm.amdgcn.s.barrier":
+        instr.op = "barrier"
+        return
+    instr.op = "opaque"
+    instr.attrs["callee"] = fn
+
+
+def _parse_instr(text: str, lineno: int, block: str) -> Instr:
+    raw = text
+    text = strip_metadata(text.strip())
+    instr = Instr(dst=None, op="opaque", raw=raw.strip(), line=lineno,
+                  block=block)
+    md = re.search(r"!dbg !(\d+)", raw)
+    if md:
+        instr.attrs["dbg"] = int(md.group(1))
+
+    m = _ASSIGN.match(text)
+    body = text
+    if m:
+        instr.dst = m.group(1)
+        body = m.group(2).strip()
+
+    toks = body.split()
+    if not toks:
+        instr.op = "nop"
+        return instr
+    head = toks[0]
+
+    if head == "tail" or head == "musttail" or head == "notail":
+        toks = toks[1:]
+        body = " ".join(toks)
+        head = toks[0] if toks else ""
+
+    if head == "call":
+        _parse_call(body, instr)
+        if instr.op == "bin":
+            # width comes from the return type: `call i32 @llvm.smin.i32(...)`
+            for t in toks[1:]:
+                w = int_width(t)
+                if w:
+                    instr.attrs["width"] = w
+                    break
+        return instr
+
+    if head == "getelementptr":
+        instr.op = "gep"
+        _parse_gep(body, instr)
+        return instr
+
+    if head in _BIN:
+        rest = _drop_noise(toks[1:])
+        if not rest:
+            raise ParseError(f"binary op without type: {raw!r}")
+        w = int_width(rest[0])
+        if w is None:
+            instr.op = "opaque"
+            return instr
+        instr.op = "bin"
+        instr.attrs["kind"] = head
+        instr.attrs["width"] = w
+        ops = split_top(" ".join(rest[1:]))
+        if len(ops) != 2:
+            raise ParseError(f"binary op needs 2 operands: {raw!r}")
+        instr.args = [_operand(ops[0]), _operand(ops[1])]
+        return instr
+
+    if head in _CAST:
+        # `zext i32 %14 to i64`
+        mm = re.match(r"^\w+\s+(\S+)\s+(\S+)\s+to\s+(\S+)$", body)
+        if not mm:
+            instr.op = "opaque"
+            return instr
+        src_ty, val, dst_ty = mm.group(1), mm.group(2), mm.group(3)
+        if head in ("bitcast", "ptrtoint", "inttoptr"):
+            instr.op = "copy"
+            instr.args = [_operand(val)]
+            return instr
+        fw, tw = int_width(src_ty), int_width(dst_ty)
+        if fw is None or tw is None:
+            instr.op = "opaque"
+            return instr
+        instr.op = "cast"
+        instr.attrs["kind"] = head
+        instr.attrs["from"] = fw
+        instr.attrs["to"] = tw
+        instr.args = [_operand(val)]
+        return instr
+
+    if head == "icmp":
+        rest = _drop_noise(toks[1:])
+        pred = rest[0]
+        w = int_width(rest[1]) if len(rest) > 1 else None
+        if w is None:
+            # pointer comparison
+            instr.op = "opaque"
+            return instr
+        instr.op = "icmp"
+        instr.attrs["pred"] = pred
+        instr.attrs["width"] = w
+        ops = split_top(" ".join(rest[2:]))
+        if len(ops) != 2:
+            raise ParseError(f"icmp needs 2 operands: {raw!r}")
+        instr.args = [_operand(ops[0]), _operand(ops[1])]
+        return instr
+
+    if head == "select":
+        parts = split_top(body[len("select"):].strip())
+        if len(parts) != 3:
+            instr.op = "opaque"
+            return instr
+        w = int_width(parts[1].split()[0])
+        instr.op = "select"
+        instr.attrs["width"] = w if w else 0
+        instr.args = [_operand(parts[0].split()[-1]),
+                      _operand(parts[1].split()[-1]),
+                      _operand(parts[2].split()[-1])]
+        return instr
+
+    if head == "phi":
+        rest = _drop_noise(toks[1:])
+        w = int_width(rest[0]) if rest else None
+        instr.op = "phi"
+        instr.attrs["width"] = w if w else 0
+        instr.attrs["is_ptr"] = (rest[0] == "ptr") if rest else False
+        for p in split_top(" ".join(rest[1:])):
+            mm = re.match(r"^\[\s*(\S+)\s*,\s*(\S+)\s*\]$", p.strip())
+            if not mm:
+                raise ParseError(f"phi arm not understood: {p!r} in {raw!r}")
+            instr.args.append(_operand(mm.group(1)))
+            instr.attrs.setdefault("from", []).append(
+                mm.group(2).lstrip("%"))
+        return instr
+
+    if head == "store":
+        parts = split_top(body[len("store"):].strip())
+        if len(parts) < 2:
+            raise ParseError(f"store needs 2 operands: {raw!r}")
+        vt = parts[0].split()
+        pt = parts[1].split()
+        instr.op = "store"
+        instr.attrs["value_ty"] = vt[0]
+        instr.attrs["bytes"] = _ty_bytes(vt[0])
+        mm = re.search(r"addrspace\((\d+)\)", parts[1])
+        instr.attrs["addrspace"] = int(mm.group(1)) if mm else 0
+        instr.args = [_operand(vt[-1]), _operand(pt[-1])]
+        return instr
+
+    if head == "load":
+        parts = split_top(body[len("load"):].strip())
+        instr.op = "load"
+        if parts:
+            instr.attrs["value_ty"] = parts[0].split()[0]
+        if len(parts) > 1:
+            mm = re.search(r"addrspace\((\d+)\)", parts[1])
+            instr.attrs["addrspace"] = int(mm.group(1)) if mm else 0
+            instr.args = [_operand(parts[1].split()[-1])]
+        return instr
+
+    if head == "br":
+        instr.op = "br"
+        rest = split_top(body[len("br"):].strip())
+        if len(rest) == 1:
+            instr.attrs["kind"] = "jmp"
+            instr.attrs["dest"] = rest[0].split()[-1].lstrip("%")
+        else:
+            instr.attrs["kind"] = "cond"
+            instr.args = [_operand(rest[0].split()[-1])]
+            instr.attrs["then"] = rest[1].split()[-1].lstrip("%")
+            instr.attrs["else"] = rest[2].split()[-1].lstrip("%")
+        return instr
+
+    if head in ("ret", "unreachable"):
+        instr.op = "ret"
+        return instr
+
+    if head in ("fence", "nop"):
+        instr.op = "fence"
+        return instr
+
+    if head == "switch":
+        instr.op = "switch"  # unsupported terminator; slicer will refuse
+        return instr
+
+    instr.op = "opaque"
+    return instr
+
+
+_DILOC = re.compile(
+    r"^!(\d+)\s*=\s*!DILocation\(\s*line:\s*(\d+)")
+_DIFILE = re.compile(r'^!\d+\s*=\s*!DIFile\(filename:\s*"([^"]*)"')
+
+
+def _parse_debug(text: str) -> tuple[dict[int, int], str | None]:
+    """Read `!N = !DILocation(line: L, ...)` and the first DIFile name."""
+    lines_by_id: dict[int, int] = {}
+    fname: str | None = None
+    for s in text.splitlines():
+        s = s.strip()
+        if not s.startswith("!"):
+            continue
+        m = _DILOC.match(s)
+        if m:
+            lines_by_id[int(m.group(1))] = int(m.group(2))
+            continue
+        if fname is None:
+            mf = _DIFILE.match(s)
+            if mf:
+                fname = mf.group(1)
+    return lines_by_id, fname
+
+
+def parse_module(text: str) -> dict[str, Function]:
+    """Parse every `define`d function body in an .ll file."""
+    funcs: dict[str, Function] = {}
+    dbg_line, src_file = _parse_debug(text)
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = _DEFINE.match(lines[i].strip())
+        if not m:
+            i += 1
+            continue
+        name, sig = m.group(1), m.group(2)
+        params = _parse_params(sig)
+        blocks: dict[str, Block] = {}
+        order: list[str] = []
+        cur = Block(label="0")
+        blocks["0"] = cur
+        order.append("0")
+        i += 1
+        while i < len(lines) and lines[i].strip() != "}":
+            s = lines[i].strip()
+            if not s or s.startswith(";"):
+                i += 1
+                continue
+            lm = _LABEL.match(s)
+            if lm:
+                label = lm.group(1)
+                preds = []
+                if lm.group(2):
+                    preds = [p.strip().lstrip("%")
+                             for p in lm.group(2).split(",") if p.strip()]
+                cur = Block(label=label, preds=preds)
+                blocks[label] = cur
+                order.append(label)
+                i += 1
+                continue
+            ins = _parse_instr(s, i + 1, cur.label)
+            if ins.op in ("br", "ret", "switch"):
+                cur.term = ins
+            elif ins.op != "nop":
+                cur.instrs.append(ins)
+            i += 1
+        _fix_entry_label(blocks, order)
+        funcs[name] = Function(name=name, params=params, blocks=blocks,
+                               order=order, dbg_line=dbg_line,
+                               source_file=src_file)
+        i += 1
+    return funcs
+
+
+def _fix_entry_label(blocks: dict[str, Block], order: list[str]) -> None:
+    """Give the entry block its real name.
+
+    LLVM prints the entry block without a label line, but other blocks still
+    refer to it by its implicit number (for example `preds = %9`). We parse it
+    under the placeholder "0", then rename it to the one referenced label that
+    has no block of its own.
+    """
+    referenced: set[str] = set()
+    for b in blocks.values():
+        referenced.update(b.preds)
+        for ins in b.instrs:
+            if ins.op == "phi":
+                referenced.update(ins.attrs.get("from", []))
+        if b.term is not None and b.term.op == "br":
+            for key in ("dest", "then", "else"):
+                if key in b.term.attrs:
+                    referenced.add(str(b.term.attrs[key]))
+    missing = sorted(referenced - set(blocks.keys()))
+    if not missing:
+        return
+    if len(missing) > 1:
+        raise ParseError(f"more than one undefined block label: {missing}")
+    real = missing[0]
+    entry = blocks.pop("0")
+    entry.label = real
+    for ins in entry.instrs:
+        ins.block = real
+    if entry.term is not None:
+        entry.term.block = real
+    blocks[real] = entry
+    order[order.index("0")] = real

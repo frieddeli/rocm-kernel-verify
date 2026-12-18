@@ -1,0 +1,43 @@
+# Contributing
+
+## Ground rules
+
+1. The frontend translates exactly or refuses. A new construct must either be
+   modelled exactly, or raise `Refusal`. Never approximate.
+2. Every new spec gets a negative test. A verifier that can only say PASS is
+   worthless.
+3. Keep the Lean layer dependency-free: core Lean 4 only, no Mathlib, no Lake.
+4. Keep the Python layer dependency-free: standard library only.
+5. State the trust base of anything new. If it uses `native_decide`, say so.
+
+## Before you open a pull request
+
+```bash
+python3 tests/run_tests.py
+```
+
+All checks must pass, including the FAIL and UNDECIDED ones.
+
+## Adding a spec
+
+1. Write the Lean spec in `lean/RKV/Spec/`, with a `Finding` case per way it
+   can be violated.
+2. Extend KIR only if the spec needs more than the current sites. Keep the
+   change additive and bump `kir_version`.
+3. Add one worked example that passes and one that fails, each with a real
+   `.ll` file from a real compiler.
+4. Document the spec in `docs/specs.md`, including what a PASS does not mean.
+
+## Adding IR support
+
+Extend `frontend/llir.py` to parse the instruction, then
+`frontend/slice.py` to translate it. Add a fixture under `tests/fixtures/`.
+If the instruction can appear in an address but cannot be modelled exactly,
+add it to the refusal list in `README.md` instead.
+
+## Versions
+
+- `lean-toolchain` pins Lean. Changing it is a deliberate change, because
+  `native_decide` names its axiom differently across Lean versions, and the
+  report checks that name.
+- CI pins the elan release. Bump it on purpose, not by accident.

@@ -1,0 +1,38 @@
+rocm-kernel-verify
+==================
+
+This project applies the method of lean_kernel_verify (LKV) to AMD GPUs.
+
+Upstream project
+----------------
+  Name    : lean_kernel_verify
+  Owner   : Meta Platforms, Inc. and affiliates (facebookresearch)
+  URL     : https://github.com/facebookresearch/lean_kernel_verify
+  Licence : MIT
+  Read at : 2026-12-16, commit da01c24 on `main`
+            ("Drop the CUDA 13.0 pins", 2026-12-15)
+
+What is taken from it
+---------------------
+The architecture, and only the architecture:
+
+  * a mechanical frontend plus a Lean 4 decision layer;
+  * a kernel IR (KIR) contract between the two;
+  * exact-width `BitVec` semantics, so address wrap is modelled;
+  * per-input evaluation, decided by `native_decide`;
+  * the four-verdict report model: PASS, FAIL, ERROR, UNDECIDED;
+  * the refusal discipline: translate exactly or refuse, never guess;
+  * the spec names P0-1, P0-2, P0-3 and so on.
+
+No source code was copied. LKV's frontend reads PTX and its specs model
+Blackwell units (mbarrier, TMA, TMEM, clusters). None of that exists on
+AMD hardware, so this project's frontend and specs are written from scratch
+against AMDGPU LLVM IR.
+
+Differences worth knowing
+-------------------------
+  * LKV pins Lean 4.34.0. This project uses Lean 4.37.1.
+  * In Lean 4.34 `native_decide` adds the axiom `Lean.ofReduceBool`. In
+    Lean 4.35 and later it mints one axiom per theorem, named
+    `<theorem>._native.native_decide.ax_<n>_<n>`. Tooling that greps for
+    `Lean.ofReduceBool` will not find it on a current toolchain.

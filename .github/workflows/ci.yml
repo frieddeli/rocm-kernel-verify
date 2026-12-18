@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The whole check runs on CPU. No GPU and no ROCm are needed, because the
+# committed .ll fixtures are the compiler output the checker reads.
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan and Lean
+        run: |
+          set -euo pipefail
+          ELAN_VERSION=v4.5.0
+          ASSET=elan-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSfL \
+            "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/${ASSET}" \
+            -o elan.tar.gz
+          tar xzf elan.tar.gz
+          ./elan-init -y --default-toolchain "$(cat lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Show versions
+        run: |
+          lean --version
+          python3 --version
+
+      - name: Frontend tests
+        run: python3 tests/run_tests.py --fast
+
+      - name: Build the Lean library
+        run: python3 rkv.py build
+
+      - name: Full tests, Lean included
+        run: python3 tests/run_tests.py
+
+      - name: Worked example must PASS
+        run: python3 rkv.py check --case examples/splitk/case.json
+
+      - name: Buggy example must FAIL
+        run: |
+          if python3 rkv.py check --case examples/splitk-bug/case.json; then
+            echo "the buggy example did not FAIL"
+            exit 1
+          fi

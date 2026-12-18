@@ -1,0 +1,12 @@
+# Lean build output
+lean/.build/
+*.olean
+*.ilean
+
+# Generated per-case Lean files
+**/Case.lean
+**/*.generated.lean
+
+# Python
+__pycache__/
+*.pyc

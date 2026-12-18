@@ -1,0 +1,215 @@
+# rocm-kernel-verify
+
+Check AMD GPU kernels for indexing bugs with Lean 4. No GPU is needed.
+
+This project applies the method of
+[lean_kernel_verify](https://github.com/facebookresearch/lean_kernel_verify)
+(LKV, MIT, Meta) to AMDGPU. LKV reads PTX and targets NVIDIA Blackwell. This
+project reads AMDGPU LLVM IR and targets gfx906 and gfx1100. The architecture
+is LKV's. No source code was copied. See [NOTICE](NOTICE).
+
+There is no hand-written model of the kernel. The real compiler runs, and the
+checker reads what it produced.
+
+## What it proves
+
+Spec **P0-3, output coverage exactly once**: for one launch and one output
+region, every element of the region is written by exactly one store, and no
+store lands outside the region.
+
+This catches the bug class that split-K, stream-K and tiled epilogues keep
+producing: a wrong stride, a missing scale factor, an off-by-one guard, a
+slice that overlaps its neighbour.
+
+## What it does not prove
+
+- Numerics. Floating-point accuracy is out of scope.
+- Performance.
+- Race freedom and deadlock freedom.
+- Anything below LLVM IR. The instruction selector and the assembler are not
+  checked.
+- Any shape but the one in the case file. A verdict covers the launch and the
+  argument values you give it. It is not a proof for all shapes.
+
+## Verdicts
+
+| Verdict | Meaning |
+|---|---|
+| `PASS` | Lean proved the spec for this case. |
+| `FAIL` | Lean found a counterexample. The report names the source line, the work item and the element. |
+| `UNDECIDED` | The frontend refused part of the kernel. Nothing was proved. |
+| `ERROR` | The tool, the case file or the environment must be fixed. |
+
+The frontend translates exactly or refuses. It never guesses. So an
+unsupported construct can produce `UNDECIDED`, never a wrong `PASS`.
+
+## Trust base
+
+A `PASS` is decided with `native_decide`. That trusts:
+
+- the Lean kernel;
+- the Lean compiler;
+- the C compiler and the linker;
+- the Lean runtime;
+- any `@[implemented_by]` or `@[extern]` override in scope.
+
+This is a real cost, not a formality. Per-input evaluation at realistic sizes
+is not possible in the Lean kernel alone. Every report names the native axiom
+it depends on, so the weaker trust base stays visible.
+
+## Requirements
+
+- Lean 4.37.1. Install with [elan](https://github.com/leanprover/elan). The
+  repository pins the version in `lean-toolchain`.
+- Python 3.10 or newer. Standard library only.
+- Linux. No GPU. No ROCm, unless you want to compile your own kernel to IR.
+
+## Quickstart
+
+```bash
+# a correct split-K GEMM epilogue
+python3 rkv.py check --case examples/splitk/case.json
+```
+
+```
+case     : splitk-128x128x256-s2
+kernel   : splitk_kernel  (gfx906)
+spec     : P0-3 output coverage exactly once
+sites    : 16
+verdict  : PASS
+  - trust base: native_decide (p0_3_coverage_exactly_once._native.native_decide.ax_1_1)
+  - eval cross-check: verdict = none
+```
+
+The same kernel with one wrong column index:
+
+```bash
+python3 rkv.py check --case examples/splitk-bug/case.json
+```
+
+```
+verdict  : FAIL
+  - counterexample: some (RKV.Finding.doubleWrite "splitk_bug.hip:77#0"
+      { gx := 0, gy := 0, gz := 0, lx := 1, ly := 0, lz := 0 } 128)
+```
+
+Read that as: the store at `splitk_bug.hip:77` writes element 128 of `dst`
+twice. Work item 1 of workgroup (0,0,0) is the second writer. Element 128 is
+row 0, column 1, because `ldd` is 128.
+
+The two kernels differ by one line:
+
+```c
+const int c = col0 + j0 + n;   // correct
+const int c = col0 + tx + n;   // bug: forgot to scale by TN
+```
+
+## How it works
+
+```
+  kernel.hip
+      |  hipcc --cuda-device-only -O2 -gline-tables-only -S -emit-llvm
+      v
+  kernel.gfx906.ll ---> frontend/llir.py    parse the IR
+                   ---> frontend/slice.py   slice every global store into
+                                            (buffer, address, predicate)
+                   ---> frontend/emit_lean.py
+      |
+      v
+  Case.lean  +  lean/RKV/            exact-width evaluator and the spec
+      |
+      v
+  verdict
+```
+
+The slicer walks back from each `store` to `addrspace(1)`. It produces two
+closed expressions over the workgroup and work-item ids and the kernel
+arguments: the byte offset inside a named buffer, and the condition under
+which the store runs. The condition comes from the control dependences of the
+store's block, computed from post-dominators.
+
+Lean then runs every work item of the launch, marks each written element, and
+reports the first double write, out-of-region store, misaligned store or
+unwritten element.
+
+## Writing a case file
+
+See `examples/splitk/case.json`. The fields are:
+
+| Field | Meaning |
+|---|---|
+| `kernel` | the mangled or `extern "C"` name in the IR |
+| `ir` | path to the `.ll` file |
+| `args` | argument names, in the order the kernel declares them |
+| `launch.grid`, `launch.block` | the launch geometry |
+| `values` | the value of each non-pointer argument |
+| `spec.p0_3` | the buffer, base byte, element size and element count that must be covered |
+
+Argument values are bound as constants before Lean sees them, so a case file
+is a concrete launch, not a family of launches.
+
+## Regenerating the IR
+
+Any machine with ROCm can produce the IR. No GPU is needed to compile.
+
+```bash
+hipcc -x hip --offload-arch=gfx906 --cuda-device-only \
+      -O2 -gline-tables-only -S -emit-llvm \
+      examples/splitk/splitk.hip -o examples/splitk/splitk.gfx906.ll
+```
+
+`-gline-tables-only` keeps the `-O2` code identical and adds the line tables
+that put a source line on each finding. Without it the report falls back to IR
+line numbers.
+
+ROCm 7.2 and ROCm 7.14 produce the same IR for this kernel.
+
+## What the frontend accepts
+
+Supported: `add sub mul shl lshr ashr and or xor udiv sdiv urem srem`,
+`zext sext trunc`, `icmp`, `select`, `getelementptr` with one index,
+`bitcast`, `ptrtoint`, `inttoptr`, the workgroup and work-item id intrinsics,
+and `llvm.smin/smax/umin/umax`.
+
+Refused, and therefore `UNDECIDED`:
+
+- a global store inside a loop;
+- an address or a predicate that depends on a `phi` node;
+- an address or a predicate that depends on a memory load;
+- a pointer argument used as an integer;
+- a `getelementptr` with more than one index;
+- a `switch` terminator;
+- any instruction the parser does not model, when an address needs it.
+
+Floating-point instructions are left unmodelled on purpose. They feed stored
+values, never addresses, so they cannot affect this spec.
+
+## Tests
+
+```bash
+python3 tests/run_tests.py --fast   # frontend only, seconds
+python3 tests/run_tests.py          # with Lean, a few minutes
+```
+
+The suite checks the failure paths, not just the passing one: a buggy kernel
+must `FAIL`, a store in a loop must come back `UNDECIDED`, and four mutated
+case files must each `FAIL` with the right finding.
+
+## Status and roadmap
+
+Version 0.1. One spec, one worked example, one target family.
+
+Next, in order:
+
+1. Spec P0-1, global accesses in bounds. Note that `buffer_load` and
+   `buffer_store` clamp against `num_records` in the descriptor, while
+   `global_*` and `flat_*` do not, so the spec must be scoped to the latter.
+2. Stores inside loops, by bounded unrolling in the evaluator.
+3. Spec P0-2, trip-count agreement between roles.
+4. An `s_waitcnt` ordering spec, which replaces LKV's mbarrier specs.
+5. A host adapter that records real launches through `hipLaunchKernel`, so a
+   case file can be captured instead of written.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
