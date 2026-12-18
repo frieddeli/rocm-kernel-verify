@@ -35,3 +35,20 @@ The slice is 117 steps and 40 blocks, from 2,161 lines of IR.
 
 New refusal boundary: a load-derived address. Loops, phis and arbitrary
 control flow are no longer refused.
+
+## 0.3.0 — spec P0-1, global accesses in bounds
+
+The interpreter now records global loads as well as stores, so a second spec
+could reuse the whole machine. Each spec gets its own verdict.
+
+Two bugs fixed on the way:
+
+1. `mark` was not atomic. A failed mark left part of the dependency graph
+   marked, and the emitter then referenced a register that had no index. One
+   unmodellable load could refuse a whole kernel. Found by the
+   `load_from_load` fixture.
+2. `LICENSE` claimed a Meta copyright over this project. No Meta code is
+   here, so the claim was wrong and could imply Meta holds rights in this
+   work. Corrected; the credit stays in `NOTICE`.
+
+56 tests pass. Still to build: P0-2, the s_waitcnt spec, the host adapter.

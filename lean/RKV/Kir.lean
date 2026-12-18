@@ -41,6 +41,7 @@ inductive Op where
 inductive Step where
   | assign (dst : Nat) (op : Op)
   | store  (site : Nat) (ptr : Opd) (bytes : Nat)
+  | load   (site : Nat) (ptr : Opd) (bytes : Nat)
   deriving Repr, Inhabited
 
 structure Phi where
@@ -71,12 +72,13 @@ structure Kernel where
   sites  : Array String
   deriving Repr, Inhabited
 
-/-- One store that actually ran. -/
+/-- One global access that actually ran. -/
 structure Event where
-  site  : Nat
-  buf   : Nat
-  off   : BitVec 64
-  bytes : Nat
+  site    : Nat
+  buf     : Nat
+  off     : BitVec 64
+  bytes   : Nat
+  isStore : Bool
   deriving Repr, Inhabited, DecidableEq
 
 inductive Err where
@@ -150,7 +152,12 @@ def runStep (c : Ctx) (blk : Nat) (st : St) : Step → Except Err St
       let p := rd st.regs ptr
       if p.buf == 0 then .error (.storeToInteger site)
       else .ok { st with
-                 ev := st.ev.push ⟨site, p.buf - 1, p.v, bytes⟩ }
+                 ev := st.ev.push ⟨site, p.buf - 1, p.v, bytes, true⟩ }
+  | .load site ptr bytes =>
+      let p := rd st.regs ptr
+      if p.buf == 0 then .error (.storeToInteger site)
+      else .ok { st with
+                 ev := st.ev.push ⟨site, p.buf - 1, p.v, bytes, false⟩ }
 
 /-- Run one block. Returns the next state, or the events when the kernel
     returned. -/

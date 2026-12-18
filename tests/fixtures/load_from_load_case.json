@@ -1,0 +1,45 @@
+{
+  "case": "load-from-load-split-verdict",
+  "kernel": "load_from_load",
+  "target": "gfx906",
+  "source": "tests/fixtures/load_from_load.ll",
+  "ir": "tests/fixtures/load_from_load.ll",
+  "args": [
+    "dst",
+    "src",
+    "idx"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      8,
+      1,
+      1
+    ]
+  },
+  "values": {},
+  "buffers": {
+    "dst": {
+      "bytes": 32
+    },
+    "src": {
+      "bytes": 32
+    },
+    "idx": {
+      "bytes": 32
+    }
+  },
+  "spec": {
+    "p0_3": {
+      "buffer": "dst",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 8
+    },
+    "p0_1": {}
+  }
+}

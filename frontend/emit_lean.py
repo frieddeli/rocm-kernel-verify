@@ -42,6 +42,9 @@ def _step(s: dict) -> str:
     if op == "store":
         return (f".store {int(s['site'])} {_opd(s['ptr'])} "
                 f"{int(s['bytes'])}")
+    if op == "load":
+        return (f".load {int(s['site'])} {_opd(s['ptr'])} "
+                f"{int(s['bytes'])}")
     dst = int(s["dst"])
     if op == "sym":
         sym = _SYM.get(s["sym"])
@@ -121,14 +124,41 @@ def _buffer_index(kir: dict, name: str) -> int:
     raise EmitError(f"the kernel has no argument named {name!r}")
 
 
-def emit(kir: dict, case: dict, module: str = "Case") -> str:
+def _buf_sizes(kir: dict, case: dict) -> str:
+    """Buffer size in bytes, indexed by kernel parameter position."""
+    buffers = case.get("buffers", {})
+    out = []
+    for p in kir["params"]:
+        if not p["is_ptr"]:
+            out.append("0")
+            continue
+        b = buffers.get(p["name"])
+        if b is None or "bytes" not in b:
+            raise EmitError(
+                f"spec p0_1 needs a size for buffer {p['name']!r}; "
+                f"add it under \"buffers\" in the case file")
+        out.append(str(int(b["bytes"])))
+    return ", ".join(out)
+
+
+def emit(kir: dict, case: dict, module: str = "Case",
+         specs: list[str] | None = None) -> str:
+    """Write the Lean file. `specs` limits which specs it proves."""
     if kir.get("refusals"):
         raise EmitError("cannot emit: the slicer refused this kernel")
-    spec = case["spec"]["p0_3"]
+    asked = list(specs) if specs is not None else list(case["spec"])
+    want3 = "p0_3" in asked
+    want1 = "p0_1" in asked
+    if not (want3 or want1):
+        raise EmitError("the case file requests no spec")
+    if want1 and kir.get("load_refusals"):
+        raise EmitError(
+            "cannot emit spec p0_1: the slicer refused a load address")
     grid = case["launch"]["grid"]
     block = case["launch"]["block"]
     fuel = int(case.get("fuel", DEFAULT_FUEL))
-    buf = _buffer_index(kir, spec["buffer"])
+    spec = case["spec"].get("p0_3") or {}
+    buf = _buffer_index(kir, spec["buffer"]) if want3 else 0
 
     lines = [
         "/-",
@@ -149,6 +179,7 @@ def emit(kir: dict, case: dict, module: str = "Case") -> str:
         "  The verdict covers only the launch and the argument values above.",
         "-/",
         "import RKV.Spec.Coverage",
+        "import RKV.Spec.Bounds",
         "",
         f"namespace RKV.{module}",
         "",
@@ -159,11 +190,22 @@ def emit(kir: dict, case: dict, module: str = "Case") -> str:
         f"    blockX := {block[0]}, blockY := {block[1]}, "
         f"blockZ := {block[2]} }}",
         "",
-        "def region : Region :=",
-        f"  {{ buf := {buf}, base := {int(spec['base'])},",
-        f"    elemBytes := {int(spec['elem_bytes'])}, "
-        f"count := {int(spec['count'])} }}",
-        "",
+    ]
+    if want3:
+        lines += [
+            "def region : Region :=",
+            f"  {{ buf := {buf}, base := {int(spec['base'])},",
+            f"    elemBytes := {int(spec['elem_bytes'])}, "
+            f"count := {int(spec['count'])} }}",
+            "",
+        ]
+    if want1:
+        lines += [
+            "def bufSizes : BufSizes :=",
+            f"  #[{_buf_sizes(kir, case)}]",
+            "",
+        ]
+    lines += [
         "def kernel : Kernel :=",
         f"  {{ nregs := {int(kir['nregs'])}",
         f"  , init := #[{_init(kir, case)}]",
@@ -179,22 +221,51 @@ def emit(kir: dict, case: dict, module: str = "Case") -> str:
     lines.append("    ]")
 
     names = ", ".join(json.dumps(s) for s in kir["sites"])
-    lines += [
-        f"  , sites := #[{names}] }}",
-        "",
-        "/-- The first finding, or `none` when the spec holds. -/",
-        "def verdict : Option Finding := coverage kernel launch region fuel",
-        "",
-        "#eval verdict",
-        "",
-        "/-- Spec P0-3: the launch covers the region exactly once. -/",
-        "theorem p0_3_coverage_exactly_once :",
-        "    coversExactlyOnce kernel launch region fuel = true := by",
-        "  native_decide",
-        "",
-        "#print axioms p0_3_coverage_exactly_once",
-        "",
-        f"end RKV.{module}",
-        "",
-    ]
+    lines += [f"  , sites := #[{names}] }}", ""]
+
+    if want3:
+        lines += [
+            "/-- Spec P0-3: the first finding, or `none` when it holds. -/",
+            "def verdict3 : Option Finding := "
+            "coverage kernel launch region fuel",
+            "",
+        ]
+    if want1:
+        lines += [
+            "/-- Spec P0-1: the first finding, or `none` when it holds. -/",
+            "def verdict1 : Option BoundsFinding := "
+            "bounds kernel launch bufSizes fuel",
+            "",
+        ]
+
+    # Every `#eval` runs before any theorem, so a failing proof still leaves
+    # the counterexamples of the other specs in the output.
+    if want3:
+        lines.append('#eval IO.println ("RKV p0_3 " ++ briefOf verdict3)')
+    if want1:
+        lines.append(
+            '#eval IO.println ("RKV p0_1 " ++ boundsBriefOf verdict1)')
+    lines.append("")
+
+    if want3:
+        lines += [
+            "/-- The launch covers the region exactly once. -/",
+            "theorem p0_3_coverage_exactly_once :",
+            "    coversExactlyOnce kernel launch region fuel = true := by",
+            "  native_decide",
+            "",
+        ]
+    if want1:
+        lines += [
+            "/-- Every global access of the launch is in bounds. -/",
+            "theorem p0_1_accesses_in_bounds :",
+            "    allAccessesInBounds kernel launch bufSizes fuel = true := by",
+            "  native_decide",
+            "",
+        ]
+    if want3:
+        lines.append("#print axioms p0_3_coverage_exactly_once")
+    if want1:
+        lines.append("#print axioms p0_1_accesses_in_bounds")
+    lines += ["", f"end RKV.{module}", ""]
     return "\n".join(lines)

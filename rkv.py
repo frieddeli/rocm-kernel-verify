@@ -35,9 +35,10 @@ import slicing as slicer  # noqa: E402
 
 LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
-MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean"]
+MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
+           "RKV/Spec/Bounds.lean"]
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -133,7 +134,9 @@ def cmd_emit(args) -> int:
 # -------------------------------------------------------------------- check
 
 
-_AX = re.compile(r"depends on axioms: \[([^\]]*)\]", re.S)
+_AX = re.compile(
+    r"'[^']*\.([A-Za-z0-9_]+)' depends on axioms: \[([^\]]*)\]", re.S)
+_BRIEF = re.compile(r"^RKV (p0_\d) (.*)$", re.M)
 
 # The three axioms of Lean's own logic. They are sound and carry no runtime.
 _STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -141,64 +144,78 @@ _STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 # What `native_decide` adds. Lean 4.34 and earlier name it `Lean.ofReduceBool`.
 # Lean 4.35 and later mint one axiom per theorem, named
 # `<thm>._native.native_decide.ax_<n>_<n>`.
-_NATIVE_AXIOM = re.compile(r"(^Lean\.ofReduceBool$|_native\.native_decide\.ax)")
+_NATIVE_AXIOM = re.compile(
+    r"(^Lean\.ofReduceBool$|_native\.native_decide\.ax)")
+
+SPEC_THEOREM = {
+    "p0_3": "p0_3_coverage_exactly_once",
+    "p0_1": "p0_1_accesses_in_bounds",
+}
+SPEC_TITLE = {
+    "p0_3": "P0-3 output coverage exactly once",
+    "p0_1": "P0-1 global accesses in bounds",
+}
+_RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
 
-def _classify(r: subprocess.CompletedProcess) -> tuple[str, list[str]]:
-    """Map Lean's output to a verdict plus the lines worth reporting."""
-    out = r.stdout + r.stderr
+def _classify_spec(out: str, spec: str, briefs: dict[str, str],
+                   axioms: dict[str, list[str]]) -> tuple[str, list[str]]:
+    thm = SPEC_THEOREM[spec]
+    ax = axioms.get(thm)
+    brief = briefs.get(spec)
     notes: list[str] = []
 
-    finding = None
-    for line in out.splitlines():
-        s = line.strip()
-        if s.startswith("some (") or s == "none":
-            finding = s
-        if "error" in s.lower():
-            notes.append(s)
-
-    if "sorryAx" in out:
-        # A failed `native_decide` leaves `sorryAx` behind. Never call that a
-        # PASS, whatever else the output says.
-        if finding and finding != "none":
-            notes.insert(0, f"counterexample: {finding}")
+    if ax is None:
+        return ERROR, [f"no `#print axioms` line for {thm}"]
+    if "sorryAx" in ax:
+        if brief and brief != "ok":
+            notes.append(f"counterexample: {brief}")
         return FAIL, notes + ["proof term depends on sorryAx"]
 
-    if r.returncode != 0 or re.search(r":\s*error:", out):
-        if "native_decide evaluated" in out or "evaluated that the proposition" in out:
-            if finding and finding != "none":
-                notes.insert(0, f"counterexample: {finding}")
-            return FAIL, notes
-        return ERROR, notes
-
-    m = _AX.search(out)
-    if not m:
-        return ERROR, notes + ["no `#print axioms` line in Lean output"]
-    axioms = [a.strip() for a in m.group(1).replace("\n", " ").split(",")
-              if a.strip()]
-    native = [a for a in axioms if _NATIVE_AXIOM.search(a)]
-    extra = [a for a in axioms
-             if a not in _STANDARD_AXIOMS and a not in native]
+    native = [a for a in ax if _NATIVE_AXIOM.search(a)]
+    extra = [a for a in ax if a not in _STANDARD_AXIOMS and a not in native]
     if extra:
-        return ERROR, notes + [f"unexpected axioms: {extra}"]
-    if finding is not None and finding != "none":
-        # The theorem passed but the evaluator disagrees. Never report PASS.
-        return ERROR, notes + [
-            "the proof succeeded but `#eval verdict` reported "
-            f"{finding}; the two disagree"]
+        return ERROR, [f"unexpected axioms: {extra}"]
+    if brief is None:
+        return ERROR, ["the proof passed but nothing was evaluated"]
+    if brief != "ok":
+        return ERROR, [f"the proof passed but the evaluator reported "
+                       f"{brief}; the two disagree"]
     notes.append(f"trust base: native_decide ({native[0]})" if native
                  else "trust base: the Lean kernel only")
-    notes.append("eval cross-check: verdict = none")
+    notes.append("eval cross-check: ok")
     return PASS, notes
+
+
+def _classify(r: subprocess.CompletedProcess,
+              specs: list[str]) -> dict[str, dict]:
+    out = r.stdout + r.stderr
+    briefs = {m.group(1): m.group(2).strip() for m in _BRIEF.finditer(out)}
+    axioms = {}
+    for m in _AX.finditer(out):
+        axioms[m.group(1)] = [a.strip() for a in
+                              m.group(2).replace("\n", " ").split(",")
+                              if a.strip()]
+    result = {}
+    for spec in specs:
+        v, notes = _classify_spec(out, spec, briefs, axioms)
+        result[spec] = {"verdict": v, "notes": notes,
+                        "title": SPEC_TITLE[spec]}
+    return result
 
 
 def cmd_check(args) -> int:
     case_path = pathlib.Path(args.case)
     case = load_case(case_path)
+    wanted = [k for k in ("p0_3", "p0_1") if k in case["spec"]]
+    if not wanted:
+        print(f"{ERROR}: the case file requests no known spec")
+        return 1
     report: dict[str, object] = {"case": case["case"],
                                  "kernel": case["kernel"],
                                  "target": case.get("target", ""),
-                                 "spec": "P0-3 output coverage exactly once"}
+                                 "spec": ", ".join(SPEC_TITLE[w]
+                                                   for w in wanted)}
 
     if cmd_build(args) != 0:
         report["verdict"] = ERROR
@@ -220,8 +237,30 @@ def cmd_check(args) -> int:
         report["notes"] = ["the kernel has no global store to check"]
         return _finish(report, args)
 
+    # A refused load address blocks the bounds spec only. The coverage spec
+    # never looks at a load, so it still runs.
+    blocked: dict[str, dict] = {}
+    if "p0_1" in wanted and kir.get("load_refusals"):
+        blocked["p0_1"] = {
+            "verdict": UNDECIDED, "title": SPEC_TITLE["p0_1"],
+            "notes": [f"the slicer refused {len(kir['load_refusals'])} "
+                      f"load address(es): "
+                      f"{kir['load_refusals'][0]['reason']}"]}
+        wanted = [w for w in wanted if w != "p0_1"]
+    if not wanted:
+        report["specs"] = blocked
+        report["verdict"] = UNDECIDED
+        report["notes"] = [n for v in blocked.values() for n in v["notes"]]
+        return _finish(report, args)
+
     gen = pathlib.Path(args.gen or (case_path.parent / "Case.lean"))
-    gen.write_text(emit_lean.emit(kir, case, module=args.module))
+    try:
+        gen.write_text(emit_lean.emit(kir, case, module=args.module,
+                                      specs=wanted))
+    except emit_lean.EmitError as e:
+        report["verdict"] = UNDECIDED if "refused" in str(e) else ERROR
+        report["notes"] = [str(e)]
+        return _finish(report, args)
     report["generated"] = str(gen.relative_to(ROOT)) \
         if gen.is_relative_to(ROOT) else str(gen)
 
@@ -232,9 +271,13 @@ def cmd_check(args) -> int:
         report["notes"] = [f"lean timed out after {args.timeout}s"]
         return _finish(report, args)
 
-    verdict, notes = _classify(r)
-    report["verdict"] = verdict
-    report["notes"] = notes
+    per = _classify(r, wanted)
+    per.update(blocked)
+    report["specs"] = per
+    report["verdict"] = max((v["verdict"] for v in per.values()),
+                            key=lambda x: _RANK[x])
+    report["notes"] = [f"{k}: {n}" for k, v in per.items()
+                       for n in v["notes"]]
     if args.verbose:
         report["lean_output"] = (r.stdout + r.stderr).strip()
     return _finish(report, args)
@@ -251,8 +294,13 @@ def _finish(report: dict, args) -> int:
               + (f"   blocks: {report['blocks']}" if "blocks" in report
                  else ""))
         print(f"verdict  : {report['verdict']}")
-        for n in report.get("notes", []):
-            print(f"  - {n}")
+        for name, v in (report.get("specs") or {}).items():
+            print(f"  {name:5} {v['verdict']:9} {v['title']}")
+            for n in v["notes"]:
+                print(f"        - {n}")
+        if not report.get("specs"):
+            for n in report.get("notes", []):
+                print(f"  - {n}")
         for ref in report.get("refusals", []):
             print(f"  refused {ref.get('id','')}: {ref['reason']}")
             if ref.get("where"):

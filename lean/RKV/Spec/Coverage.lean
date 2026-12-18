@@ -47,6 +47,30 @@ inductive Finding where
   | notWritten (idx : Nat)
   deriving Repr, Inhabited
 
+def ctxBrief (c : Ctx) : String :=
+  s!"wg=({c.gx},{c.gy},{c.gz}) wi=({c.lx},{c.ly},{c.lz})"
+
+def errBrief : Err → String
+  | .outOfFuel => "outOfFuel"
+  | .badBlock b => s!"badBlock {b}"
+  | .noPhiArm b p => s!"noPhiArm block={b} from={p}"
+  | .pointerArith b => s!"pointerArith block={b}"
+  | .storeToInteger s => s!"storeToInteger site={s}"
+  | .condIsPointer b => s!"condIsPointer block={b}"
+
+/-- One line per finding, so the report can carry it verbatim. -/
+def Finding.brief : Finding → String
+  | .runtime c e => s!"runtime {errBrief e} {ctxBrief c}"
+  | .outOfRegion s c a => s!"outOfRegion site={s} {ctxBrief c} addr={a}"
+  | .misaligned s c a => s!"misaligned site={s} {ctxBrief c} addr={a}"
+  | .doubleWrite s c i => s!"doubleWrite site={s} {ctxBrief c} element={i}"
+  | .widthMismatch s c b => s!"widthMismatch site={s} {ctxBrief c} bytes={b}"
+  | .notWritten i => s!"notWritten element={i}"
+
+def briefOf : Option Finding → String
+  | none => "ok"
+  | some f => f.brief
+
 @[inline] def siteName (k : Kernel) (i : Nat) : String :=
   if i < k.sites.size then k.sites[i]! else s!"site#{i}"
 
@@ -55,7 +79,7 @@ def takeEvents (k : Kernel) (r : Region) (c : Ctx)
     (seen : Array Bool) (ev : Array Event) :
     Except Finding (Array Bool) :=
   ev.foldlM (init := seen) fun seen e =>
-    if e.buf != r.buf then
+    if !e.isStore || e.buf != r.buf then
       .ok seen
     else if e.bytes != r.elemBytes then
       .error (.widthMismatch (siteName k e.site) c e.bytes)
@@ -120,7 +144,7 @@ def storeCount (k : Kernel) (l : Launch) (r : Region) (fuel : Nat) : Nat :=
                 match run k c fuel with
                 | .error _ => pure ()
                 | .ok ev => for e in ev do
-                    if e.buf == r.buf then n := n + 1
+                    if e.isStore && e.buf == r.buf then n := n + 1
     return n
 
 end RKV

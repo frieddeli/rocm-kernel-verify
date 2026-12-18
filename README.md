@@ -13,13 +13,20 @@ checker reads what it produced.
 
 ## What it proves
 
-Spec **P0-3, output coverage exactly once**: for one launch and one output
-region, every element of the region is written by exactly one store, and no
-store lands outside the region.
+**P0-3, output coverage exactly once.** For one launch and one output region,
+every element of the region is written by exactly one store, and no store
+lands outside the region.
 
 This catches the bug class that split-K, stream-K and tiled epilogues keep
 producing: a wrong stride, a missing scale factor, an off-by-one guard, a
 slice that overlaps its neighbour.
+
+**P0-1, global accesses in bounds.** Every global load and every global store
+lies wholly inside the buffer it addresses. The arithmetic is exact in 64
+bits, so an address that wraps is caught rather than hidden.
+
+A case file may ask for either spec or both. Each gets its own verdict, and
+one may be proved while the other is refused.
 
 ## What it does not prove
 
@@ -74,11 +81,15 @@ python3 rkv.py check --case examples/splitk/case.json
 ```
 case     : splitk-128x128x256-s2
 kernel   : splitk_kernel  (gfx906)
-spec     : P0-3 output coverage exactly once
-sites    : 16
+spec     : P0-3 output coverage exactly once, P0-1 global accesses in bounds
+sites    : 18   blocks: 40
 verdict  : PASS
-  - trust base: native_decide (p0_3_coverage_exactly_once._native.native_decide.ax_1_1)
-  - eval cross-check: verdict = none
+  p0_3  PASS      P0-3 output coverage exactly once
+        - trust base: native_decide (...)
+        - eval cross-check: ok
+  p0_1  PASS      P0-1 global accesses in bounds
+        - trust base: native_decide (...)
+        - eval cross-check: ok
 ```
 
 The same kernel with one wrong column index:
@@ -89,8 +100,9 @@ python3 rkv.py check --case examples/splitk-bug/case.json
 
 ```
 verdict  : FAIL
-  - counterexample: some (RKV.Finding.doubleWrite "splitk_bug.hip:77#0"
-      { gx := 0, gy := 0, gz := 0, lx := 1, ly := 0, lz := 0 } 128)
+  p0_3  FAIL      P0-3 output coverage exactly once
+        - counterexample: doubleWrite site=splitk_bug.hip:77#0
+          wg=(0,0,0) wi=(1,0,0) element=128
 ```
 
 Read that as: the store at `splitk_bug.hip:77` writes element 128 of `dst`
@@ -149,7 +161,9 @@ See `examples/splitk/case.json`. The fields are:
 | `args` | argument names, in the order the kernel declares them |
 | `launch.grid`, `launch.block` | the launch geometry |
 | `values` | the value of each non-pointer argument |
+| `buffers` | the size in bytes of each pointer argument; required by `p0_1` |
 | `spec.p0_3` | the buffer, base byte, element size and element count that must be covered |
+| `spec.p0_1` | ask for the bounds spec; it reads sizes from `buffers` |
 | `fuel` | optional; how many blocks one work item may run. Default 100000. |
 
 Argument values are bound as constants before Lean sees them, so a case file
@@ -212,14 +226,11 @@ case files must each `FAIL` with the right finding.
 
 ## Status and roadmap
 
-Version 0.2. One spec, two worked examples, one target family.
+Version 0.3. Two specs, two worked examples, one target family.
 
 Next, in order:
 
-1. Spec P0-1, global accesses in bounds. Note that `buffer_load` and
-   `buffer_store` clamp against `num_records` in the descriptor, while
-   `global_*` and `flat_*` do not, so the spec must be scoped to the latter.
-2. Spec P0-2, trip-count agreement between roles.
+1. Spec P0-2, trip-count agreement between roles.
 4. An `s_waitcnt` ordering spec, which replaces LKV's mbarrier specs.
 5. A host adapter that records real launches through `hipLaunchKernel`, so a
    case file can be captured instead of written.

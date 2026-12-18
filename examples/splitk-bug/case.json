@@ -72,6 +72,9 @@
       "elem_bytes": 4,
       "count": 32768,
       "note": "same region; the kernel has a column-index bug"
+    },
+    "p0_1": {
+      "note": "every global load and store lies inside its buffer"
     }
   }
 }

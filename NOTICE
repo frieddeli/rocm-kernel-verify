@@ -24,10 +24,13 @@ The architecture, and only the architecture:
   * the refusal discipline: translate exactly or refuse, never guess;
   * the spec names P0-1, P0-2, P0-3 and so on.
 
-No source code was copied. LKV's frontend reads PTX and its specs model
-Blackwell units (mbarrier, TMA, TMEM, clusters). None of that exists on
-AMD hardware, so this project's frontend and specs are written from scratch
-against AMDGPU LLVM IR.
+No source code was copied, so MIT's notice requirement does not apply here.
+The credit below is given because it is owed, not because the licence forces
+it. This repository is not a fork of LKV, and Meta holds no copyright in it.
+
+LKV's frontend reads PTX, and its specs model Blackwell units: mbarrier, TMA,
+TMEM and clusters. None of that exists on AMD hardware. So this project's
+frontend and its specs are written from scratch against AMDGPU LLVM IR.
 
 Differences worth knowing
 -------------------------

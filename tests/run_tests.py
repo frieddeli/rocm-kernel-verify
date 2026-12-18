@@ -31,6 +31,7 @@ BUG_CASE = ROOT / "examples/splitk-bug/case.json"
 LOOP_CASE = FIX / "loop_store_case.json"
 LOOP_BUG_CASE = FIX / "loop_store_bug_case.json"
 LOAD_CASE = FIX / "load_addr_case.json"
+SPLIT_CASE = FIX / "load_from_load_case.json"
 ARGS = {0: "A", 1: "B", 2: "dst", 3: "M", 4: "N", 5: "K", 6: "ldd",
         7: "kt_per", 8: "dst_z_stride"}
 
@@ -81,6 +82,11 @@ def mutate(base: pathlib.Path, **changes) -> pathlib.Path:
     return out
 
 
+def sv(r: dict, spec: str) -> str:
+    """The verdict of one spec inside a report."""
+    return (r.get("specs") or {}).get(spec, {}).get("verdict", "MISSING")
+
+
 def kir_of(ll: pathlib.Path, kernel: str, names: dict[int, str]) -> dict:
     fn = llir.parse_module(ll.read_text())[kernel]
     return slicing.build_kir(fn, names)
@@ -112,13 +118,14 @@ def test_slicer() -> None:
     print("slicer")
     k = kir_of(GOOD_LL, "splitk_kernel", ARGS)
     check("no refusals", not k["refusals"], json.dumps(k["refusals"][:1]))
-    check("16 sites", len(k["sites"]) == 16, str(len(k["sites"])))
+    check("16 store sites", k["n_stores"] == 16, str(k["n_stores"]))
     check("control flow kept whole", len(k["blocks"]) == 40,
           str(len(k["blocks"])))
     steps = sum(len(b["steps"]) for b in k["blocks"])
     check("slice is far smaller than the IR", steps < 300, str(steps))
     check("site ids carry the source line",
           all("splitk.hip:" in s for s in k["sites"]))
+    check("18 sites in all", len(k["sites"]) == 18, str(len(k["sites"])))
     check("every block has a terminator",
           all(b["term"]["t"] in ("ret", "jmp", "br") for b in k["blocks"]))
     check("parameters are registers 0..n",
@@ -141,6 +148,21 @@ def test_slicer() -> None:
         check("the refusal names the load",
               "load" in kd["refusals"][0]["reason"],
               kd["refusals"][0]["reason"])
+
+    # Global loads are recorded, LDS loads are not.
+    check("global loads are recorded", k["n_loads"] == 2, str(k["n_loads"]))
+    check("stores and loads both get sites",
+          len(k["sites"]) == k["n_stores"] + k["n_loads"])
+
+    # A refused load address must not poison the store slice.
+    ks = kir_of(FIX / "load_from_load.ll", "load_from_load",
+                {0: "dst", 1: "src", 2: "idx"})
+    check("a refused load leaves the stores sliced",
+          not ks["refusals"] and len(ks["load_refusals"]) == 1,
+          f"refusals={ks['refusals']} loads={ks['load_refusals']}")
+    check("marking is atomic",
+          all(st.get("op") != "load" or "ptr" in st
+              for b in ks["blocks"] for st in b["steps"]))
 
 
 def test_emitter() -> None:
@@ -216,6 +238,33 @@ def test_end_to_end() -> None:
           r["verdict"] == "UNDECIDED", f"{r['verdict']} {r.get('notes')}")
 
 
+def test_bounds() -> None:
+    print("spec P0-1 (Lean)")
+    r = run_rkv(GOOD_CASE, "B0")
+    check("good kernel passes both specs",
+          sv(r, "p0_3") == "PASS" and sv(r, "p0_1") == "PASS",
+          f"p0_3={sv(r,'p0_3')} p0_1={sv(r,'p0_1')}")
+
+    # One element short on A. The loads run off its end.
+    r = run_rkv(mutate(GOOD_CASE, **{"buffers.A.bytes": 131068}), "B1")
+    check("a short buffer FAILs P0-1", sv(r, "p0_1") == "FAIL",
+          f"{sv(r,'p0_1')} {r.get('notes')}")
+    check("P0-3 is unaffected by the short buffer",
+          sv(r, "p0_3") == "PASS", sv(r, "p0_3"))
+    check("the P0-1 finding names the access",
+          any("outside site=" in n for n in r.get("notes", [])),
+          str(r.get("notes")))
+
+    # A refused load address blocks P0-1 only.
+    r = run_rkv(SPLIT_CASE, "B2")
+    check("a refused load leaves P0-3 provable", sv(r, "p0_3") == "PASS",
+          f"{sv(r,'p0_3')} {r.get('notes')}")
+    check("a refused load makes P0-1 UNDECIDED",
+          sv(r, "p0_1") == "UNDECIDED", sv(r, "p0_1"))
+    check("the overall verdict is the worst of the two",
+          r["verdict"] == "UNDECIDED", r["verdict"])
+
+
 def test_negatives() -> None:
     print("negative cases (Lean)")
     cases = [
@@ -250,6 +299,7 @@ def main() -> int:
     test_emitter()
     if not a.fast:
         test_end_to_end()
+        test_bounds()
         test_negatives()
 
     print()

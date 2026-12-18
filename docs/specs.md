@@ -34,19 +34,39 @@ unwritten slot silently reads whatever the allocator left behind. Both
 produce wrong numbers with no crash, on some shapes only. Those bugs are
 expensive to find by testing and cheap to find here.
 
+## P0-1: global accesses in bounds
+
+**Claim.** For the launch and the argument values of the case file, every
+global load and every global store lies wholly inside the buffer it
+addresses.
+
+**Inputs.** A launch geometry, and a size in bytes for every pointer
+argument, taken from `buffers` in the case file.
+
+**Findings.**
+
+| Finding | Meaning |
+|---|---|
+| `outside site c buf off size` | the access starts at or past the end of the buffer |
+| `pastEnd site c buf off bytes size` | it starts inside but runs off the end |
+| `wrapped site c buf off bytes` | the address arithmetic wrapped around 2^64 |
+| `unsizedBuffer site c buf` | the kernel touched a buffer the case file did not size |
+| `runtime c e` | the interpreter could not finish this work item |
+
+**A note on AMD hardware.** `buffer_load` and `buffer_store` clamp against
+`num_records` in the buffer resource descriptor, so some out-of-range
+accesses return zero instead of faulting. `global_*` and `flat_*` do not
+clamp. This spec works on LLVM IR, above the point where the compiler chooses
+between them, so it reports both.
+
+That is the right call. A clamped out-of-range read does not crash; it
+silently returns the wrong data. Those are the expensive bugs.
+
+**Loads and refusals.** A load whose address the slicer cannot model does not
+block P0-3, which never looks at a load. It blocks P0-1 only, and P0-1 then
+reports UNDECIDED while P0-3 still reports its own verdict.
+
 ## Specs not yet implemented
-
-### P0-1: global accesses in bounds
-
-Needs care on AMD. `buffer_load` and `buffer_store` clamp against
-`num_records` in the buffer resource descriptor, so an out-of-range buffer
-access returns zero instead of faulting. `global_*` and `flat_*` have no such
-clamp. The spec must therefore be scoped to the instructions that can really
-go out of bounds, or it will report findings that the hardware already
-handles.
-
-The measured example compiles to `global_store_dword`, so the clamp does not
-apply there.
 
 ### P0-2: trip-count agreement between roles
 

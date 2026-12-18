@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0 — unreleased
+
+A second spec, and a verdict for each.
+
+### Added
+- **Spec P0-1, global accesses in bounds** (`lean/RKV/Spec/Bounds.lean`).
+  Every global load and store must lie wholly inside its buffer. Exact in 64
+  bits, so a wrapped address is caught. Five findings.
+- The interpreter records global loads as well as stores. `Event` gained
+  `isStore`, and KIR gained a `load` step.
+- A verdict per spec. The overall verdict is the worst of them.
+- Findings print as one parseable line, through `Finding.brief` and
+  `BoundsFinding.brief`.
+- Fixtures: a load that reads its address from another load, which must leave
+  P0-3 provable while P0-1 goes UNDECIDED.
+- 56 tests, up from 44.
+
+### Fixed
+- **Marking is now atomic.** A `mark` that hit an untranslatable dependency
+  left part of the graph marked, and the emitter then wrote an instruction
+  whose operand had no register. A whole kernel could be refused because of
+  one unrelated load.
+- `LICENSE` no longer claims a Meta copyright over this project. No Meta code
+  is present, so the claim was wrong. The credit lives in `NOTICE`.
+
+### Changed
+- A refused load address blocks the bounds spec only, not the coverage spec.
+- `buffers` in a case file is required by `p0_1`, with a size for every
+  pointer argument.
+
 ## 0.2.0 — unreleased
 
 Loops work. The frontend no longer describes an address; the Lean layer

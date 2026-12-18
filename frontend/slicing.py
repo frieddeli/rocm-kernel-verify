@@ -32,6 +32,18 @@ class Refusal(Exception):
 _ID_SYM = {"bx": "bx", "by": "by", "bz": "bz",
            "tx": "tx", "ty": "ty", "tz": "tz"}
 
+_LOAD_TY_BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "float": 4,
+                  "double": 8, "half": 2, "ptr": 8}
+
+
+def _ty_bytes_of(ins: Instr) -> int:
+    ty = str(ins.attrs.get("value_ty", ""))
+    b = _LOAD_TY_BYTES.get(ty)
+    if b is None:
+        raise Refusal(f"load of unknown width `{ty}`", ins.raw)
+    return b
+
+
 _BIN_OK = {"add", "sub", "mul", "shl", "lshr", "ashr", "and", "or", "xor",
            "udiv", "sdiv", "urem", "srem", "smin", "smax", "umin", "umax"}
 _CMP_OK = {"eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"}
@@ -53,6 +65,11 @@ class Slicer:
         self.needed: set[str] = set()
         self.reg_index: dict[str, int] = {}
         self.refusals: list[dict] = []
+        # Loads whose address could not be sliced. These disable the bounds
+        # spec, but they do not disable the coverage spec, which never looks
+        # at a load.
+        self.load_refusals: list[dict] = []
+        self.kept_loads: set[int] = set()
 
     # ---------------------------------------------------------- resolution
 
@@ -81,7 +98,20 @@ class Slicer:
     # -------------------------------------------------------------- needs
 
     def mark(self, tok: str) -> None:
-        """Mark a value as needed, and everything it depends on."""
+        """Mark a value as needed, and everything it depends on.
+
+        Atomic: if any dependency cannot be translated, nothing is marked.
+        A half-marked graph would emit an instruction whose operand has no
+        register, so this has to be all or nothing.
+        """
+        snapshot = set(self.needed)
+        try:
+            self._mark(tok)
+        except Refusal:
+            self.needed = snapshot
+            raise
+
+    def _mark(self, tok: str) -> None:
         stack = [tok]
         while stack:
             cur = self.resolve(stack.pop())
@@ -219,21 +249,45 @@ class Slicer:
             if t is not None and t.op == "switch":
                 raise Refusal("switch terminator", t.raw)
 
+        loads: list[tuple[str, Instr]] = []
+        for label in self.order:
+            for ins in fn.blocks[label].instrs:
+                if ins.op == "load" \
+                        and ins.attrs.get("addrspace") == addrspace:
+                    loads.append((label, ins))
+
         site_names: list[str] = []
         site_of: dict[int, int] = {}
         seen_at: dict[str, int] = {}
-        for label, ins in stores:
-            self.mark(ins.args[1])
+
+        def name_of(ins: Instr, tag: str) -> str:
             sline = fn.line_of(ins)
             if src and sline:
                 key = f"{src}:{sline}"
                 n = seen_at.get(key, 0)
                 seen_at[key] = n + 1
-                name = f"{key}#{n}"
-            else:
-                name = f"ir:{ins.line}"
+                return f"{key}#{n}"
+            return f"ir:{ins.line}{tag}"
+
+        for label, ins in stores:
+            self.mark(ins.args[1])
             site_of[id(ins)] = len(site_names)
-            site_names.append(name)
+            site_names.append(name_of(ins, ""))
+
+        for label, ins in loads:
+            if not ins.args:
+                self.load_refusals.append(
+                    {"reason": "load without an address", "where": ins.raw})
+                continue
+            try:
+                self.mark(ins.args[0])
+            except Refusal as r:
+                self.load_refusals.append(
+                    {"reason": r.reason, "where": r.where or ins.raw})
+                continue
+            self.kept_loads.add(id(ins))
+            site_of[id(ins)] = len(site_names)
+            site_names.append(name_of(ins, "L"))
 
         # 2. Give every needed value a register index. Parameters come first,
         #    so the case file can bind them by position.
@@ -261,6 +315,11 @@ class Slicer:
                                   "ptr": self.opd(ins.args[1]),
                                   "bytes": int(ins.attrs["bytes"])})
                     continue
+                if ins.op == "load" and id(ins) in self.kept_loads:
+                    steps.append({"op": "load", "site": site_of[id(ins)],
+                                  "ptr": self.opd(ins.args[0]),
+                                  "bytes": _ty_bytes_of(ins)})
+                    continue
                 if ins.dst and ins.dst in self.needed:
                     steps.append(self.emit_instr(ins))
             blocks.append({"phis": phis, "steps": steps,
@@ -281,6 +340,9 @@ class Slicer:
             "blocks": blocks,
             "sites": site_names,
             "refusals": self.refusals,
+            "load_refusals": self.load_refusals,
+            "n_stores": len(stores),
+            "n_loads": len(self.kept_loads),
         }
 
 
@@ -297,4 +359,5 @@ def build_kir(fn: Function, arg_names: dict[int, str],
             "source_file": fn.source_file,
             "nregs": 0, "entry": 0, "params": [], "blocks": [], "sites": [],
             "refusals": [{"reason": r.reason, "where": r.where}],
+            "load_refusals": [], "n_stores": 0, "n_loads": 0,
         }
