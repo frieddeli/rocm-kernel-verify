@@ -1,9 +1,15 @@
 # Changelog
 
-## 0.7.0 — unreleased
+## 0.7.0 — 2026-12-18
 
-Spec P0-5, the last item on the roadmap. The tool now reads the ISA as well
+Spec P0-5, the last spec on the roadmap. The tool now reads the ISA as well
 as the LLVM IR, and gfx1100 is a checked target rather than a claim.
+
+Two things that were prose are now checked. The soundness argument for the
+wait analysis is eight theorems in the Lean kernel, gated so it cannot
+quietly pick up `native_decide`. And the capture library records a launch
+made through `hipModuleLaunchKernel`, with the grid unit settled on a card
+rather than read off an ambiguous header comment.
 
 ### Added
 - **Spec P0-5, "every use is covered by an `s_waitcnt`".** No register is

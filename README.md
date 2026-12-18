@@ -197,6 +197,11 @@ That is a real 2161-line kernel from hipcc, 8 workgroups of 256 work items,
 and it takes about two minutes. The `spec` line is one line in the real
 output; it is wrapped here to fit.
 
+The first run also prints a `built RKV/...` line per module while it
+compiles the Lean library, which takes about a minute and happens once.
+Those lines go to standard error, so the report above is all that reaches a
+pipe or a file.
+
 The same kernel with one wrong column index:
 
 ```bash
