@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 
+import family as family_mod
+
 MASK64 = (1 << 64) - 1
 
 _SYM = {"bx": "gx", "by": "gy", "bz": "gz",
@@ -170,6 +172,50 @@ def _buf_sizes(kir: dict, case: dict) -> str:
     return ", ".join(out)
 
 
+def _family_lines(kir: dict, case: dict, members: list[dict],
+                  want_region: bool, want_sizes: bool) -> list[str]:
+    """Emit the family as a list of complete parameter sets.
+
+    Each member is rendered through exactly the functions a single launch
+    goes through, on a case built from that member, so a member cannot
+    drift from what the same launch would have meant on its own.
+    """
+    lines = [
+        "/-- The launches this verdict covers. A finite, declared set: each",
+        "    member is decided on its own, and a verdict over them is not a",
+        "    verdict over a range. -/",
+        "def family : List Member := [",
+    ]
+    for i, m in enumerate(members):
+        sub = dict(case)
+        sub["values"] = m["values"]
+        sub["buffers"] = m["buffers"]
+        g, b = m["launch"]["grid"], m["launch"]["block"]
+        r = m["region"]
+        # The case file names the output buffer; the KIR numbers it. The
+        # single-launch path resolves it the same way.
+        rbuf = (_buffer_index(kir, r["buffer"])
+                if want_region and r.get("buffer") else 0)
+        sep = "   " if i == 0 else "  ,"
+        lines += [
+            f"{sep} {{ label  := {json.dumps(m['label'])}",
+            f"    , launch := {{ gridX := {int(g[0])}, gridY := {int(g[1])},"
+            f" gridZ := {int(g[2])},",
+            f"                  blockX := {int(b[0])}, "
+            f"blockY := {int(b[1])}, blockZ := {int(b[2])} }}",
+            f"    , init   := #[{_init(kir, sub)}]",
+            f"    , region := {{ buf := {rbuf}, "
+            f"base := {int(r.get('base', 0)) if want_region else 0},",
+            "                  elemBytes := "
+            f"{int(r.get('elem_bytes', 1)) if want_region else 1},"
+            f" count := {int(r.get('count', 0)) if want_region else 0} }}",
+            f"    , sizes  := #[{_buf_sizes(kir, sub) if want_sizes else ''}]"
+            " }",
+        ]
+    lines += ["  ]", ""]
+    return lines
+
+
 def emit(kir: dict, case: dict, module: str = "Case",
          specs: list[str] | None = None) -> str:
     """Write the Lean file. `specs` limits which specs it proves."""
@@ -218,6 +264,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
         "import RKV.Spec.Bounds",
         "import RKV.Spec.Barrier",
         "import RKV.Spec.Race",
+        "import RKV.Spec.Family",
         "",
         f"namespace RKV.{module}",
         "",
@@ -266,8 +313,21 @@ def emit(kir: dict, case: dict, module: str = "Case",
     names = ", ".join(json.dumps(s) for s in kir["sites"])
     lines += [f"  , sites := #[{names}] }}", ""]
 
+    # A family is a finite, declared set of launches, each decided on its
+    # own. It is not a proof over a range, and the wording here must not
+    # suggest one: the report says how many launches it covered.
+    members = family_mod.expand(case) if case.get("family") else []
+    if members:
+        lines += _family_lines(kir, case, members, want3,
+                               want1 or want4 or want6)
+
     if want3:
         lines += [
+            "/-- Spec P0-3: the first finding, or `none` when it holds. -/",
+            "def verdict3 : Option (String × Finding) := "
+            "familyCoverage kernel family fuel",
+            "",
+        ] if members else [
             "/-- Spec P0-3: the first finding, or `none` when it holds. -/",
             "def verdict3 : Option Finding := "
             "coverage kernel launch region fuel",
@@ -276,12 +336,22 @@ def emit(kir: dict, case: dict, module: str = "Case",
     if want1:
         lines += [
             "/-- Spec P0-1: the first finding, or `none` when it holds. -/",
+            "def verdict1 : Option (String × BoundsFinding) := "
+            "familyBounds kernel family fuel",
+            "",
+        ] if members else [
+            "/-- Spec P0-1: the first finding, or `none` when it holds. -/",
             "def verdict1 : Option BoundsFinding := "
             "bounds kernel launch bufSizes fuel",
             "",
         ]
     if want2:
         lines += [
+            "/-- Spec P0-2: the first finding, or `none` when it holds. -/",
+            "def verdict2 : Option (String × BarrierFinding) := "
+            "familyBarriers kernel family fuel",
+            "",
+        ] if members else [
             "/-- Spec P0-2: the first finding, or `none` when it holds. -/",
             "def verdict2 : Option BarrierFinding := "
             "barriers kernel launch fuel",
@@ -311,12 +381,22 @@ def emit(kir: dict, case: dict, module: str = "Case",
     if want4:
         lines += [
             "/-- Spec P0-4: the first finding, or `none` when it holds. -/",
+            "def verdict4 : Option (String × RaceFinding) :=",
+            "  familyRaces kernel family ldsMap waveSize maxEpochs fuel",
+            "",
+        ] if members else [
+            "/-- Spec P0-4: the first finding, or `none` when it holds. -/",
             "def verdict4 : Option RaceFinding :=",
             "  races kernel launch ldsMap waveSize maxEpochs fuel",
             "",
         ]
     if want6:
         lines += [
+            "/-- Spec P0-6: the first finding, or `none` when it holds. -/",
+            "def verdict6 : Option (String × RaceFinding) :=",
+            "  familyLanes kernel family ldsMap waveSize maxEpochs fuel",
+            "",
+        ] if members else [
             "/-- Spec P0-6: the first finding, or `none` when it holds. -/",
             "def verdict6 : Option RaceFinding :=",
             "  laneConflicts kernel launch ldsMap waveSize maxEpochs fuel",
@@ -326,26 +406,37 @@ def emit(kir: dict, case: dict, module: str = "Case",
     # Every `#eval` runs before any theorem, so a failing proof still leaves
     # the counterexamples of the other specs in the output.
     if want3:
-        lines.append('#eval IO.println ("RKV p0_3 " ++ briefOf verdict3)')
+        lines.append('#eval IO.println ("RKV p0_3 " ++ '
+            + ('familyBriefOf briefOf verdict3)' if members
+               else 'briefOf verdict3)'))
     if want1:
         lines.append(
-            '#eval IO.println ("RKV p0_1 " ++ boundsBriefOf verdict1)')
+            '#eval IO.println ("RKV p0_1 " ++ '
+            + ('familyBriefOf boundsBriefOf verdict1)' if members
+               else 'boundsBriefOf verdict1)'))
     if want2:
         lines.append(
-            '#eval IO.println ("RKV p0_2 " ++ barrierBriefOf verdict2)')
+            '#eval IO.println ("RKV p0_2 " ++ '
+            + ('familyBriefOf barrierBriefOf verdict2)' if members
+               else 'barrierBriefOf verdict2)'))
     if want4:
         lines.append(
-            '#eval IO.println ("RKV p0_4 " ++ raceBriefOf verdict4)')
+            '#eval IO.println ("RKV p0_4 " ++ '
+            + ('familyBriefOf raceBriefOf verdict4)' if members
+               else 'raceBriefOf verdict4)'))
     if want6:
         lines.append(
-            '#eval IO.println ("RKV p0_6 " ++ raceBriefOf verdict6)')
+            '#eval IO.println ("RKV p0_6 " ++ '
+            + ('familyBriefOf raceBriefOf verdict6)' if members
+               else 'raceBriefOf verdict6)'))
     lines.append("")
 
     if want3:
         lines += [
             "/-- The launch covers the region exactly once. -/",
             "theorem p0_3_coverage_exactly_once :",
-            "    coversExactlyOnce kernel launch region fuel = true := by",
+            "    familyCoverageOk kernel family fuel = true := by" if members
+            else "    coversExactlyOnce kernel launch region fuel = true := by",
             "  native_decide",
             "",
         ]
@@ -353,7 +444,8 @@ def emit(kir: dict, case: dict, module: str = "Case",
         lines += [
             "/-- Every global access of the launch is in bounds. -/",
             "theorem p0_1_accesses_in_bounds :",
-            "    allAccessesInBounds kernel launch bufSizes fuel = true := by",
+            "    familyBoundsOk kernel family fuel = true := by" if members
+            else "    allAccessesInBounds kernel launch bufSizes fuel = true := by",
             "  native_decide",
             "",
         ]
@@ -361,7 +453,8 @@ def emit(kir: dict, case: dict, module: str = "Case",
         lines += [
             "/-- Every workgroup's work items agree on their barriers. -/",
             "theorem p0_2_barriers_agree :",
-            "    barriersAgree kernel launch fuel = true := by",
+            "    familyBarriersOk kernel family fuel = true := by" if members
+            else "    barriersAgree kernel launch fuel = true := by",
             "  native_decide",
             "",
         ]
@@ -370,8 +463,10 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "/-- No two wavefronts touch one LDS byte in one epoch with a "
             "write among them. -/",
             "theorem p0_4_lds_race_free :",
-            "    ldsRaceFree kernel launch ldsMap waveSize maxEpochs fuel "
-            "= true := by",
+            ("    familyRacesOk kernel family ldsMap waveSize maxEpochs "
+             "fuel = true := by") if members else
+            ("    ldsRaceFree kernel launch ldsMap waveSize maxEpochs fuel "
+             "= true := by"),
             "  native_decide",
             "",
         ]
@@ -380,8 +475,10 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "/-- No two lanes of one wavefront write one LDS byte at one "
             "instruction, where the hardware fixes no order. -/",
             "theorem p0_6_lane_write_safe :",
-            "    laneWriteSafe kernel launch ldsMap waveSize maxEpochs fuel "
-            "= true := by",
+            ("    familyLanesOk kernel family ldsMap waveSize maxEpochs "
+             "fuel = true := by") if members else
+            ("    laneWriteSafe kernel launch ldsMap waveSize maxEpochs "
+             "fuel = true := by"),
             "  native_decide",
             "",
         ]

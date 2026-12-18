@@ -386,6 +386,81 @@ into UNDECIDED and take meaning away from a verdict that already works.
 `examples/lane-conflict` holds two kernels one line apart: P0-4 passes both,
 and P0-6 separates them.
 
+## Launch families
+
+Any of P0-1, P0-2, P0-3, P0-4 and P0-6 may be asked about a set of launches
+instead of one. P0-5 needs none of this: it already holds for every launch.
+
+### What it is not
+
+**Not a whole-range proof.** A family is finite and declared, and each
+member is decided on its own. "Holds for `n` in {127, 128, 129}" is not
+"holds for every `n`". The report states the count and says outright that
+nothing is claimed outside it, because a verdict that sounded like a range
+would be worth less than no verdict at all.
+
+### What it buys
+
+The launch a single case cannot reach. A guard written `i <= n` instead of
+`i < n` is correct at `n = 64` with a block of 64: the grid is one block,
+`i` never reaches 64, and the broken guard is never asked the question it
+gets wrong. At `n = 65` the grid is two blocks and the kernel writes past
+the region. One launch cannot see that. Two can.
+
+### Declaring one
+
+```json
+"family": {
+  "vary": "n",
+  "values": [1, 63, 64, 65, 127, 128, 129],
+  "grid_x": "blocks_for(n)",
+  "region_count": "same_as(n)",
+  "buffers": {"out": "bytes_for(n, 4)"}
+}
+```
+
+Varying an argument usually moves the grid and the output region with it,
+and how it moves them is kernel-specific. The case file names a rule from a
+fixed set. There is no expression language: a rule the tool does not know is
+refused, not guessed.
+
+| Field | Rule | Meaning |
+|---|---|---|
+| `grid_x` | `blocks_for(<arg>)` | ceil(arg / blockX) |
+| `grid_x` | `same` | unchanged across the family |
+| `region_count` | `same_as(<arg>)` | the argument's value |
+| `region_count` | `same` | unchanged |
+| `buffers.<name>` | `bytes_for(<arg>, <bytes>)` | arg times bytes |
+| `buffers.<name>` | `same` | unchanged |
+
+A rule may only name the argument the sweep varies. `blocks_for(m)` in a
+sweep over `n` is refused, because following a second argument would mean
+guessing how the two move together.
+
+### How it is decided
+
+Argument values live in `Kernel.init` rather than in `Launch`, so a member
+carries a whole parameter set: the launch shape, the argument values, the
+output region and the buffer extents. Each is rendered through the same
+functions a single launch goes through, on a case built from that member, so
+a member cannot drift from what the same launch would have meant alone.
+
+One `native_decide` covers the family. `List.findSome?` stops at the first
+failure, so a family whose first member is broken costs one launch rather
+than all of them, and the counterexample carries that member's label:
+
+    n=65: outOfRegion site=fill_bug.hip:19#0 wg=(1,0,0) wi=(1,0,0) addr=260
+
+### Cost
+
+Every member is evaluated. A family over a kernel that runs 8192 work items
+a launch costs 8192 times the member count. Pick boundaries, one either side
+of each block multiple, rather than a sweep: seven well-chosen values find
+more than a hundred consecutive ones.
+
+`examples/family` holds two kernels one character apart that a single launch
+cannot tell apart.
+
 ## How the specs map onto LKV's
 
 LKV targets NVIDIA. Seven of its specs become four here: two collapse into

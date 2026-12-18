@@ -3,8 +3,99 @@
 ## 0.8.0 — 2026-12-18
 
 gfx12 was refused. It is now a checked target, which makes three
-wait-counter families. Spec P0-6 fills the gap P0-4 documented, and a case
-asking for one LDS spec alone no longer fails for the tool's own reason.
+wait-counter families. Spec P0-6 fills the gap P0-4 documented, a case file
+may now name a family of launches rather than one, graph nodes are captured,
+and two paths that nothing exercised no longer fail for the tool's own
+reason.
+
+### Added, launch families
+- A case file may name a set of launches with a `family` key. P0-1, P0-2,
+  P0-3, P0-4 and P0-6 then cover every member of that set. P0-5 needs none
+  of it: it already holds for every launch.
+- `examples/family` holds two kernels one character apart that a single
+  launch cannot tell apart.
+
+This is bounded enumeration, not quantification, and the report says so in
+those words: a PASS prints the launches it covered and the line "a declared
+set, not a range: nothing is claimed for a launch outside it". The
+whole-range proof stays on the not-done list, because it is still not done.
+Proving a spec for every `n` needs a symbolic argument per kernel rather
+than a decision per launch.
+
+What it buys is the launch a single case cannot reach. A guard written
+`i <= n` instead of `i < n` is correct at n=64 with a block of 64: the grid
+is one block, `i` never reaches 64, and the broken guard is never asked the
+question it gets wrong. At n=65 the grid is two blocks and the kernel writes
+past the region. The example shows a single launch passing the broken kernel
+and a family of two failing it.
+
+Varying an argument moves the grid and the region with it in a
+kernel-specific way, so the case file names a rule from a fixed set:
+`same`, `blocks_for(<arg>)`, `same_as(<arg>)` and
+`bytes_for(<arg>, <bytes>)`. There is no expression language. A rule the
+tool does not know is refused, and so is a rule naming an argument the sweep
+does not vary, because following a second argument would mean guessing how
+the two move together.
+
+Argument values live in `Kernel.init` rather than in `Launch`, so a member
+carries a whole parameter set, each rendered through the same functions a
+single launch goes through. One `native_decide` covers the family, and
+`List.findSome?` stops at the first failure, so a family whose first member
+is broken costs one launch rather than all of them. The counterexample
+carries the member's label.
+
+### Fixed, an emitter bug read as a kernel fault
+- A FAIL with no counterexample is now an ERROR that says it is a tool
+  fault. Every `#eval` runs before any theorem, so a real counterexample
+  always prints a brief; `sorryAx` with no brief means the generated module
+  never evaluated. A stray brace in a family literal made a correct kernel
+  read as "FAIL - proof term depends on sorryAx" with no counterexample,
+  which is the tool blaming a kernel for its own bug.
+
+### Fixed, two paths nothing exercised
+- A family asking for P0-2 alone raised an error about the case file. The
+  member emitter always called `_buf_sizes`, which needs a declared size for
+  every pointer, while only P0-1, P0-4 and P0-6 read one. Same shape as the
+  `bufSizes` bug P0-6 exposed.
+- A family rule whose spec was not asked for is refused instead of quietly
+  doing nothing. `region_count` moves only P0-3's region, and `buffers` only
+  the sizes P0-1, P0-4 and P0-6 read.
+
+### Added, graph capture
+- `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
+  `hipGraphExecKernelNodeSetParams` are interposed. Six entry points now.
+
+`hipGraphLaunch` takes an executable graph and a stream, and carries no
+kernel information at all, so there was nothing to hook there. A graph's
+grid, block and arguments are fixed when a node is added or replaced, and
+those are the calls the library now watches. Each is recorded as its own
+launch, so a node added and then replaced leaves two records and `--launch`
+picks between them.
+
+Stream capture needed nothing: between `hipStreamBeginCapture` and
+`hipStreamEndCapture`, HIP turns ordinary `hipLaunchKernel` calls into
+nodes, and that hook already saw them.
+
+`hipKernelNodeParams` declares its fields in alphabetical rather than
+logical order, so `blockDim` comes before `gridDim`. The offsets were
+measured against ROCm 7.14 and are asserted at compile time, so a
+reordering fails the build rather than reading every field from the wrong
+place. `gridDim` is in blocks, like `hipLaunchKernel`'s first `dim3`, so
+nothing is converted.
+
+What this does not settle: a node's parameters are read when they are set,
+not when the graph runs, and a graph may run many times. The record says
+what a node was built with, and the verdict holds for that.
+
+### Fixed, stale claims in the host documentation
+- `host/README.md` still said the library "interposes `hipLaunchKernel` and
+  nothing else", listed `hipModuleLaunchKernel` as unrecorded, and said the
+  graph entry points were not interposed. All three contradicted its own
+  entry-point table two sections up. They now match the code.
+- The suite reads the interposed entry points out of `host/rkv_capture.cpp`
+  and fails when either README leaves one out or states a different count.
+  Three stale claims survived two feature additions because prose is not
+  compiled; this compiles it.
 
 ### Added, spec P0-6
 - `p0_6`, opt-in: no two lanes of one wavefront write one LDS byte at one
@@ -102,8 +193,8 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 235 tests, up from 199.
-- CI is 20 steps.
+- 287 tests, up from 199.
+- CI is 22 steps.
 
 ## 0.7.0 — 2026-12-18
 

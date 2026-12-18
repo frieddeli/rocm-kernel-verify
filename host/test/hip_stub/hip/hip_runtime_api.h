@@ -45,3 +45,24 @@ typedef struct ihipModuleSymbol_t *hipFunction_t;
 /* Likewise an opaque handle, passed straight through. */
 struct ihipEvent_t;
 typedef struct ihipEvent_t *hipEvent_t;
+
+struct ihipGraph;
+typedef struct ihipGraph *hipGraph_t;
+struct hipGraphNode;
+typedef struct hipGraphNode *hipGraphNode_t;
+struct hipGraphExec;
+typedef struct hipGraphExec *hipGraphExec_t;
+
+/* Declared in the order HIP declares it, which is alphabetical by field
+ * name rather than logical: blockDim comes BEFORE gridDim. The library
+ * reads this struct through a pointer the application owns, so the order
+ * has to agree exactly or every field would be read from the wrong place.
+ */
+typedef struct hipKernelNodeParams {
+  dim3 blockDim;
+  void **extra;
+  void *func;
+  dim3 gridDim;
+  void **kernelParams;
+  unsigned int sharedMemBytes;
+} hipKernelNodeParams;

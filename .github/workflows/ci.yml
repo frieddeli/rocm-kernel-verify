@@ -110,6 +110,66 @@ jobs:
             exit 1
           fi
 
+      - name: A family must catch what one launch hides
+        run: |
+          set -e
+          python3 - <<'PY'
+          import json, pathlib
+          c = json.loads(
+              pathlib.Path("examples/family/fill_bug.case.json").read_text())
+          del c["family"]
+          pathlib.Path("/tmp/one.json").write_text(json.dumps(c))
+          PY
+          # The broken guard is `i <= n`. At n=64 with a block of 64 the
+          # grid is one block, so `i` never reaches 64 and the guard is
+          # never asked the question it gets wrong.
+          python3 rkv.py check --case /tmp/one.json --json > /tmp/one.out
+          python3 rkv.py check \
+            --case examples/family/fill_bug.case.json \
+            --json > /tmp/fam.out || true
+          python3 rkv.py check \
+            --case examples/family/fill_ok.case.json \
+            --json > /tmp/famok.out
+          python3 - <<'PY'
+          import json
+          one = json.load(open("/tmp/one.out"))["specs"]
+          fam = json.load(open("/tmp/fam.out"))
+          ok = json.load(open("/tmp/famok.out"))
+          assert one["p0_3"]["verdict"] == "PASS", one["p0_3"]
+          assert fam["specs"]["p0_3"]["verdict"] == "FAIL", fam["specs"]
+          notes = json.dumps(fam["specs"]["p0_3"]["notes"])
+          assert "fill_bug.hip:19" in notes, notes
+          assert ok["specs"]["p0_3"]["verdict"] == "PASS", ok["specs"]
+          # A PASS must state its reach and must not imply a range.
+          okn = json.dumps(ok["specs"]["p0_3"]["notes"])
+          assert "covered 7 launches" in okn, okn
+          assert "not a range" in okn, okn
+          assert len(ok["family"]) == 7, ok["family"]
+          print("one launch passes, seven do not; the PASS states its reach")
+          PY
+
+      - name: A graph node must capture, and a packed one refuse
+        run: |
+          set -e
+          python3 rkv.py capture \
+            --trace tests/fixtures/capture_graph.jsonl \
+            --ir examples/splitk/splitk.gfx906.ll \
+            --out /tmp/graph.json
+          python3 - <<'PY'
+          import json
+          c = json.load(open("/tmp/graph.json"))
+          assert c["captured"]["entry"] == "hipGraphAddKernelNode", c
+          # gridDim in hipKernelNodeParams is in blocks, like
+          # hipLaunchKernel's first dim3, so nothing is converted.
+          assert c["launch"]["grid"] == [4, 1, 1], c["launch"]
+          print("graph node capture ok")
+          PY
+          python3 rkv.py capture \
+            --trace tests/fixtures/capture_graph_extra.jsonl \
+            --ir examples/splitk/splitk.gfx906.ll \
+            --out /tmp/g2.json && { echo "should have refused"; exit 1; } \
+            || echo "a packed-argument node refused, as it must"
+
       - name: P0-6 must separate two kernels that P0-4 passes
         run: |
           set -e

@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Three entry points
+## Six entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -48,6 +48,10 @@ Then check it as usual:
 | `hipModuleLaunchKernel` | blocks | `extra` | no, refused |
 | `hipExtModuleLaunchKernel` | **work items** | `kernelParams` | yes, divided |
 | `hipExtModuleLaunchKernel` | work items | `extra` | no, refused |
+| `hipGraphAddKernelNode` | blocks | `kernelParams` | yes |
+| `hipGraphAddKernelNode` | blocks | `extra` | no, refused |
+| `hipGraphKernelNodeSetParams` | blocks | `kernelParams` | yes |
+| `hipGraphExecKernelNodeSetParams` | blocks | `kernelParams` | yes |
 
 `hipModuleLaunchKernel` is the one a framework uses when it loads a code
 object at run time rather than linking the kernel into the program. Its
@@ -116,8 +120,8 @@ When the division is not exact the launch is **refused**, not rounded. A
 case file states a grid in blocks, and rounding would put a partial block
 into the launch the spec reasons about.
 
-The graph entry points are not interposed. A launch through `hipGraphLaunch`
-is not recorded at all.
+Graph nodes are interposed too, at the calls that set their parameters
+rather than at the launch. See "Graphs" below.
 
 ## One signature describes one kernel
 
@@ -134,7 +138,10 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes `hipLaunchKernel` and nothing else.
+It interposes six entry points: `hipLaunchKernel`,
+`hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
+`hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
+`hipGraphExecKernelNodeSetParams`.
 
 A buffer's base and size come from the runtime, through
 `hipPointerGetAttribute`. That is exact, and it handles a kernel handed
@@ -146,6 +153,41 @@ does interpose it, and such a library calls `hipMalloc` by name from inside
 its own hook. A second hook on that symbol is then re-entered without end,
 and the application dies on a stack overflow. Asking the runtime for the
 extent avoids the problem, and keeps this library to one hook with no state.
+
+## Graphs
+
+`hipGraphLaunch` takes an executable graph and a stream, and carries no
+kernel information at all. There is nothing to read there. The grid, the
+block and the arguments are fixed earlier, so the library watches the calls
+that set them:
+
+| Call | When |
+|---|---|
+| `hipGraphAddKernelNode` | the node is added to the graph |
+| `hipGraphKernelNodeSetParams` | the node's parameters are replaced |
+| `hipGraphExecKernelNodeSetParams` | an instantiated graph's node is replaced |
+
+Each is recorded as its own launch, numbered in the order it happened, so a
+node that is added and then replaced leaves two records. Pick the one that
+matters with `--launch`, or `RKV_ONLY` at capture time.
+
+The grid in `hipKernelNodeParams` is a `dim3` named `gridDim`, in blocks,
+the same unit as `hipLaunchKernel`'s first `dim3`. Nothing is converted.
+
+The struct's fields are declared in alphabetical order rather than logical
+order, so `blockDim` comes **before** `gridDim`. The library asserts the
+measured offsets at compile time against whichever HIP builds it, so a
+reordering fails the build instead of reading every field from the wrong
+place.
+
+**Stream capture needs nothing here.** Between `hipStreamBeginCapture` and
+`hipStreamEndCapture`, HIP turns ordinary `hipLaunchKernel` calls into
+nodes, and that hook already sees them.
+
+**What this does not settle.** A node's parameters are read when they are
+set, not when the graph runs, and a graph may run many times. The record
+says what the node was built with, and the verdict holds for that. Watching
+`hipGraphLaunch` would not improve on it: the call carries nothing to read.
 
 ## When something goes wrong
 
@@ -164,8 +206,9 @@ the application is not affected.
 - One process. It does not follow a launch into a child process.
 - One kernel shape per run. Use `RKV_ONLY` when the application launches more
   than one kind of kernel.
-- `hipLaunchKernel` only. A kernel launched through
-  `hipModuleLaunchKernel` or `hipGraphLaunch` is not recorded.
+- A graph node's parameters are read when the node is added or replaced,
+  not when the graph runs. A node added and never replaced runs as
+  recorded. See "Graphs" above for what that does and does not settle.
 - The kernel's name is not in the trace unless the binary exports its launch
   stub, which an executable usually does not. Name the kernel with
   `--kernel` when the IR holds more than one.

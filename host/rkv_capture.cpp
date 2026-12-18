@@ -220,6 +220,37 @@ typedef hipError_t (*ExtModLaunchFn)(hipFunction_t, uint32_t, uint32_t,
                                      size_t, hipStream_t, void **, void **,
                                      hipEvent_t, hipEvent_t, uint32_t);
 
+// A graph carries no kernel information at launch: hipGraphLaunch takes
+// only an executable graph and a stream. The grid, the block and the
+// arguments are fixed when a node is added, and may be replaced later, so
+// those are the calls worth watching. Each is recorded as its own launch,
+// because each is a set of parameters that may run.
+//
+// Kernels launched inside hipStreamBeginCapture need nothing here: HIP
+// turns ordinary hipLaunchKernel calls into nodes, and that hook sees them.
+// The library reads this struct through a pointer the application owns, so
+// its layout has to agree with the HIP that built the application. These
+// offsets were measured against ROCm 7.14 and hold for the test stub too.
+// If HIP ever reorders the fields, this fails the build rather than reading
+// every field from the wrong place.
+static_assert(sizeof(hipKernelNodeParams) == 64, "node params size");
+static_assert(offsetof(hipKernelNodeParams, blockDim) == 0, "blockDim");
+static_assert(offsetof(hipKernelNodeParams, extra) == 16, "extra");
+static_assert(offsetof(hipKernelNodeParams, func) == 24, "func");
+static_assert(offsetof(hipKernelNodeParams, gridDim) == 32, "gridDim");
+static_assert(offsetof(hipKernelNodeParams, kernelParams) == 48,
+              "kernelParams");
+static_assert(offsetof(hipKernelNodeParams, sharedMemBytes) == 56,
+              "sharedMemBytes");
+
+typedef hipError_t (*AddKernelNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                      const hipGraphNode_t *, size_t,
+                                      const hipKernelNodeParams *);
+typedef hipError_t (*SetNodeParamsFn)(hipGraphNode_t,
+                                      const hipKernelNodeParams *);
+typedef hipError_t (*SetExecNodeParamsFn)(hipGraphExec_t, hipGraphNode_t,
+                                          const hipKernelNodeParams *);
+
 typedef hipError_t (*LaunchFn)(const void *, dim3, dim3, void **, size_t,
                                hipStream_t);
 
@@ -385,6 +416,36 @@ void recordRefusal(unsigned long seq, const char *entry,
   fflush(f);
 }
 
+// Record one set of kernel-node parameters as a launch.
+void recordNode(const hipKernelNodeParams *p, const char *entry) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  const unsigned long seq = g_launch.fetch_add(1);
+  const long only = onlyLaunch();
+  if (only < 0 || (unsigned long)only == seq) {
+    if (!p) {
+      recordRefusal(seq, entry, "the call passed no node parameters");
+    } else if (!p->kernelParams) {
+      recordRefusal(seq, entry,
+                    p->extra ? "the node passed `extra` rather than "
+                               "`kernelParams`; this library does not read "
+                               "the packed argument buffer"
+                             : "the node passed neither `kernelParams` "
+                               "nor `extra`");
+    } else {
+      // gridDim is in blocks here, the same unit as hipLaunchKernel's
+      // first dim3, and `func` is a stub symbol in this process.
+      recordLaunch(p->func, p->gridDim, p->blockDim, p->kernelParams,
+                   p->sharedMemBytes, seq, entry);
+    }
+  } else {
+    mark("launch: skipped, RKV_ONLY names another one");
+  }
+  g_inside.store(false);
+}
+
 }  // namespace
 
 extern "C" {
@@ -510,6 +571,42 @@ hipError_t hipExtModuleLaunchKernel(hipFunction_t f, uint32_t gwsX,
   mark("hipExtModuleLaunchKernel: handing on");
   return fn(f, gwsX, gwsY, gwsZ, lwsX, lwsY, lwsZ, shared, stream,
             kernelParams, extra, startEvent, stopEvent, flags);
+}
+
+hipError_t hipGraphAddKernelNode(hipGraphNode_t *pGraphNode,
+                                 hipGraph_t graph,
+                                 const hipGraphNode_t *pDependencies,
+                                 size_t numDependencies,
+                                 const hipKernelNodeParams *pNodeParams) {
+  mark("hipGraphAddKernelNode: entered");
+  static AddKernelNodeFn fn =
+      real<AddKernelNodeFn>("hipGraphAddKernelNode");
+  if (!fn) return hipErrorNotSupported;
+  recordNode(pNodeParams, "hipGraphAddKernelNode");
+  return fn(pGraphNode, graph, pDependencies, numDependencies, pNodeParams);
+}
+
+hipError_t hipGraphKernelNodeSetParams(
+    hipGraphNode_t node, const hipKernelNodeParams *pNodeParams) {
+  mark("hipGraphKernelNodeSetParams: entered");
+  static SetNodeParamsFn fn =
+      real<SetNodeParamsFn>("hipGraphKernelNodeSetParams");
+  if (!fn) return hipErrorNotSupported;
+  // The node's parameters are being replaced, so what was recorded when it
+  // was added is no longer what will run.
+  recordNode(pNodeParams, "hipGraphKernelNodeSetParams");
+  return fn(node, pNodeParams);
+}
+
+hipError_t hipGraphExecKernelNodeSetParams(
+    hipGraphExec_t hGraphExec, hipGraphNode_t node,
+    const hipKernelNodeParams *pNodeParams) {
+  mark("hipGraphExecKernelNodeSetParams: entered");
+  static SetExecNodeParamsFn fn =
+      real<SetExecNodeParamsFn>("hipGraphExecKernelNodeSetParams");
+  if (!fn) return hipErrorNotSupported;
+  recordNode(pNodeParams, "hipGraphExecKernelNodeSetParams");
+  return fn(hGraphExec, node, pNodeParams);
 }
 
 }  // extern "C"

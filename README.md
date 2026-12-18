@@ -60,7 +60,10 @@ carry. So P0-6 names the site and says it cannot decide. See
 P0-6 separates.
 
 A case file may ask for any of the six, or all of them. Each gets its own
-verdict, and one may be proved while another is refused. Ask for P0-2
+verdict, and one may be proved while another is refused. It may also name a
+**family** of launches instead of one, and the verdict then covers every
+member of that set and says how many. That is a declared set, not a range:
+see "Launch families" in `docs/specs.md`. Ask for P0-2
 whenever you ask for P0-4: an epoch is a count of barriers, so the two specs
 only line up when the barriers agree.
 
@@ -105,9 +108,10 @@ Two specs cannot see that bug. The third names it in one line.
   instruction selector is not checked by them. P0-5 reads the assembly, so it
   sees one stage further down, but the assembler and the hardware are below
   both.
-- Any shape but the one in the case file, for P0-1 to P0-4. A verdict covers
-  the launch and the argument values you give it. P0-5 is the exception: it
-  holds for every launch.
+- Any shape but the ones in the case file, for P0-1 to P0-4 and P0-6. A
+  verdict covers the launches and argument values you give it, whether that
+  is one launch or a declared family of them, and claims nothing outside
+  that set. P0-5 is the exception: it holds for every launch.
 
 ## Verdicts
 
@@ -298,6 +302,7 @@ wrong PASS.
 | [examples/splitk-rdna/README.md](examples/splitk-rdna/README.md) | what changes on a second target |
 | [examples/splitk-gfx12/README.md](examples/splitk-gfx12/README.md) | what changes again on RDNA4 |
 | [examples/lane-conflict/README.md](examples/lane-conflict/README.md) | what P0-4 cannot see, and why P0-6 says UNDECIDED |
+| [examples/family/README.md](examples/family/README.md) | why one launch is not enough, and what a family does not prove |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | adding a spec, and the refusal discipline |
 
 ## Writing a case file
@@ -343,11 +348,14 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks three entry points: `hipLaunchKernel`, `hipModuleLaunchKernel`
-and `hipExtModuleLaunchKernel`. The last two are what a framework calls
-when it loads a code object at run time, and the third takes its grid in
-work items rather than blocks, so the library divides. A launch through a
-graph is not recorded. Buffer sizes come from the
+It hooks six entry points. Three are launches: `hipLaunchKernel`,
+`hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
+what a framework calls when it loads a code object at run time, and the
+third takes its grid in work items rather than blocks, so the library
+divides. Three are graph nodes: `hipGraphAddKernelNode`,
+`hipGraphKernelNodeSetParams` and `hipGraphExecKernelNodeSetParams`, which
+is where a graph's grid and arguments are actually set.
+Buffer sizes come from the
 runtime, through `hipPointerGetAttribute`, so a kernel handed `buf + offset`
 is credited with the room left from the pointer on and not the whole
 allocation. `RKV_SIG` comes from the kernel's own IR, so no argument width is
@@ -493,16 +501,22 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.8. Six specs, nine worked examples, three wait-counter families,
-a host capture through three entry points, and twelve theorems in the Lean
+Version 0.8. Six specs, ten worked examples, three wait-counter families,
+a host capture through six entry points, and twelve theorems in the Lean
 kernel. Every spec on the roadmap is built.
 
 Not done, in order:
 
-1. A whole-range proof. Four of the five verdicts are for one launch and one
-   set of argument values, never for all of them. P0-5 is the exception: it
-   holds for every input. Widening the others is the largest piece of work
-   left, and the one that would change what the tool is.
+1. A whole-range proof. Five of the six verdicts are for the launches named
+   in the case file, never for all of them. P0-5 is the exception: it holds
+   for every input.
+
+   A **launch family** narrows this without closing it: a case file may name
+   a set of launches, and the verdict then covers every member of that set.
+   That is bounded enumeration, not quantification, and the report says so
+   in those words. Proving a spec for every `n` needs a symbolic argument
+   per kernel rather than a decision per launch, which would change what the
+   tool is. See "Launch families" in `docs/specs.md`.
 2. A verdict on a lane write conflict. P0-6 finds two lanes of one
    wavefront writing one LDS byte at one instruction, where the hardware
    fixes no order, and reports UNDECIDED with the site. It cannot say FAIL,
@@ -513,13 +527,17 @@ Not done, in order:
    has to stop the compiler reordering the accesses, with
    `__builtin_amdgcn_wave_barrier()` or a volatile access, and no spec here
    checks that.
-3. `expcnt`. P0-5 models `vmcnt`, `lgkmcnt` and the gfx10 store counter.
-   The remaining counter orders a source register against reuse. No kernel
+3. `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the gfx10 store
+   counter, and all four of gfx12's. The remaining counter orders a source
+   register against reuse. No kernel
    compiled here emits a wait on it, so there is nothing to validate a model
    against; see `docs/specs.md`.
-4. `hipGraphLaunch` captures. A graph is built from node parameters rather
-   than passed at the launch, so nothing is recorded for one. The packed
-   `extra` form of the two module entry points is seen but refused.
+4. A verdict that follows a graph through every run. Node parameters are
+   read when they are set, and a graph may run many times, so the record
+   says what a node was built with rather than what each run did. Watching
+   `hipGraphLaunch` would not improve on that: the call carries only an
+   executable graph and a stream. The packed `extra` form of the module and
+   node entry points is seen but refused.
 5. Targets past gfx12. P0-5 is checked on gfx906, gfx1100 and gfx1200,
    with a worked example for each, and refuses anything else rather than
    reading it with the wrong counter model. A `flat_*` operation on gfx12

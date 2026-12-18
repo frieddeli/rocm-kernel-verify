@@ -1,0 +1,60 @@
+{
+  "case": "fill-ok",
+  "kernel": "fill_kernel",
+  "target": "gfx906",
+  "source": "examples/family/fill_ok.hip",
+  "ir": "examples/family/fill_ok.gfx906.ll",
+  "args": [
+    "out",
+    "n"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      64,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "n": 64
+  },
+  "buffers": {
+    "out": {
+      "bytes": 256
+    }
+  },
+  "spec": {
+    "p0_3": {
+      "buffer": "out",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 64
+    },
+    "p0_1": {}
+  },
+  "family": {
+    "vary": "n",
+    "values": [
+      1,
+      63,
+      64,
+      65,
+      127,
+      128,
+      129
+    ],
+    "grid_x": "blocks_for(n)",
+    "region_count": "same_as(n)",
+    "buffers": {
+      "out": "bytes_for(n, 4)"
+    }
+  },
+  "toolchain": {
+    "ir_flags": "hipcc --cuda-device-only -O2 -gline-tables-only --offload-arch=gfx906 -S -emit-llvm"
+  }
+}

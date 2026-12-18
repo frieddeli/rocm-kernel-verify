@@ -52,6 +52,8 @@ SC9_CASE = FIX / "store_counter_gfx9_case.json"
 SC10_CASE = FIX / "store_counter_gfx10_case.json"
 GFX12_CASE = ROOT / "examples/splitk-gfx12/case.json"
 GFX12_ISA = ROOT / "examples/splitk-gfx12/splitk.gfx1200.s"
+FAM_BAD = ROOT / "examples/family/fill_bug.case.json"
+FAM_OK = ROOT / "examples/family/fill_ok.case.json"
 LANE_BAD = ROOT / "examples/lane-conflict/lane_conflict.case.json"
 LANE_OK = ROOT / "examples/lane-conflict/lane_ok.case.json"
 RDNA_CASE = ROOT / "examples/splitk-rdna/case.json"
@@ -273,6 +275,32 @@ def test_docs() -> None:
                 twice.append(q[:60])
             seen.add(q)
         check(f"{rel} repeats no paragraph", not twice, str(twice[:2]))
+
+    # Every entry point the library interposes must be named in both
+    # READMEs, and the count they state must match the code. Three stale
+    # claims survived two feature additions here: host/README.md still said
+    # the library interposed "hipLaunchKernel and nothing else" and listed
+    # hipModuleLaunchKernel as unrecorded, while its own table two sections
+    # up contradicted both. Nothing noticed, because prose is not compiled.
+    cap = (ROOT / "host/rkv_capture.cpp").read_text()
+    body = cap.split('extern "C" {', 1)[1]
+    hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
+    check("the library interposes six entry points", len(hooks) == 6,
+          str(hooks))
+    host_doc = (ROOT / "host/README.md").read_text()
+    main_doc = (ROOT / "README.md").read_text()
+    for hook in hooks:
+        check(f"host/README.md names {hook}", hook in host_doc, hook)
+        check(f"README.md names {hook}", hook in main_doc, hook)
+    # The word, not the digit: both files write the count out.
+    words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
+    word = words[len(hooks)]
+    for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
+        said = re.findall(r"(\w+) entry points", text)
+        wrong = [w for w in said if w.lower() in words.values()
+                 and w.lower() != word]
+        check(f"{rel} says {word} entry points, not another count",
+              not wrong, str(wrong))
 
     # Every spec the tool can run must be named in the specs document and in
     # the README, or a reader cannot find out what a verdict means. The keys
@@ -581,6 +609,53 @@ def test_capture_extmodule() -> None:
           f"rc={r.returncode}")
     check("and the refusal says why",
           "whole number of blocks" in r.stdout, r.stdout[-200:])
+
+
+def test_capture_graph() -> None:
+    print("capture from a graph node")
+    # hipGraphLaunch carries no kernel information: it takes an executable
+    # graph and a stream, and nothing else. The grid, the block and the
+    # arguments are fixed when a node is added, so that is what the library
+    # watches. The grid there is a dim3 named gridDim, in blocks, the same
+    # unit as hipLaunchKernel's first argument.
+    out = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    r = rkv("capture", "--trace", str(FIX / "capture_graph.jsonl"),
+            "--ir", str(ROOT / "examples/splitk/splitk.gfx906.ll"),
+            "--out", str(out))
+    check("a graph node makes a case", r.returncode == 0,
+          (r.stdout + r.stderr)[-300:])
+    c = json.loads(out.read_text())
+    check("the case records the graph entry point",
+          c["captured"]["entry"] == "hipGraphAddKernelNode",
+          str(c["captured"]))
+    check("its grid is in blocks, unconverted",
+          c["launch"]["grid"] == [4, 1, 1], str(c["launch"]["grid"]))
+
+    # A node's parameters may be replaced after it is added, so what was
+    # recorded at the add is no longer what will run. Both are recorded and
+    # the later one can be asked for by number.
+    out = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    r = rkv("capture", "--trace", str(FIX / "capture_graph_update.jsonl"),
+            "--ir", str(ROOT / "examples/splitk/splitk.gfx906.ll"),
+            "--launch", "1", "--out", str(out))
+    check("a replaced node is captured too", r.returncode == 0,
+          (r.stdout + r.stderr)[-300:])
+    c = json.loads(out.read_text())
+    check("the update is recorded as its own launch",
+          c["captured"]["entry"] == "hipGraphExecKernelNodeSetParams",
+          str(c["captured"]))
+    check("with the grid it was replaced with",
+          c["launch"]["grid"] == [8, 1, 1], str(c["launch"]["grid"]))
+
+    # The packed `extra` buffer needs the ABI padding rules, which this
+    # library does not model, so it refuses rather than guess.
+    r = rkv("capture", "--trace", str(FIX / "capture_graph_extra.jsonl"),
+            "--ir", str(ROOT / "examples/splitk/splitk.gfx906.ll"),
+            "--out", str(pathlib.Path(tempfile.mkdtemp()) / "c.json"))
+    check("a packed-argument node is refused", r.returncode == 1,
+          f"rc={r.returncode}")
+    check("and the refusal names the reason",
+          "kernelParams" in r.stdout, r.stdout[-200:])
 
 
 def test_isa() -> None:
@@ -908,6 +983,154 @@ def test_lanes() -> None:
               sv(r, only) == "PASS", f"{sv(r, only)} {r.get('notes')}")
 
 
+def test_families() -> None:
+    print("launch families (Lean)")
+    # The point of a family is the launch a single case cannot reach. This
+    # kernel's guard is `i <= n` where it should be `i < n`, and at n=64
+    # with a block of 64 the grid is one block, so `i` never reaches 64 and
+    # the broken guard is never asked the question it gets wrong.
+    one = json.loads(FAM_BAD.read_text())
+    del one["family"]
+    d = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    d.write_text(json.dumps(one))
+    r = run_rkv(d, "F0")
+    check("one launch passes the broken guard, as it must",
+          sv(r, "p0_3") == "PASS", f"{sv(r,'p0_3')} {r.get('notes')}")
+
+    # The same kernel over seven launches does not.
+    r = run_rkv(FAM_BAD, "F1")
+    check("a family catches it", sv(r, "p0_3") == "FAIL",
+          f"{sv(r,'p0_3')} {r.get('notes')}")
+    note = json.dumps(r["specs"]["p0_3"]["notes"])
+    check("the counterexample names the launch", "n=" in note, note[-200:])
+    check("and the source line", "fill_bug.hip:19" in note, note[-200:])
+
+    # A PASS must say what it covered and must not imply a range.
+    r = run_rkv(FAM_OK, "F2")
+    check("the corrected kernel passes every member",
+          sv(r, "p0_3") == "PASS" and sv(r, "p0_1") == "PASS",
+          f"{sv(r,'p0_3')} {sv(r,'p0_1')}")
+    note = json.dumps(r["specs"]["p0_3"]["notes"])
+    check("the report says how many launches", "covered 7 launches" in note,
+          note[-250:])
+    check("and that it is not a range", "not a range" in note, note[-250:])
+    check("the report lists the launches",
+          r.get("family") == ["n=1", "n=63", "n=64", "n=65", "n=127",
+                              "n=128", "n=129"], str(r.get("family")))
+
+    # The boundary itself: 64 passes, 65 does not.
+    two = json.loads(FAM_BAD.read_text())
+    two["family"]["values"] = [64, 65]
+    d = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    d.write_text(json.dumps(two))
+    r = run_rkv(d, "F3")
+    check("the family of two fails", sv(r, "p0_3") == "FAIL",
+          f"{sv(r,'p0_3')}")
+    note = json.dumps(r["specs"]["p0_3"]["notes"])
+    check("it blames n=65, not n=64", "n=65" in note, note[-200:])
+
+
+def test_tool_faults() -> None:
+    print("a broken module is the tool's fault, not the kernel's")
+    sys.path.insert(0, str(ROOT))
+    import rkv
+
+    # Every `#eval` runs before any theorem, so a real counterexample
+    # always prints a brief. sorryAx with no brief means the module never
+    # evaluated: the generated Lean is broken. Reporting that as a FAIL
+    # blames a kernel for a bug in the emitter, which has happened. A stray
+    # brace in a family literal made a correct kernel read as
+    # "FAIL - proof term depends on sorryAx" with no counterexample.
+    ax = {"p0_3_coverage_exactly_once":
+          ["propext", "sorryAx", "Classical.choice"]}
+    v, notes = rkv._classify_spec("", "p0_3", {}, ax)
+    check("no brief and sorryAx is an ERROR", v == rkv.ERROR, v)
+    check("and it says whose fault it is",
+          "tool fault" in " ".join(notes), str(notes))
+
+    # A real counterexample still reads as a FAIL.
+    v, notes = rkv._classify_spec(
+        "", "p0_3", {"p0_3": "outOfRegion site=x addr=4"}, ax)
+    check("a brief and sorryAx is still a FAIL", v == rkv.FAIL, v)
+    check("and it carries the counterexample",
+          "outOfRegion" in " ".join(notes), str(notes))
+
+    # An inconclusive finding is neither.
+    v, notes = rkv._classify_spec(
+        "", "p0_3", {"p0_3": "notSettled fuel ran out"}, ax)
+    check("an inconclusive finding is UNDECIDED", v == rkv.UNDECIDED, v)
+
+
+def test_family_rules() -> None:
+    print("launch family rules")
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import family as fam
+    base = {"launch": {"grid": [1, 1, 1], "block": [64, 1, 1]},
+            "values": {"n": 64}, "buffers": {"out": {"bytes": 256}},
+            "spec": {"p0_3": {"buffer": "out", "base": 0, "elem_bytes": 4,
+                              "count": 64},
+                     "p0_1": {}}}
+
+    good = dict(base)
+    good["family"] = {"vary": "n", "values": [1, 64, 65],
+                      "grid_x": "blocks_for(n)",
+                      "region_count": "same_as(n)",
+                      "buffers": {"out": "bytes_for(n, 4)"}}
+    members = fam.expand(good)
+    check("a sweep expands to one member per value", len(members) == 3,
+          str(len(members)))
+    # 65 with a block of 64 needs two blocks. That is the whole point.
+    check("the grid follows the block boundary",
+          [m["launch"]["grid"][0] for m in members] == [1, 1, 2],
+          str([m["launch"]["grid"][0] for m in members]))
+    check("the region follows the value",
+          [m["region"]["count"] for m in members] == [1, 64, 65],
+          str([m["region"]["count"] for m in members]))
+    check("the buffer follows the value",
+          [m["buffers"]["out"]["bytes"] for m in members] == [4, 256, 260],
+          str([m["buffers"]["out"]["bytes"] for m in members]))
+
+    # A rule the tool does not know is refused, never guessed at. A rule
+    # that follows a second argument is refused too: how two arguments move
+    # together is not something this can work out.
+    bad = [
+        ("an unknown rule", {"vary": "n", "values": [1], "grid_x": "n/64"}),
+        ("a rule naming another argument",
+         {"vary": "n", "values": [1], "grid_x": "blocks_for(m)"}),
+        ("a sweep over a pointer", {"vary": "out", "values": [1]}),
+        ("an unknown key", {"vary": "n", "values": [1], "stride": "2"}),
+        ("an empty value list", {"vary": "n", "values": []}),
+        ("a repeated value", {"vary": "n", "values": [1, 1]}),
+        ("a negative value", {"vary": "n", "values": [-1]}),
+        ("a buffer the case file does not list",
+         {"vary": "n", "values": [1], "buffers": {"zz": "same"}}),
+        ("a rule with stray spaces",
+         {"vary": "n", "values": [1], "region_count": "same_as( n )"}),
+    ]
+    # A rule whose spec was not asked for would do nothing at all, and a
+    # case file that reads as though it asked for something is worse than
+    # one that is told it did not.
+    quiet = dict(base)
+    quiet["spec"] = {"p0_2": {}}
+    quiet["family"] = {"vary": "n", "values": [1],
+                       "region_count": "same_as(n)"}
+    try:
+        fam.expand(quiet)
+        check("a rule with no spec to move is refused", False, "accepted")
+    except fam.FamilyRefusal:
+        check("a rule with no spec to move is refused", True, "")
+
+    for why, spec in bad:
+        c = {k: (dict(v) if isinstance(v, dict) else v)
+             for k, v in base.items()}
+        c["family"] = spec
+        try:
+            fam.expand(c)
+            check(f"{why} is refused", False, "it was accepted")
+        except fam.FamilyRefusal:
+            check(f"{why} is refused", True, "")
+
+
 def test_gfx12(fast: bool = False) -> None:
     print("gfx12, the third counter family (Lean)")
     # RDNA4 splits the shared lgkmcnt into dscnt and kmcnt. A wait on one
@@ -1008,6 +1231,9 @@ def main() -> int:
     test_capture_isa()
     test_capture_module()
     test_capture_extmodule()
+    test_capture_graph()
+    test_tool_faults()
+    test_family_rules()
     test_isa()
     if not a.fast:
         test_end_to_end()
@@ -1017,6 +1243,7 @@ def main() -> int:
         test_negatives()
         test_waitcnt()
         test_lanes()
+        test_families()
     # Its parse checks are cheap; only the Lean runs need the full suite.
     test_gfx12(fast=a.fast)
     test_targets()

@@ -37,6 +37,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "frontend"))
 
 import emit_lean  # noqa: E402
+import family  # noqa: E402
 import isa  # noqa: E402
 import llir  # noqa: E402
 import slicing as slicer  # noqa: E402
@@ -45,7 +46,8 @@ LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
 MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
-           "RKV/Spec/Race.lean", "RKV/Wir.lean",
+           "RKV/Spec/Race.lean", "RKV/Spec/Family.lean",
+           "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
 # Theorems proved by hand, in the Lean kernel. They must depend on nothing
@@ -246,7 +248,18 @@ def _classify_spec(out: str, spec: str, briefs: dict[str, str],
         if kind in _INCONCLUSIVE:
             return UNDECIDED, [f"the analysis did not conclude: {brief}",
                                _INCONCLUSIVE_HINT[kind]]
-        if brief and brief != "ok":
+        if brief is None:
+            # Every `#eval` runs before any theorem, so a real
+            # counterexample always prints a brief. No brief means the
+            # module never got that far: the generated Lean is broken, and
+            # that is this tool's fault, not the kernel's. Reporting it as
+            # a FAIL would blame a kernel for a bug in the emitter, which
+            # has happened: a stray brace in a family literal made a correct
+            # kernel read as FAIL with no counterexample.
+            return ERROR, ["the generated module did not evaluate, so "
+                           "nothing was decided; run with --verbose to see "
+                           "Lean's output. This is a tool fault."]
+        if brief != "ok":
             notes.append(f"counterexample: {brief}")
         return FAIL, notes + ["proof term depends on sorryAx"]
 
@@ -346,6 +359,19 @@ def _check_ir(case: dict, case_path: pathlib.Path, args,
         report["lean_output"] = (r.stdout + r.stderr).strip()
     per = _classify(r, wanted)
     per.update(blocked)
+    # A family verdict covers the launches it names and no others. Say how
+    # many, so a PASS cannot be read as a statement about a range.
+    if case.get("family"):
+        labels = [m["label"] for m in family.expand(case)]
+        shown = ", ".join(labels[:8])
+        if len(labels) > 8:
+            shown += f", and {len(labels) - 8} more"
+        for spec in per.values():
+            spec["notes"].append(
+                f"covered {len(labels)} launches: {shown}")
+            spec["notes"].append(
+                "a declared set, not a range: nothing is claimed for a "
+                "launch outside it")
     return per
 
 
@@ -427,6 +453,9 @@ def cmd_check(args) -> int:
     if isa_wanted:
         per.update(_check_isa(case, case_path, args, report))
 
+    # A machine reader needs the launches by name, not only the count.
+    if case.get("family"):
+        report["family"] = [m["label"] for m in family.expand(case)]
     report["specs"] = {k: per[k] for k in order if k in per}
     report["verdict"] = max((v["verdict"] for v in per.values()),
                             key=lambda x: _RANK[x])
