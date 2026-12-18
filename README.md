@@ -6,8 +6,8 @@ This project applies the method of
 [lean_kernel_verify](https://github.com/facebookresearch/lean_kernel_verify)
 (LKV, MIT, Meta) to AMDGPU. LKV reads PTX and targets NVIDIA Blackwell. This
 project reads AMDGPU LLVM IR and assembly, and targets gfx906, gfx1100 and
-gfx1200, with a worked example on each. The architecture is LKV's. No source code was
-copied. See [NOTICE](NOTICE).
+gfx1200, with a worked example on each. The architecture is LKV's. No
+source code was copied. See [NOTICE](NOTICE).
 
 There is no hand-written model of the kernel. The real compiler runs, and the
 checker reads what it produced.
@@ -46,7 +46,20 @@ This one reads the kernel's **assembly**, not its LLVM IR, because
 only spec here that is not per-input. It holds for every launch, every work
 item and every argument, because wait counters do not depend on data.
 
-A case file may ask for any of the five, or all of them. Each gets its own
+**P0-6, no two lanes write one LDS byte at one instruction.** Opt-in. P0-4
+treats a wavefront as one unit, which is right: its lanes run in lockstep, so
+a write by one lane reaches the others at the next instruction. What that
+leaves out is two lanes writing one byte **inside** one instruction, where
+the hardware fixes no order and one lane wins at random.
+
+This spec reports UNDECIDED, never FAIL, and that is deliberate. Every lane
+writing the same value to one address is a legal broadcast, and separating
+that from a real conflict needs the value written, which the KIR does not
+carry. So P0-6 names the site and says it cannot decide. See
+`examples/lane-conflict`, two kernels one line apart that P0-4 passes and
+P0-6 separates.
+
+A case file may ask for any of the six, or all of them. Each gets its own
 verdict, and one may be proved while another is refused. Ask for P0-2
 whenever you ask for P0-4: an epoch is a count of barriers, so the two specs
 only line up when the barriers agree.
@@ -284,6 +297,7 @@ wrong PASS.
 | [examples/waitcnt-bug/README.md](examples/waitcnt-bug/README.md) | why P0-5 reads the assembly and not the IR |
 | [examples/splitk-rdna/README.md](examples/splitk-rdna/README.md) | what changes on a second target |
 | [examples/splitk-gfx12/README.md](examples/splitk-gfx12/README.md) | what changes again on RDNA4 |
+| [examples/lane-conflict/README.md](examples/lane-conflict/README.md) | what P0-4 cannot see, and why P0-6 says UNDECIDED |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | adding a spec, and the refusal discipline |
 
 ## Writing a case file
@@ -329,10 +343,11 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks `hipLaunchKernel` and `hipModuleLaunchKernel`, the second being
-what a framework calls when it loads a code object at run time. Nothing
-else is hooked, so a launch through `hipExtModuleLaunchKernel` or a graph
-is not recorded. Buffer sizes come from the
+It hooks three entry points: `hipLaunchKernel`, `hipModuleLaunchKernel`
+and `hipExtModuleLaunchKernel`. The last two are what a framework calls
+when it loads a code object at run time, and the third takes its grid in
+work items rather than blocks, so the library divides. A launch through a
+graph is not recorded. Buffer sizes come from the
 runtime, through `hipPointerGetAttribute`, so a kernel handed `buf + offset`
 is credited with the room left from the pointer on and not the whole
 allocation. `RKV_SIG` comes from the kernel's own IR, so no argument width is
@@ -478,8 +493,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.8. Five specs, eight worked examples, three wait-counter families,
-a host capture through two entry points, and twelve theorems in the Lean
+Version 0.8. Six specs, nine worked examples, three wait-counter families,
+a host capture through three entry points, and twelve theorems in the Lean
 kernel. Every spec on the roadmap is built.
 
 Not done, in order:
@@ -488,17 +503,23 @@ Not done, in order:
    set of argument values, never for all of them. P0-5 is the exception: it
    holds for every input. Widening the others is the largest piece of work
    left, and the one that would change what the tool is.
-2. Races between two lanes of one wavefront. P0-4 treats a wavefront as one
-   unit, because its lanes run in lockstep. A kernel that passes data between
-   lanes still has to stop the compiler reordering the accesses, and this
-   tool does not check that.
+2. A verdict on a lane write conflict. P0-6 finds two lanes of one
+   wavefront writing one LDS byte at one instruction, where the hardware
+   fixes no order, and reports UNDECIDED with the site. It cannot say FAIL,
+   because every lane writing the same value to one address is a legal
+   broadcast and the KIR carries no stored value. Deciding it means
+   extending the contract to carry one.
+   A kernel that passes data between lanes at different instructions also
+   has to stop the compiler reordering the accesses, with
+   `__builtin_amdgcn_wave_barrier()` or a volatile access, and no spec here
+   checks that.
 3. `expcnt`. P0-5 models `vmcnt`, `lgkmcnt` and the gfx10 store counter.
    The remaining counter orders a source register against reuse. No kernel
    compiled here emits a wait on it, so there is nothing to validate a model
    against; see `docs/specs.md`.
-4. `hipExtModuleLaunchKernel` and `hipGraphLaunch` captures. Neither is
-   interposed, so a launch through either is not recorded at all. The
-   packed `extra` form of `hipModuleLaunchKernel` is seen but refused.
+4. `hipGraphLaunch` captures. A graph is built from node parameters rather
+   than passed at the launch, so nothing is recorded for one. The packed
+   `extra` form of the two module entry points is seen but refused.
 5. Targets past gfx12. P0-5 is checked on gfx906, gfx1100 and gfx1200,
    with a worked example for each, and refuses anything else rather than
    reading it with the wrong counter model. A `flat_*` operation on gfx12

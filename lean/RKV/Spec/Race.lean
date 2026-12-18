@@ -37,6 +37,12 @@ inductive RaceFinding where
   /-- Two wavefronts touched one LDS byte in one epoch, and one wrote. -/
   | race (wg : Ctx) (site : String) (c : Ctx) (wave other : Nat)
       (epoch : Nat) (buf off : Nat) (isWrite : Bool)
+  /-- Two lanes of one wavefront wrote one LDS byte in one instruction.
+      Which lane wins is unspecified. Whether that matters depends on the
+      values written, which this contract does not carry, so this is
+      reported as undecided rather than as a fault. -/
+  | laneConflict (wg : Ctx) (site : String) (c : Ctx) (other : Nat)
+      (epoch : Nat) (buf off : Nat)
   /-- The kernel ran more barriers than the spec made room for. -/
   | tooManyEpochs (c : Ctx) (epochs : Nat)
   /-- An LDS access landed outside the LDS the compiler declared. -/
@@ -50,6 +56,10 @@ def RaceFinding.brief : RaceFinding → String
       s!"wi=({c.lx},{c.ly},{c.lz}) wave={w} other=wave{o} " ++
       s!"epoch={ep} lds={b} byte={off} " ++
       (if wr then "thisAccessWrites" else "theOtherAccessWrote")
+  | .laneConflict wg s c o ep b off =>
+      s!"laneConflict wg=({wg.gx},{wg.gy},{wg.gz}) site={s} " ++
+      s!"wi=({c.lx},{c.ly},{c.lz}) other=item{o} " ++
+      s!"epoch={ep} lds={b} byte={off}"
   | .tooManyEpochs c n => s!"tooManyEpochs {ctxBrief c} epochs={n}"
   | .outsideLds s c b off by_ =>
       s!"outsideLds site={s} {ctxBrief c} lds={b} off={off} bytes={by_}"
@@ -121,6 +131,66 @@ def scanWorkItem (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
                   wrote := if w then sh.wrote.set! i true else sh.wrote }
     return .ok sh
 
+/-! ## P0-6: two lanes of one wavefront writing one byte at one instruction
+
+    Lanes of one wavefront run in lockstep, so a write by one lane at an
+    instruction is visible to the others at the next one. Two lanes touching
+    one byte at **different** instructions is therefore ordered by the
+    hardware, and kernels rely on it. P0-4 says so and leaves it alone.
+
+    What the hardware does not order is two lanes writing one byte in **one**
+    instruction. One lane wins, and which one is unspecified.
+
+    That is not always a fault. Every lane writing the same value to one
+    address is a legal broadcast. Telling the two apart needs the value
+    written, and the contract does not carry one: `ldsStore` has no value
+    operand. So a finding here is reported as undecided, not as a fault. -/
+
+/-- Per epoch and byte: the site of the last write, plus one, and the work
+    item that made it, plus one, with its wavefront. -/
+structure LaneShadow where
+  site : Array Nat
+  item : Array Nat
+  wave : Array Nat
+  deriving Inhabited
+
+def LaneShadow.empty (cells : Nat) : LaneShadow :=
+  { site := Array.replicate cells 0, item := Array.replicate cells 0,
+    wave := Array.replicate cells 0 }
+
+/-- Walk one work item's writes and fold them into the lane shadow. -/
+def scanLanes (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
+    (wg c : Ctx) (wave item : Nat) (ev : Array Event) (sh0 : LaneShadow) :
+    Except RaceFinding LaneShadow :=
+  Id.run do
+    let mut sh := sh0
+    let mut epoch := 0
+    for e in ev do
+      if e.kind == .barrier then
+        epoch := epoch + 1
+        if epoch ≥ maxEpochs then
+          return .error (.tooManyEpochs c epoch)
+      else if e.kind.isLds && e.kind.writes then
+        if e.buf ≥ m.sizes.size then
+          return .error (.outsideLds (siteName k e.site) c e.buf
+                          e.off.toNat e.bytes)
+        let off := e.off.toNat
+        if off + e.bytes > m.sizes[e.buf]! then
+          return .error (.outsideLds (siteName k e.site) c e.buf off e.bytes)
+        let base := m.starts[e.buf]! + off
+        for d in [0:e.bytes] do
+          let i := epoch * m.total + base + d
+          -- Same instruction, same wavefront, a different lane: the order
+          -- of the two writes is not defined.
+          if sh.site[i]! == e.site + 1 && sh.wave[i]! == wave + 1
+              && sh.item[i]! != item + 1 then
+            return .error (.laneConflict wg (siteName k e.site) c
+                            (sh.item[i]! - 1) epoch e.buf (off + d))
+          sh := { site := sh.site.set! i (e.site + 1),
+                  item := sh.item.set! i (item + 1),
+                  wave := sh.wave.set! i (wave + 1) }
+    return .ok sh
+
 /-- Run every work item of every workgroup. Return the first race, if any. -/
 def races (k : Kernel) (l : Launch) (m : LdsMap) (waveSize : Nat)
     (maxEpochs : Nat) (fuel : Nat) : Option RaceFinding :=
@@ -151,5 +221,37 @@ def races (k : Kernel) (l : Launch) (m : LdsMap) (waveSize : Nat)
 def ldsRaceFree (k : Kernel) (l : Launch) (m : LdsMap) (waveSize : Nat)
     (maxEpochs : Nat) (fuel : Nat) : Bool :=
   (races k l m waveSize maxEpochs fuel).isNone
+
+/-- Every work item of every workgroup, looking only for two lanes of one
+    wavefront writing one byte at one instruction. -/
+def laneConflicts (k : Kernel) (l : Launch) (m : LdsMap) (waveSize : Nat)
+    (maxEpochs : Nat) (fuel : Nat) : Option RaceFinding :=
+  Id.run do
+    let cells := maxEpochs * m.total
+    for gz in [0:l.gridZ] do
+      for gy in [0:l.gridY] do
+        for gx in [0:l.gridX] do
+          let wg : Ctx := { gx := gx, gy := gy, gz := gz,
+                            lx := 0, ly := 0, lz := 0 }
+          let mut sh := LaneShadow.empty cells
+          let mut item := 0
+          for lz in [0:l.blockZ] do
+            for ly in [0:l.blockY] do
+              for lx in [0:l.blockX] do
+                let c : Ctx :=
+                  { gx := gx, gy := gy, gz := gz, lx := lx, ly := ly, lz := lz }
+                match run k c fuel with
+                | .error e => return some (.runtime c e)
+                | .ok ev =>
+                  match scanLanes k m maxEpochs wg c
+                          (waveOf l waveSize c) item ev sh with
+                  | .error f => return some f
+                  | .ok sh' => sh := sh'
+                item := item + 1
+    return none
+
+def laneWriteSafe (k : Kernel) (l : Launch) (m : LdsMap) (waveSize : Nat)
+    (maxEpochs : Nat) (fuel : Nat) : Bool :=
+  (laneConflicts k l m waveSize maxEpochs fuel).isNone
 
 end RKV

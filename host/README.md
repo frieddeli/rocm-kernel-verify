@@ -39,15 +39,15 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Two entry points
+## Three entry points
 
-The library interposes two:
-
-| Entry point | Arguments | Read? |
-|---|---|---|
-| `hipLaunchKernel` | `void **args` | yes |
-| `hipModuleLaunchKernel` | `kernelParams` | yes |
-| `hipModuleLaunchKernel` | `extra` | no, refused |
+| Entry point | Grid is in | Arguments | Read? |
+|---|---|---|---|
+| `hipLaunchKernel` | blocks | `void **args` | yes |
+| `hipModuleLaunchKernel` | blocks | `kernelParams` | yes |
+| `hipModuleLaunchKernel` | blocks | `extra` | no, refused |
+| `hipExtModuleLaunchKernel` | **work items** | `kernelParams` | yes, divided |
+| `hipExtModuleLaunchKernel` | work items | `extra` | no, refused |
 
 `hipModuleLaunchKernel` is the one a framework uses when it loads a code
 object at run time rather than linking the kernel into the program. Its
@@ -89,8 +89,35 @@ A module function is an opaque handle, not a symbol in the process, so a
 module launch records no symbol name. Pass `--names` if you want readable
 argument names in the case file.
 
-Neither `hipExtModuleLaunchKernel` nor the graph entry points are
-interposed. A launch through one of those is not recorded at all.
+### The one that counts work items
+
+`hipExtModuleLaunchKernel` is the exception, and the header is explicit
+about it:
+
+    @param [in] globalWorkSizeX  X grid dimension specified in work-items.
+    @param [in] localWorkSizeX   X block dimension specified in work-items.
+
+Against `hipModuleLaunchKernel`'s "X grid dimension specified as multiple of
+blockDimX". HIP writes "in work-items" when it means work items, which is
+the clearest evidence that the other one does not.
+
+A gfx906 run confirms both at once. The same launch, written each way, gives
+the kernel the same shape:
+
+    hipModuleLaunchKernel(grid=128, block=64)
+      kernel saw gridDim.x=128 blockDim.x=64 items=8192
+    hipExtModuleLaunchKernel(globalWorkSize=8192, localWorkSize=64)
+      kernel saw gridDim.x=128 blockDim.x=64 items=8192
+
+So the library divides the global work size by the block size, and a trace
+is always in blocks whichever entry point produced it.
+
+When the division is not exact the launch is **refused**, not rounded. A
+case file states a grid in blocks, and rounding would put a partial block
+into the launch the spec reasons about.
+
+The graph entry points are not interposed. A launch through `hipGraphLaunch`
+is not recorded at all.
 
 ## One signature describes one kernel
 

@@ -180,10 +180,12 @@ def emit(kir: dict, case: dict, module: str = "Case",
     want1 = "p0_1" in asked
     want2 = "p0_2" in asked
     want4 = "p0_4" in asked
-    if want4 and kir.get("lds_refusals"):
+    want6 = "p0_6" in asked
+    if (want4 or want6) and kir.get("lds_refusals"):
         raise EmitError(
-            "cannot emit spec p0_4: the slicer refused an LDS address")
-    if not (want3 or want1 or want2 or want4):
+            f"cannot emit spec {'p0_4' if want4 else 'p0_6'}: the slicer "
+            "refused an LDS address")
+    if not (want3 or want1 or want2 or want4 or want6):
         raise EmitError("the case file requests no spec")
     if want1 and kir.get("load_refusals"):
         raise EmitError(
@@ -235,7 +237,12 @@ def emit(kir: dict, case: dict, module: str = "Case",
             f"count := {int(spec['count'])} }}",
             "",
         ]
-    if want1:
+    # P0-1 checks against these, and `ldsMap` names them, so P0-4 and P0-6
+    # need them too. Emitting them only for P0-1 made a case that asked for
+    # P0-4 alone fail on an unknown identifier, which the tool then reported
+    # as a FAIL against the kernel. Every example asks for P0-1 as well, so
+    # nothing caught it until P0-6 arrived.
+    if want1 or want4 or want6:
         lines += [
             "def bufSizes : BufSizes :=",
             f"  #[{_buf_sizes(kir, case)}]",
@@ -280,8 +287,8 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "barriers kernel launch fuel",
             "",
         ]
-    if want4:
-        spec4 = case["spec"]["p0_4"] or {}
+    if want4 or want6:
+        spec4 = case["spec"].get("p0_4") or case["spec"].get("p0_6") or {}
         wave = int(spec4.get("wave_size", _DEFAULT_WAVE))
         epochs = int(spec4.get("max_epochs", 16))
         if wave <= 0:
@@ -300,9 +307,19 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "  , sizes  := bufSizes",
             f"  , total  := {_lds_total(kir)} }}",
             "",
+        ]
+    if want4:
+        lines += [
             "/-- Spec P0-4: the first finding, or `none` when it holds. -/",
             "def verdict4 : Option RaceFinding :=",
             "  races kernel launch ldsMap waveSize maxEpochs fuel",
+            "",
+        ]
+    if want6:
+        lines += [
+            "/-- Spec P0-6: the first finding, or `none` when it holds. -/",
+            "def verdict6 : Option RaceFinding :=",
+            "  laneConflicts kernel launch ldsMap waveSize maxEpochs fuel",
             "",
         ]
 
@@ -319,6 +336,9 @@ def emit(kir: dict, case: dict, module: str = "Case",
     if want4:
         lines.append(
             '#eval IO.println ("RKV p0_4 " ++ raceBriefOf verdict4)')
+    if want6:
+        lines.append(
+            '#eval IO.println ("RKV p0_6 " ++ raceBriefOf verdict6)')
     lines.append("")
 
     if want3:
@@ -355,6 +375,16 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "  native_decide",
             "",
         ]
+    if want6:
+        lines += [
+            "/-- No two lanes of one wavefront write one LDS byte at one "
+            "instruction, where the hardware fixes no order. -/",
+            "theorem p0_6_lane_write_safe :",
+            "    laneWriteSafe kernel launch ldsMap waveSize maxEpochs fuel "
+            "= true := by",
+            "  native_decide",
+            "",
+        ]
     if want3:
         lines.append("#print axioms p0_3_coverage_exactly_once")
     if want1:
@@ -363,6 +393,8 @@ def emit(kir: dict, case: dict, module: str = "Case",
         lines.append("#print axioms p0_2_barriers_agree")
     if want4:
         lines.append("#print axioms p0_4_lds_race_free")
+    if want6:
+        lines.append("#print axioms p0_6_lane_write_safe")
     lines += ["", f"end RKV.{module}", ""]
     return "\n".join(lines)
 

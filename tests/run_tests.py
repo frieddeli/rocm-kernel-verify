@@ -52,6 +52,8 @@ SC9_CASE = FIX / "store_counter_gfx9_case.json"
 SC10_CASE = FIX / "store_counter_gfx10_case.json"
 GFX12_CASE = ROOT / "examples/splitk-gfx12/case.json"
 GFX12_ISA = ROOT / "examples/splitk-gfx12/splitk.gfx1200.s"
+LANE_BAD = ROOT / "examples/lane-conflict/lane_conflict.case.json"
+LANE_OK = ROOT / "examples/lane-conflict/lane_ok.case.json"
 RDNA_CASE = ROOT / "examples/splitk-rdna/case.json"
 RDNA_ISA = ROOT / "examples/splitk-rdna/splitk.gfx1100.s"
 TRACE = FIX / "capture_trace.jsonl"
@@ -279,7 +281,7 @@ def test_docs() -> None:
     tool = (ROOT / "rkv.py").read_text()
     block = re.search(r"SPEC_THEOREM\s*=\s*\{(.*?)\n\}", tool, re.S)
     keys = sorted(set(re.findall(r'"(p0_\d)"', block.group(1))))
-    check("rkv.py declares five specs", len(keys) == 5, str(keys))
+    check("rkv.py declares six specs", len(keys) == 6, str(keys))
     spec_doc = (ROOT / "docs/specs.md").read_text()
     readme = (ROOT / "README.md").read_text()
     for key in keys:
@@ -546,6 +548,39 @@ def test_capture_module() -> None:
     # A refusal must not leave a half-built case behind.
     check("no case file is written on a refusal",
           "UNDECIDED" in r.stdout, r.stdout[-200:])
+
+
+def test_capture_extmodule() -> None:
+    print("capture from an ext module launch")
+    # hipExtModuleLaunchKernel is the one entry point whose grid arrives in
+    # work items. The HIP header says so outright, and a gfx906 run
+    # confirmed it: globalWorkSize 8192 with localWorkSize 64 gives the
+    # kernel gridDim.x == 128. The library divides, so the trace is already
+    # in blocks and nothing downstream has to know the difference.
+    out = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    r = rkv("capture", "--trace", str(FIX / "capture_extmodule.jsonl"),
+            "--ir", str(ROOT / "examples/splitk/splitk.gfx906.ll"),
+            "--out", str(out))
+    check("an ext module launch makes a case", r.returncode == 0,
+          (r.stdout + r.stderr)[-300:])
+    c = json.loads(out.read_text())
+    check("the case records the ext entry point",
+          c["captured"]["entry"] == "hipExtModuleLaunchKernel",
+          str(c["captured"]))
+    check("its grid is in blocks", c["launch"]["grid"] == [2, 2, 2],
+          str(c["launch"]["grid"]))
+
+    # A global work size that is not a whole number of blocks cannot be
+    # stated as a grid, and rounding it would change the launch the spec
+    # reasons about.
+    r = rkv("capture", "--trace",
+            str(FIX / "capture_extmodule_partial.jsonl"),
+            "--ir", str(ROOT / "examples/splitk/splitk.gfx906.ll"),
+            "--out", str(pathlib.Path(tempfile.mkdtemp()) / "c.json"))
+    check("a partial block is refused", r.returncode == 1,
+          f"rc={r.returncode}")
+    check("and the refusal says why",
+          "whole number of blocks" in r.stdout, r.stdout[-200:])
 
 
 def test_isa() -> None:
@@ -832,6 +867,47 @@ def test_audit() -> None:
           proofs.read_text() == keep_p and tool.read_text() == keep_t)
 
 
+def test_lanes() -> None:
+    print("spec P0-6, lane write conflicts (Lean)")
+    # Two kernels one line apart. P0-4 passes both, because there is one
+    # wavefront and the barrier is in place. P0-6 separates them.
+    r = run_rkv(LANE_BAD, "L0")
+    check("P0-4 passes the conflicting kernel, as it must",
+          sv(r, "p0_4") == "PASS", f"{sv(r,'p0_4')} {r.get('notes')}")
+    check("P0-6 does not pass it", sv(r, "p0_6") == "UNDECIDED",
+          f"{sv(r,'p0_6')} {r.get('notes')}")
+    note = json.dumps(r)
+    check("it names the conflict", "laneConflict" in note, note[-300:])
+    check("and the line that causes it", "lane_conflict.hip:15" in note,
+          note[-300:])
+    # Raising fuel cannot decide this, so the report must not say to.
+    check("the advice is not about fuel",
+          "raise `fuel`" not in json.dumps(
+              r["specs"]["p0_6"]["notes"]),
+          str(r["specs"]["p0_6"]["notes"]))
+    check("the advice says values are not carried",
+          "different values" in json.dumps(r["specs"]["p0_6"]["notes"]),
+          str(r["specs"]["p0_6"]["notes"]))
+
+    r = run_rkv(LANE_OK, "L1")
+    check("both specs pass when each lane writes its own byte",
+          sv(r, "p0_4") == "PASS" and sv(r, "p0_6") == "PASS",
+          f"{sv(r,'p0_4')} {sv(r,'p0_6')}")
+
+    # A case asking for one LDS spec alone must still emit `bufSizes`,
+    # which `ldsMap` names. Asking for P0-4 by itself used to fail on an
+    # unknown identifier, and the tool reported that as a FAIL against the
+    # kernel. Every example asks for P0-1 too, so nothing caught it.
+    for only in ("p0_4", "p0_6"):
+        c = json.loads(LANE_OK.read_text())
+        c["spec"] = {only: c["spec"][only]}
+        d = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+        d.write_text(json.dumps(c))
+        r = run_rkv(d, "L2" if only == "p0_4" else "L3")
+        check(f"a case asking for {only} alone still passes",
+              sv(r, only) == "PASS", f"{sv(r, only)} {r.get('notes')}")
+
+
 def test_gfx12(fast: bool = False) -> None:
     print("gfx12, the third counter family (Lean)")
     # RDNA4 splits the shared lgkmcnt into dscnt and kmcnt. A wait on one
@@ -931,6 +1007,7 @@ def main() -> int:
     test_capture()
     test_capture_isa()
     test_capture_module()
+    test_capture_extmodule()
     test_isa()
     if not a.fast:
         test_end_to_end()
@@ -939,6 +1016,7 @@ def main() -> int:
         test_races()
         test_negatives()
         test_waitcnt()
+        test_lanes()
     # Its parse checks are cheap; only the Lean runs need the full suite.
     test_gfx12(fast=a.fast)
     test_targets()

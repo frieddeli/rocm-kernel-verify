@@ -1,0 +1,43 @@
+{
+  "case": "lane-conflict",
+  "kernel": "lane_conflict_kernel",
+  "target": "gfx906",
+  "ir": "examples/lane-conflict/lane_conflict.gfx906.ll",
+  "args": [
+    "out",
+    "n"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      64,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "n": 64
+  },
+  "buffers": {
+    "out": {
+      "bytes": 256
+    }
+  },
+  "spec": {
+    "p0_4": {
+      "wave_size": 64,
+      "max_epochs": 4
+    },
+    "p0_6": {
+      "wave_size": 64,
+      "max_epochs": 4
+    }
+  },
+  "toolchain": {
+    "ir_flags": "hipcc --cuda-device-only -O2 -gline-tables-only --offload-arch=gfx906 -S -emit-llvm"
+  }
+}

@@ -110,6 +110,56 @@ jobs:
             exit 1
           fi
 
+      - name: P0-6 must separate two kernels that P0-4 passes
+        run: |
+          set -e
+          python3 rkv.py check \
+            --case examples/lane-conflict/lane_conflict.case.json \
+            --json > /tmp/lane.json || true
+          python3 rkv.py check \
+            --case examples/lane-conflict/lane_ok.case.json \
+            --json > /tmp/laneok.json || true
+          python3 - <<'PY'
+          import json
+          bad = json.load(open("/tmp/lane.json"))["specs"]
+          ok = json.load(open("/tmp/laneok.json"))["specs"]
+          # P0-4 is right to pass it: one wavefront, barrier in place.
+          assert bad["p0_4"]["verdict"] == "PASS", bad["p0_4"]
+          # P0-6 cannot say FAIL without the stored value, and must not
+          # say PASS either.
+          assert bad["p0_6"]["verdict"] == "UNDECIDED", bad["p0_6"]
+          notes = json.dumps(bad["p0_6"]["notes"])
+          assert "laneConflict" in notes, notes
+          assert "lane_conflict.hip:15" in notes, notes
+          # More fuel cannot decide this, so the advice must not say so.
+          assert "raise `fuel`" not in notes, notes
+          assert ok["p0_4"]["verdict"] == "PASS", ok["p0_4"]
+          assert ok["p0_6"]["verdict"] == "PASS", ok["p0_6"]
+          print("P0-6 separates the two, P0-4 passes both")
+          PY
+
+      - name: An ext module launch must divide, and a partial block refuse
+        run: |
+          set -e
+          python3 rkv.py capture \
+            --trace tests/fixtures/capture_extmodule.jsonl \
+            --ir examples/splitk/splitk.gfx906.ll --out /tmp/ext.json
+          python3 - <<'PY'
+          import json
+          c = json.load(open("/tmp/ext.json"))
+          assert c["captured"]["entry"] == "hipExtModuleLaunchKernel", c["captured"]
+          # This entry point takes the grid in work items; the library
+          # divides, so a trace is in blocks whichever one produced it.
+          assert c["launch"]["grid"] == [2, 2, 2], c["launch"]
+          print("ext module capture ok")
+          PY
+          if python3 rkv.py capture \
+               --trace tests/fixtures/capture_extmodule_partial.jsonl \
+               --ir examples/splitk/splitk.gfx906.ll --out /tmp/x.json; then
+            echo "a partial block was rounded instead of refused"; exit 1
+          fi
+          echo "a partial block refused, as it must"
+
       - name: A module launch must capture, and a packed one must refuse
         run: |
           set -e

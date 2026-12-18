@@ -208,6 +208,18 @@ typedef hipError_t (*ModLaunchFn)(hipFunction_t, unsigned, unsigned, unsigned,
                                   unsigned, unsigned, unsigned, unsigned,
                                   hipStream_t, void **, void **);
 
+// hipExtModuleLaunchKernel takes its grid in WORK ITEMS, not blocks. It is
+// the one entry point here that does, and the HIP header says so outright:
+// "globalWorkSizeX  X grid dimension specified in work-items", against
+// hipModuleLaunchKernel's "X grid dimension specified as multiple of
+// blockDimX". That contrast is also why the other one was read as blocks.
+// So this one is divided by the block size, and refused when the division
+// is not exact rather than rounded in a direction HIP may not share.
+typedef hipError_t (*ExtModLaunchFn)(hipFunction_t, uint32_t, uint32_t,
+                                     uint32_t, uint32_t, uint32_t, uint32_t,
+                                     size_t, hipStream_t, void **, void **,
+                                     hipEvent_t, hipEvent_t, uint32_t);
+
 typedef hipError_t (*LaunchFn)(const void *, dim3, dim3, void **, size_t,
                                hipStream_t);
 
@@ -446,6 +458,58 @@ hipError_t hipModuleLaunchKernel(hipFunction_t f, unsigned gridX,
   mark("hipModuleLaunchKernel: handing on");
   return fn(f, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, stream,
             kernelParams, extra);
+}
+
+hipError_t hipExtModuleLaunchKernel(hipFunction_t f, uint32_t gwsX,
+                                    uint32_t gwsY, uint32_t gwsZ,
+                                    uint32_t lwsX, uint32_t lwsY,
+                                    uint32_t lwsZ, size_t shared,
+                                    hipStream_t stream, void **kernelParams,
+                                    void **extra, hipEvent_t startEvent,
+                                    hipEvent_t stopEvent, uint32_t flags) {
+  mark("hipExtModuleLaunchKernel: entered");
+  static ExtModLaunchFn fn =
+      real<ExtModLaunchFn>("hipExtModuleLaunchKernel");
+  if (!fn) return hipErrorNotSupported;
+  mark("hipExtModuleLaunchKernel: real call resolved");
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const unsigned long seq = g_launch.fetch_add(1);
+    const long only = onlyLaunch();
+    if (only < 0 || (unsigned long)only == seq) {
+      if (!kernelParams) {
+        recordRefusal(seq, "hipExtModuleLaunchKernel",
+                      extra ? "the launch passed `extra` rather than "
+                              "`kernelParams`; this library does not read "
+                              "the packed argument buffer"
+                            : "the launch passed neither `kernelParams` "
+                              "nor `extra`");
+      } else if (lwsX == 0 || lwsY == 0 || lwsZ == 0) {
+        recordRefusal(seq, "hipExtModuleLaunchKernel",
+                      "a block dimension is zero, so the grid cannot be "
+                      "counted in blocks");
+      } else if (gwsX % lwsX || gwsY % lwsY || gwsZ % lwsZ) {
+        // A case file states a grid in blocks. Rounding here would put a
+        // partial block into the launch the spec reasons about, so the
+        // launch is reported as seen and not read.
+        recordRefusal(seq, "hipExtModuleLaunchKernel",
+                      "the global work size is not a whole number of "
+                      "blocks, so it cannot be stated as a grid");
+      } else {
+        const dim3 grid{gwsX / lwsX, gwsY / lwsY, gwsZ / lwsZ};
+        const dim3 block{lwsX, lwsY, lwsZ};
+        recordLaunch(nullptr, grid, block, kernelParams, shared, seq,
+                     "hipExtModuleLaunchKernel");
+      }
+    } else {
+      mark("launch: skipped, RKV_ONLY names another one");
+    }
+    g_inside.store(false);
+  }
+  mark("hipExtModuleLaunchKernel: handing on");
+  return fn(f, gwsX, gwsY, gwsZ, lwsX, lwsY, lwsZ, shared, stream,
+            kernelParams, extra, startEvent, stopEvent, flags);
 }
 
 }  // extern "C"

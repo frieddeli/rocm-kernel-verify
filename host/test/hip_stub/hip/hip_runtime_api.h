@@ -41,3 +41,7 @@ struct dim3 {
  * `void *f` and broke on the real header. */
 struct ihipModuleSymbol_t;
 typedef struct ihipModuleSymbol_t *hipFunction_t;
+
+/* Likewise an opaque handle, passed straight through. */
+struct ihipEvent_t;
+typedef struct ihipEvent_t *hipEvent_t;

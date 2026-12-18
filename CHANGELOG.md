@@ -3,7 +3,42 @@
 ## 0.8.0 — 2026-12-18
 
 gfx12 was refused. It is now a checked target, which makes three
-wait-counter families.
+wait-counter families. Spec P0-6 fills the gap P0-4 documented, and a case
+asking for one LDS spec alone no longer fails for the tool's own reason.
+
+### Added, spec P0-6
+- `p0_6`, opt-in: no two lanes of one wavefront write one LDS byte at one
+  instruction. `examples/lane-conflict` holds two kernels one line apart
+  that P0-4 passes and P0-6 separates.
+
+P0-4 treats a wavefront as one unit, which is right: its lanes run in
+lockstep, so a write by one lane reaches the others at the next instruction
+with no barrier, and kernels rely on it. What that leaves out is two lanes
+writing one byte **inside** one instruction, where the hardware fixes no
+order and one lane wins at random.
+
+P0-6 reports UNDECIDED and never FAIL, deliberately. Every lane writing the
+same value to one address is a legal broadcast, and separating that from a
+real conflict needs the value written, which the contract does not carry:
+`ldsStore` has a site, a pointer and a width, and no value operand. A FAIL
+would blame correct kernels and a PASS would hide broken ones, so the spec
+names the site and says it cannot decide. Carrying stored values in the KIR
+is the work a verdict here is waiting on.
+
+It is opt-in rather than folded into P0-4, because P0-4 means "no race
+between wavefronts" and people rely on that reading. Reporting lane
+conflicts under it would turn a correct broadcasting kernel into UNDECIDED.
+
+The advice line is now chosen per finding. Telling someone to raise `fuel`
+over a lane conflict would send them after the wrong thing, since no amount
+of fuel can decide it.
+
+### Fixed, a spurious FAIL on a single-spec case
+- A case asking for `p0_4` alone failed, and the tool reported that as a
+  FAIL against the kernel. `ldsMap` names `bufSizes`, which was emitted only
+  when `p0_1` was asked for. Every example asks for `p0_1` as well, so
+  nothing exercised it until `p0_6` arrived. Both LDS specs now emit it, and
+  the suite checks each of them on its own.
 
 ### Added, gfx12 (RDNA4)
 - `frontend/isa.py` reads the gfx12 scheme: `s_wait_loadcnt`,
@@ -31,6 +66,22 @@ deleted, weakened from `0xc` to `0xd`, and swapped for `s_wait_kmcnt`. All
 three FAIL at `reg=v82`, naming `dscnt`. The third is the case that only
 separate counters can catch, and CI runs it.
 
+### Added, a third capture entry point
+- `hipExtModuleLaunchKernel` is now interposed. It is the one entry point
+  whose grid arrives in work items rather than blocks, so the library
+  divides by the block size, and refuses a global work size that is not a
+  whole number of blocks rather than rounding it.
+
+The HIP header is explicit here, calling `globalWorkSizeX` "X grid dimension
+specified in work-items" where `hipModuleLaunchKernel` says "as multiple of
+blockDimX". HIP writes "in work-items" when it means work items, which is
+the clearest evidence that the other entry point does not, and it confirms
+the reading taken for that one in 0.7.0.
+
+A gfx906 run checked both at once. The same launch written each way gives
+the kernel `gridDim.x == 128` and 8192 work items, and the trace records
+grid `[128,1,1]` for each, so the conversion is right in both directions.
+
 ### Added, four more theorems
 - `clearIf_clear`, `clearIf_le`, `bumpIf_clear`, `bumpIf_le`. Twelve
   hand-written theorems now, still with no axiom beyond Lean's three.
@@ -51,8 +102,8 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 219 tests, up from 199.
-- CI is 18 steps.
+- 235 tests, up from 199.
+- CI is 20 steps.
 
 ## 0.7.0 — 2026-12-18
 

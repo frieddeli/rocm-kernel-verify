@@ -335,6 +335,57 @@ passes. The spec earns its keep in three places:
 Point `isa` at any `.s` file for the named kernel. The tool does not care
 where it came from.
 
+## P0-6: no two lanes write one LDS byte at one instruction
+
+Opt-in. A case file asks for `p0_6`.
+
+### The gap it fills
+
+P0-4 asks whether two **wavefronts** touch one LDS byte in one epoch with a
+write among them, and treats a wavefront as one unit. That is right: lanes
+of one wavefront run in lockstep, so a write by one lane at an instruction
+reaches the others at the next instruction with no barrier, and kernels rely
+on it.
+
+What that leaves out is two lanes writing one byte **inside one
+instruction**. The hardware fixes no order there. One lane wins and which
+one is unspecified.
+
+### The check
+
+Walk every work item's events. Per epoch and LDS byte, remember the site of
+the last write and the work item that made it. Report a conflict when a
+write finds that byte already written in this epoch, at the same site, by a
+different work item of the same wavefront.
+
+| Case | Verdict | Why |
+|---|---|---|
+| different site | pass | lockstep orders the instructions |
+| different wavefront | pass | that is P0-4's question, not this one |
+| same work item | pass | one lane writing twice is ordered |
+| same site, same wavefront, two lanes | UNDECIDED | no order is defined |
+
+### Why UNDECIDED and never FAIL
+
+Every lane writing the **same** value to one address is a legal broadcast.
+Separating that from a real conflict needs the value written, and the
+contract carries none: `ldsStore` has a site, a pointer and a width, and no
+value operand, so the event record is `(kind, site, buf, off, bytes)`.
+
+A FAIL would blame correct kernels; a PASS would hide broken ones. So P0-6
+says where the conflict is, says it cannot decide, and leaves the judgement
+to a person. Extending the contract to carry stored values would make a
+verdict possible, and that is the work this spec is waiting on.
+
+### Why it is not folded into P0-4
+
+P0-4 means "no race between wavefronts", and people rely on that reading.
+Reporting lane conflicts under it would turn a correct broadcasting kernel
+into UNDECIDED and take meaning away from a verdict that already works.
+
+`examples/lane-conflict` holds two kernels one line apart: P0-4 passes both,
+and P0-6 separates them.
+
 ## How the specs map onto LKV's
 
 LKV targets NVIDIA. Seven of its specs become four here: two collapse into

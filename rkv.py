@@ -122,7 +122,7 @@ def load_case(path: pathlib.Path) -> dict:
     # P0-5 answers for every launch, so a case that asks for it alone needs
     # no launch at all.
     if any(k in case.get("spec", {}) for k in ("p0_1", "p0_2", "p0_3",
-                                               "p0_4")):
+                                               "p0_4", "p0_6")):
         for key in _LAUNCH_KEYS:
             if key not in case:
                 raise SystemExit(f"{ERROR}: case file has no {key!r}")
@@ -196,6 +196,7 @@ SPEC_THEOREM = {
     "p0_2": "p0_2_barriers_agree",
     "p0_4": "p0_4_lds_race_free",
     "p0_5": "p0_5_waits_cover_uses",
+    "p0_6": "p0_6_lane_write_safe",
 }
 SPEC_TITLE = {
     "p0_3": "P0-3 output coverage exactly once",
@@ -203,6 +204,7 @@ SPEC_TITLE = {
     "p0_2": "P0-2 barriers agree across a workgroup",
     "p0_4": "P0-4 LDS accesses are ordered by a barrier",
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
+    "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -210,7 +212,24 @@ _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 # graph and the lattice are both finite, so a fixpoint that does not settle
 # needs more rounds, not a bug report. Reporting one as FAIL would blame the
 # kernel for the tool's budget.
-_INCONCLUSIVE = ("notSettled", "badBlock")
+# Findings the tool cannot turn into a fault. `notSettled` and `badBlock`
+# are about the tool's own limits, not the kernel's. `laneConflict` is about
+# the contract's: two lanes writing one byte at one instruction is a fault
+# only if they write different values, and the KIR carries no stored value,
+# so the honest answer is UNDECIDED.
+_INCONCLUSIVE = ("notSettled", "badBlock", "laneConflict")
+
+# What to do about each. Telling someone to raise `fuel` over a lane
+# conflict would send them after the wrong thing: more fuel cannot decide it.
+_INCONCLUSIVE_HINT = {
+    "notSettled": "raise `fuel` in the case file and run again",
+    "badBlock": "the graph names a block it does not hold; this is a tool "
+                "fault, not a kernel fault",
+    "laneConflict": "two lanes write one byte at one instruction. That is a "
+                    "fault only if they write different values, and this "
+                    "contract carries no stored value. Read the site and "
+                    "decide.",
+}
 
 
 def _classify_spec(out: str, spec: str, briefs: dict[str, str],
@@ -223,9 +242,10 @@ def _classify_spec(out: str, spec: str, briefs: dict[str, str],
     if ax is None:
         return ERROR, [f"no `#print axioms` line for {thm}"]
     if "sorryAx" in ax:
-        if brief and brief.split(" ")[0] in _INCONCLUSIVE:
+        kind = brief.split(" ")[0] if brief else ""
+        if kind in _INCONCLUSIVE:
             return UNDECIDED, [f"the analysis did not conclude: {brief}",
-                               "raise `fuel` in the case file and run again"]
+                               _INCONCLUSIVE_HINT[kind]]
         if brief and brief != "ok":
             notes.append(f"counterexample: {brief}")
         return FAIL, notes + ["proof term depends on sorryAx"]
@@ -382,7 +402,7 @@ def _check_isa(case: dict, case_path: pathlib.Path, args,
 def cmd_check(args) -> int:
     case_path = pathlib.Path(args.case)
     case = load_case(case_path)
-    ir_wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4")
+    ir_wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4", "p0_6")
                  if k in case["spec"]]
     isa_wanted = "p0_5" in case["spec"]
     if not ir_wanted and not isa_wanted:
