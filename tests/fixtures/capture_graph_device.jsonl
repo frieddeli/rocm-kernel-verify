@@ -1,0 +1,4 @@
+{"record":"launch","n":0,"entry":"hipGraphAddKernelNode","stub":100194761766104,"symbol":null,"grid":[4,1,1],"block":[64,1,1],"shared":0,"graph":100195179870288,"node":100195179905136,"args":[{"ptr":135891192381440,"bytes":1024,"alloc_offset":0},{"value":256,"width":4}]}
+{"record":"graph","entry":"hipGraphInstantiate","exec":100195179900736,"graph":100195179870288}
+{"record":"graph","entry":"hipGraphLaunch","exec":100195179900736}
+{"record":"graph","entry":"hipGraphLaunch","exec":100195179900736}

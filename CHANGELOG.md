@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.10.1 — 2026-12-19
+
+### Fixed, the range probe's write-up named the wrong cause
+0.10.0 reported that interval analysis reads the split-K kernel's stores as
+reaching byte 131840 of a 131072-byte buffer. That figure is right. The
+reason given for it was not: it was published as a non-relational limit, on
+the strength of the stores being a 4x4 tile.
+
+The actual cause is that the probe is path-insensitive. `splitk.hip` guards
+its edge stores with `if (r < M && c < N)`, and the probe ignores that
+branch, so it reads every store as if the kernel never checked its indices.
+Under the guard the same arithmetic gives `16384*1*4 + 128*127*4 + 127*4`,
+which is 131068, plus a 4-byte store: exactly the buffer.
+
+This matters because it changes what the roadmap entry claims. It said a
+whole-range verdict needs a per-kernel symbolic argument. What the probe
+shows is that an interval reading needs to respect a branch, which is
+ordinary. The entry now stays open on effort rather than on impossibility.
+
+It is still more work than it sounds, and the attempt is why. The guard does
+not survive compilation as a comparison: `r < M && c < N` becomes a `sel`
+chain feeding one branch, so a predicate must be decomposed first, and a
+fact true on one block must not be applied to another. A patch that
+decomposed the chain correctly but narrowed a single shared environment made
+the analysis strictly worse, taking sixteen bounded stores to one. It was
+reverted rather than kept as broken code.
+
+The suite now checks that both documents name the guard as the cause and
+that the guard is still in the kernel, so the explanation cannot drift back
+or go stale.
+
+### Added, the graph join is verified on a real device
+0.10.0 shipped the join with a stated gap: a graph had never been built,
+instantiated and run through the capture library on real hardware. A GPU
+freed up, so it has been.
+
+On an MI50 under ROCm 7.14, a program that adds a kernel node, instantiates
+the graph and launches it twice produced a trace holding all four records
+the join needs, with the graph handle agreeing across the node and the
+instantiate record. `rkv.py capture` reports `run 2 time(s)` from it, and
+the node's grid and block survive as `grid [4, 1, 1] block [64, 1, 1]`,
+which is what the program set.
+
+The kernel wrote the same results with and without the library preloaded, so
+the interposition is transparent. The trace is kept as
+`tests/fixtures/capture_graph_device.jsonl`, and the suite joins it, so the
+hand-written fixtures now prove the join reads what it is given and this one
+proves the library writes what the join expects.
+
+The caveat is removed from the README and from `host/README.md`.
+
+### Counts
+- 422 tests, up from 416.
+- CI is 30 steps, up from 29.
+
 ## 0.10.0 — 2026-12-19
 
 Four roadmap items were open. Two were open because nothing had tested

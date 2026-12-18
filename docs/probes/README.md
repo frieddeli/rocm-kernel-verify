@@ -37,19 +37,41 @@ The `dst` buffer is 131072 bytes. The kernel's own highest byte is 130292,
 which the tool's exact check confirms by evaluating the launch. The analysis
 concludes 131840, which is 768 bytes past the end.
 
-**Why.** The sixteen stores are a 4x4 tile: each thread writes at its own
-base offset plus 0 to 1548 bytes. Intervals add the largest base to the
-largest tile offset, and no thread attains both — a thread near the top of
-its base range is by construction near the bottom of its tile. Intervals are
-non-relational, so that correlation is exactly what they drop.
+**Why.** The probe is path-insensitive. `splitk.hip` guards its edge stores:
 
-So the probe confirms the roadmap entry rather than overturning it, and now
-with a number: a whole-range spec needs a domain that keeps the relationship
-between a base and an offset, such as octagons or polyhedra, or the
-per-kernel symbolic argument the entry started with.
+```c
+const int r = row0 + i0 + m;
+const int c = col0 + j0 + n;
+if (r < M && c < N) {
+```
 
-A sweep of the grid shows the shape of the answer, with the same
-over-approximation at each size:
+The probe ignores that branch, so it reads every store as if the kernel
+never checked its indices. Work the same arithmetic under the guard, with
+`r` at most 127 and `c` at most 127, and it gives
+
+```
+16384*1*4  +  128*127*4  +  127*4   =  131068
+```
+
+plus a 4-byte store: exactly 131072, the buffer. The figure the probe
+reports is not the kernel's, and the gap is the guard.
+
+**So this does not confirm the roadmap entry's reason.** The entry said a
+whole-range verdict needs a per-kernel symbolic argument. What this probe
+actually shows is that an interval reading needs to respect a branch, which
+is ordinary and well understood.
+
+It is still more work than it sounds, and the second attempt is why. The
+guard does not survive compilation as a comparison: `r < M && c < N` becomes
+a `sel` chain feeding one branch, so a predicate must be decomposed before
+it says anything. A fact that holds on one block must also not be applied to
+another, which means an environment per block rather than the single shared
+one this probe uses. A patch that decomposed the `sel` chain correctly but
+narrowed one shared environment made the analysis strictly worse: sixteen
+bounded stores became one.
+
+A sweep of the grid shows the shape of the answer, with the same guard
+ignored at each size:
 
 | Grid | Highest offset intervals give |
 |---|---|
@@ -75,7 +97,13 @@ third would have supported building it. Comparing against a figure computed
 by hand, and then against every site rather than the first, is what settled
 it.
 
-**Also still missing**, beyond the relational problem: the two loop-carried
-matrix loads do not bound at all, and a probe written in Python proves
-nothing the Lean kernel has checked. Every transfer function would need its
-soundness argued there.
+**Also still missing**: the two loop-carried matrix loads do not bound at
+all, and a probe written in Python proves nothing the Lean kernel has
+checked. Every transfer function would need its soundness argued there, and
+so would the dominance reasoning that lets a guard be applied at all.
+
+**The fourth wrong reading.** The three above were about the figures. This
+one was about what they meant: the 131840 was read as a non-relational
+limit, on the strength of the 4x4 tile structure, and published that way in
+a release. It is a guard the probe skips. Checking the kernel source took
+one command and should have come before the explanation, not after it.

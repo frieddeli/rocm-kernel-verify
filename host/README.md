@@ -232,10 +232,21 @@ Non-kernel nodes are not recorded. A graph holding memory copies or host
 callbacks is read for its kernel nodes only, and the others are invisible
 here.
 
-The signatures were checked against ROCm 7.14, and the library builds clean
-with `hipcc` and exports all nine. A graph has not been built, instantiated
-and run through the library on a real device: the join above is exercised
-against the test stub and against hand-written traces.
+This was run on a real device. On an MI50 under ROCm 7.14, a program that
+adds a node, instantiates the graph and launches it twice produced:
+
+```
+{"record":"launch","entry":"hipGraphAddKernelNode","grid":[4,1,1],
+ "block":[64,1,1],"graph":100195179870288,"node":100195179905136, ...}
+{"record":"graph","entry":"hipGraphInstantiate","exec":100195179900736,
+ "graph":100195179870288}
+{"record":"graph","entry":"hipGraphLaunch","exec":100195179900736}
+{"record":"graph","entry":"hipGraphLaunch","exec":100195179900736}
+```
+
+The kernel wrote the same results with and without the library, so the
+interposition is transparent. That trace is kept as
+`tests/fixtures/capture_graph_device.jsonl` and the suite joins it.
 
 ## When something goes wrong
 

@@ -110,6 +110,28 @@ jobs:
             exit 1
           fi
 
+      - name: The device trace the library produced must still join
+        run: |
+          set -e
+          python3 rkv.py capture \
+            --trace tests/fixtures/capture_graph_device.jsonl \
+            --ir examples/family/fill_ok.gfx906.ll --kernel fill_kernel \
+            --names out,n --out /tmp/dev.json > /tmp/dev.out
+          cat /tmp/dev.out
+          python3 - <<'PY'
+          import pathlib
+          out = pathlib.Path("/tmp/dev.out").read_text()
+          # This trace came off an MI50 under ROCm 7.14, from a program that
+          # adds a node, instantiates the graph and launches it twice. The
+          # hand-written fixtures prove the join reads what it is given;
+          # this proves the library writes what the join expects.
+          assert "node of graph 100195179870288, run 2 time(s)" in out, out
+          # The node parameters have to survive too, or the handles join a
+          # launch nobody can check. The program set 4x1x1 and 64x1x1.
+          assert "grid [4, 1, 1]  block [64, 1, 1]" in out, out
+          print("the device trace joins, with its grid and block intact")
+          PY
+
       - name: A graph run must be tied to the parameters it uses
         run: |
           set -e

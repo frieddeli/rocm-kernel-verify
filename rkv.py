@@ -68,7 +68,7 @@ CLASS_A = [
     "RKV.bumpReg_wf",
 ]
 
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

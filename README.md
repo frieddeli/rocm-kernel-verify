@@ -540,18 +540,26 @@ Not done, in order:
    | What the kernel does | 130292 | fits |
    | What intervals conclude | 131840 | 768 bytes over |
 
-   The sixteen stores are a 4x4 tile, so each thread writes at its own base
-   offset plus 0 to 1548 bytes. Intervals add the largest base to the
-   largest tile offset, and no thread attains both: a thread near the top of
-   its base range is by construction near the bottom of its tile. The
-   analysis therefore reports an address outside the buffer for a kernel
-   that is correct, which is the one answer this tool must never give.
+   The cause is that the probe is **path-insensitive**. `splitk.hip` guards
+   its edge stores with `if (r < M && c < N)`, and the probe ignores that
+   branch, so it reads every store as if the kernel never checked its
+   indices. Under the guard the same arithmetic gives 131068 plus a 4-byte
+   store, which is exactly the buffer, so the figure the probe reports is
+   not the kernel's.
 
-   That is the non-relational limit, measured rather than asserted. Closing
-   it needs a domain that keeps the relationship between a base and an
-   offset, or the per-kernel symbolic argument this entry started with. The
-   two accesses that do not bound at all are the loop-carried matrix loads.
-   See `docs/probes/` for the probe and how to repeat it.
+   A path-sensitive version therefore looks reachable, and is more work than
+   it sounds. The guard does not survive as a comparison: the compiler folds
+   `r < M && c < N` into a `sel` chain feeding one branch, so a predicate has
+   to be decomposed before it says anything, and a fact that holds on one
+   block must not be applied to another. That needs an environment per
+   block. A patch that applied block-local facts to one shared environment
+   was tried and made the analysis strictly worse, taking fifteen of the
+   sixteen bounded stores to unbounded.
+
+   So this entry stays open on effort and care rather than on impossibility,
+   which is a change from what it used to claim. The two accesses that do
+   not bound at all are the loop-carried matrix loads. See `docs/probes/`
+   for the probe and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.
    P0-6 decides the integer case both ways: it compares what two lanes
    store, passes them when equal and fails them when they differ, and it
@@ -590,10 +598,11 @@ Not done, in order:
    one verdict, which is correct: the kernel and its arguments are the same
    both times.
 
-   The signatures were checked against ROCm 7.14 and the library exports
-   all nine, but a graph has not been built and run through it on a real
-   device; the join is exercised against the test stub and hand-written
-   traces.
+   Checked on a real device: on an MI50 under ROCm 7.14 a program that adds
+   a node, instantiates the graph and launches it twice produces a trace
+   that joins to `run 2 time(s)`, with the node's grid and block intact and
+   the kernel writing the same results with and without the library. That
+   trace is kept as a fixture.
 5. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
    gfx1200, and a target's family is decided from its prefix. That prefix
    rule is measured, not assumed: the same fence kernel compiled for twelve

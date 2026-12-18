@@ -480,3 +480,79 @@ export, and each new function-pointer type was verified by taking the
 address of the real function at that type. Both READMEs say what is
 exercised against the stub and what is not.
 
+## 0.10.1 — the probe's figure was right and its explanation was wrong
+
+0.10.0 shipped a measured figure with a wrong reason attached, and the wrong
+reason is the more interesting half.
+
+The figure: interval analysis reads the split-K kernel's stores as reaching
+byte 131840 of a 131072-byte buffer. That is correct and reproducible.
+
+The reason given: a non-relational limit, argued from the stores being a
+4x4 tile where intervals add the largest base offset to the largest tile
+offset although no thread attains both. That reads well and is wrong.
+
+The actual reason: `splitk.hip` line 76 is `if (r < M && c < N)`, and the
+probe ignores branches entirely. It reads every store as if the kernel never
+checked its indices. Under the guard the same arithmetic gives 131068 plus a
+4-byte store, which is exactly the buffer.
+
+One `grep` of the kernel source found it. That grep should have come before
+the explanation rather than after the release, and the sequence is worth
+recording: the probe produced a number, the number was explained by
+reasoning about the code's shape, and the explanation was never checked
+against the code. Three earlier readings of the same probe had already been
+wrong, which should have raised the bar for the fourth rather than lowered
+it.
+
+An attempt to fix the probe failed, and the failure is informative. The
+guard does not survive compilation as a comparison: `r < M && c < N` becomes
+a `sel` chain feeding one branch, so a predicate must be decomposed before it
+says anything. That part worked. What did not is that a fact true on one
+block was applied to the single environment the probe shares across all
+blocks, which is both unsound and imprecise: sixteen bounded stores became
+one. A correct version needs an environment per block. The patch was
+reverted rather than kept, because broken code in the repository is worse
+than none.
+
+The roadmap entry changed as a result. It claimed a whole-range verdict
+needs a per-kernel symbolic argument. What the probe actually shows is that
+an interval reading needs to respect a branch, which is ordinary and well
+understood. The entry now stays open on effort and care, not impossibility.
+
+The suite checks that both documents name the guard as the cause, and that
+the guard is still in the kernel, so the explanation can neither drift back
+nor go stale.
+
+## 0.10.1 — the device check, once a card came free
+
+0.10.0 shipped the graph join with a stated gap: it had never run on real
+hardware, because every attempt found all four MI50s claimed by other
+people's jobs. Two cards came free, so it ran.
+
+A 16 GiB slice, `gpu-batch`, one card. The program adds a kernel node,
+instantiates the graph and launches it twice. The library produced:
+
+    {"record":"launch","entry":"hipGraphAddKernelNode","grid":[4,1,1],
+     "block":[64,1,1],"graph":100195179870288,"node":100195179905136,...}
+    {"record":"graph","entry":"hipGraphInstantiate","exec":100195179900736,
+     "graph":100195179870288}
+    {"record":"graph","entry":"hipGraphLaunch","exec":100195179900736}
+    {"record":"graph","entry":"hipGraphLaunch","exec":100195179900736}
+
+The graph handle agrees across the node and the instantiate record, which is
+the join. `rkv.py capture` reports `run 2 time(s)` from it, and the grid and
+block come back as the program set them. The kernel wrote identical results
+with and without the library preloaded, so the interposition is transparent.
+
+Two small things went wrong first. The job failed because `/work` does not
+exist in that image, which needed an `emptyDir`. And the kernel in the
+family example's IR is named `fill_kernel`, not `fill_ok_kernel`, so the
+first join run reported the right answer and then errored on the kernel
+name.
+
+The trace is kept as `tests/fixtures/capture_graph_device.jsonl`. The
+hand-written fixtures prove the join reads what it is given; this one proves
+the library writes what the join expects. The job, its claim template and
+its configmap were deleted, and the cluster holds nothing of mine.
+

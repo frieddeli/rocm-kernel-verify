@@ -916,12 +916,19 @@ def test_graph_runs() -> None:
     print("a graph run is tied to the parameters it uses")
 
     def cap(trace: str) -> str:
+        # The device trace came from a two-argument kernel, so it needs the
+        # IR that matches it.
+        if "device" in trace:
+            ir = "examples/family/fill_ok.gfx906.ll"
+            kern = "fill_kernel"
+        else:
+            ir = "examples/splitk/splitk.gfx906.ll"
+            kern = "splitk_kernel"
         with tempfile.TemporaryDirectory() as tmp:
             out = subprocess.run(
                 [sys.executable, "-I", "rkv.py", "capture",
                  "--trace", f"tests/fixtures/{trace}",
-                 "--ir", "examples/splitk/splitk.gfx906.ll",
-                 "--kernel", "splitk_kernel",
+                 "--ir", ir, "--kernel", kern,
                  "--out", str(pathlib.Path(tmp) / "c.json")],
                 capture_output=True, text=True, cwd=ROOT)
             return out.stdout + out.stderr
@@ -944,6 +951,20 @@ def test_graph_runs() -> None:
     plain = cap("capture_trace.jsonl")
     check("a plain launch gets no graph line",
           "node of graph" not in plain, plain[:200])
+
+    # A trace the library actually produced, on an MI50 running ROCm 7.14,
+    # from a program that adds a node, instantiates the graph and launches
+    # it twice. The hand-written fixtures above prove the join reads what
+    # it is given; this proves the library writes what the join expects.
+    device = cap("capture_graph_device.jsonl")
+    check("the device trace joins",
+          "node of graph 100195179870288, run 2 time(s)" in device,
+          device[:200])
+    # The node parameters have to survive too, or the handles would be
+    # joining a launch nobody can check. The program set grid 4x1x1 and
+    # block 64x1x1.
+    check("the device trace carries the node's grid and block",
+          "grid [4, 1, 1]  block [64, 1, 1]" in device, device[:300])
 
     # The handles must reach the trace from the library, not just the
     # fixtures: the three hooks that carry only handles have to be there.
@@ -979,7 +1000,21 @@ def test_probe() -> None:
     # that reported a correct kernel as safe would be a different and much
     # worse problem than the one described.
     check("the write-up says the error is an over-approximation",
-          "past the end" in doc or "over" in doc, "")
+          "past the end" in doc, "")
+
+    # And it must name the cause. This was published once with the wrong
+    # one: the gap was read as a non-relational limit, on the strength of
+    # the tile structure, when it is a guard the probe skips. The kernel's
+    # own guard is the evidence, so the write-up has to quote it.
+    check("the write-up names the guard as the cause",
+          "path-insensitive" in doc and "if (r < M && c < N)" in doc, "")
+    check("the roadmap names the guard as the cause",
+          "path-insensitive" in main_doc
+          and "if (r < M && c < N)" in main_doc, "")
+    # The guard has to still be in the kernel, or the explanation is stale.
+    src = (ROOT / "examples/splitk/splitk.hip").read_text()
+    check("the kernel still guards its edge stores",
+          "if (r < M && c < N)" in src, "the guard is gone from splitk.hip")
 
     # Extract the KIR fresh rather than keeping a snapshot. It takes about a
     # tenth of a second, and a snapshot would let the probe keep agreeing
