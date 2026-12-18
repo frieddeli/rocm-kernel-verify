@@ -1,48 +1,12 @@
 # Changelog
 
-## 0.8.0 — 2026-12-18
+## 0.9.0 — 2026-12-19
 
-gfx12 was refused. It is now a checked target, which makes three
-wait-counter families. Spec P0-6 fills the gap P0-4 documented, a case file
-may now name a family of launches rather than one, graph nodes are captured,
-and two paths that nothing exercised no longer fail for the tool's own
-reason.
-
-### Added, launch families
-- A case file may name a set of launches with a `family` key. P0-1, P0-2,
-  P0-3, P0-4 and P0-6 then cover every member of that set. P0-5 needs none
-  of it: it already holds for every launch.
-- `examples/family` holds two kernels one character apart that a single
-  launch cannot tell apart.
-
-This is bounded enumeration, not quantification, and the report says so in
-those words: a PASS prints the launches it covered and the line "a declared
-set, not a range: nothing is claimed for a launch outside it". The
-whole-range proof stays on the not-done list, because it is still not done.
-Proving a spec for every `n` needs a symbolic argument per kernel rather
-than a decision per launch.
-
-What it buys is the launch a single case cannot reach. A guard written
-`i <= n` instead of `i < n` is correct at n=64 with a block of 64: the grid
-is one block, `i` never reaches 64, and the broken guard is never asked the
-question it gets wrong. At n=65 the grid is two blocks and the kernel writes
-past the region. The example shows a single launch passing the broken kernel
-and a family of two failing it.
-
-Varying an argument moves the grid and the region with it in a
-kernel-specific way, so the case file names a rule from a fixed set:
-`same`, `blocks_for(<arg>)`, `same_as(<arg>)` and
-`bytes_for(<arg>, <bytes>)`. There is no expression language. A rule the
-tool does not know is refused, and so is a rule naming an argument the sweep
-does not vary, because following a second argument would mean guessing how
-the two move together.
-
-Argument values live in `Kernel.init` rather than in `Launch`, so a member
-carries a whole parameter set, each rendered through the same functions a
-single launch goes through. One `native_decide` covers the family, and
-`List.findSome?` stops at the first failure, so a family whose first member
-is broken costs one launch rather than all of them. The counterexample
-carries the member's label.
+P0-6 could find two lanes writing one LDS byte and could not say whether
+that was a fault. It can now. The stored value travels with the store, so
+two lanes are compared rather than guessed at, and the roadmap item that
+said a verdict was impossible is closed for every value the frontend can
+translate.
 
 ### Added, P0-6 decides a lane conflict from the values
 - The KIR's `ldsStore` carries the stored value when the frontend can
@@ -103,6 +67,63 @@ is never a pass.
 The parser keeps an unmodelled instruction's opcode name alongside its
 operands, which is what lets a conversion be told from something that may
 not be a function of its operands at all.
+
+### Fixed
+- Three statements described the old behaviour and now do not:
+  the decision table in `docs/specs.md`, the P0-6 paragraph in
+  `README.md`, and the `ldsStore` row in `docs/kir.md`.
+- Every lane kernel with a case file must now be named in both
+  documents, and the three whose verdicts carry the argument must
+  appear in the spec table with the verdict the suite asserts.
+
+### Counts
+- 355 tests, up from 314.
+- CI is 26 steps, up from 24. The two lane steps are one step
+  that checks all six kernels.
+
+## 0.8.0 — 2026-12-18
+
+gfx12 was refused. It is now a checked target, which makes three
+wait-counter families. Spec P0-6 fills the gap P0-4 documented, a case file
+may now name a family of launches rather than one, graph nodes are captured,
+and two paths that nothing exercised no longer fail for the tool's own
+reason.
+
+### Added, launch families
+- A case file may name a set of launches with a `family` key. P0-1, P0-2,
+  P0-3, P0-4 and P0-6 then cover every member of that set. P0-5 needs none
+  of it: it already holds for every launch.
+- `examples/family` holds two kernels one character apart that a single
+  launch cannot tell apart.
+
+This is bounded enumeration, not quantification, and the report says so in
+those words: a PASS prints the launches it covered and the line "a declared
+set, not a range: nothing is claimed for a launch outside it". The
+whole-range proof stays on the not-done list, because it is still not done.
+Proving a spec for every `n` needs a symbolic argument per kernel rather
+than a decision per launch.
+
+What it buys is the launch a single case cannot reach. A guard written
+`i <= n` instead of `i < n` is correct at n=64 with a block of 64: the grid
+is one block, `i` never reaches 64, and the broken guard is never asked the
+question it gets wrong. At n=65 the grid is two blocks and the kernel writes
+past the region. The example shows a single launch passing the broken kernel
+and a family of two failing it.
+
+Varying an argument moves the grid and the region with it in a
+kernel-specific way, so the case file names a rule from a fixed set:
+`same`, `blocks_for(<arg>)`, `same_as(<arg>)` and
+`bytes_for(<arg>, <bytes>)`. There is no expression language. A rule the
+tool does not know is refused, and so is a rule naming an argument the sweep
+does not vary, because following a second argument would mean guessing how
+the two move together.
+
+Argument values live in `Kernel.init` rather than in `Launch`, so a member
+carries a whole parameter set, each rendered through the same functions a
+single launch goes through. One `native_decide` covers the family, and
+`List.findSome?` stops at the first failure, so a family whose first member
+is broken costs one launch rather than all of them. The counterexample
+carries the member's label.
 
 ### Added, P0-6 says what the lanes store
 - A lane conflict's brief now ends with whether the stored value reads a
@@ -304,8 +325,8 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 350 tests, up from 199.
-- CI is 25 steps.
+- 314 tests, up from 199.
+- CI is 24 steps.
 
 ## 0.7.0 — 2026-12-18
 

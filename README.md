@@ -507,10 +507,11 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.8. Six specs, ten worked examples, three wait-counter families,
+Version 0.9. Six specs, ten worked examples, three wait-counter families,
 a host capture through six entry points, and twelve theorems in the Lean
-kernel. Every spec on the roadmap is built, and a case file may ask about a
-declared set of launches rather than one.
+kernel. Every spec on the roadmap is built, a case file may ask about a
+declared set of launches rather than one, and P0-6 decides a lane write
+conflict for every stored value the frontend can translate.
 
 Not done, in order:
 
@@ -532,15 +533,15 @@ Not done, in order:
    it, and the site stays UNDECIDED with the dependence in its brief.
    Deciding that needs floating-point semantics, which are out of scope:
    this tool reasons about addresses and ordering, not numerics.
-   A kernel that passes data between lanes at different instructions also
-   has to stop the compiler reordering the accesses, with
-   `__builtin_amdgcn_wave_barrier()` or a volatile access, and no spec here
-   checks that.
+
+   A separate gap sits next to it. A kernel that passes data between lanes
+   at different instructions also has to stop the compiler reordering the
+   accesses, with `__builtin_amdgcn_wave_barrier()` or a volatile access,
+   and no spec here checks that.
 3. `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the gfx10 store
    counter, and all four of gfx12's. The remaining counter orders a source
-   register against reuse. No kernel
-   compiled here emits a wait on it, so there is nothing to validate a model
-   against; see `docs/specs.md`.
+   register against reuse. No kernel compiled here emits a wait on it, so
+   there is nothing to validate a model against; see `docs/specs.md`.
 4. A verdict that follows a graph through every run. Node parameters are
    read when they are set, and a graph may run many times, so the record
    says what a node was built with rather than what each run did. Watching

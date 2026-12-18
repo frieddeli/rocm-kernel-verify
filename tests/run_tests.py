@@ -319,6 +319,39 @@ def test_docs() -> None:
     n_thm = len(re.findall(r'"', block.group(1))) // 2
     check(f"the README says {words[n_thm]} theorems",
           f"{words[n_thm]} theorems" in main_doc, f"{n_thm} in rkv.py")
+    # One version, stated in three places. The changelog had already filed
+    # a release's worth of work under a tag that was already published, so
+    # the number in rkv.py is taken as the truth and the documents are
+    # checked against it.
+    ver = re.search(r'VERSION = "([0-9]+)\.([0-9]+)\.([0-9]+)"', tool)
+    check("rkv.py states a version", ver is not None, "no VERSION in rkv.py")
+    if ver:
+        major, minor, _ = ver.groups()
+        check(f"the README says version {major}.{minor}",
+              f"Version {major}.{minor}." in main_doc,
+              f"rkv.py says {ver.group(1)}.{ver.group(2)}")
+        changelog = (ROOT / "CHANGELOG.md").read_text()
+        top = [l for l in changelog.splitlines() if l.startswith("## ")]
+        check("the changelog's newest entry is this version",
+              bool(top) and top[0].startswith(f"## {ver.group(0)[11:-1]}"),
+              top[0] if top else "no entries")
+        # A released tag must keep the notes it shipped with. New work goes
+        # under a new heading, not into a heading someone has already read.
+        import subprocess
+        tags = subprocess.run(["git", "tag"], cwd=ROOT, capture_output=True,
+                              text=True).stdout.split()
+        for tag in tags:
+            got = subprocess.run(["git", "show", f"{tag}:CHANGELOG.md"],
+                                 cwd=ROOT, capture_output=True, text=True)
+            if got.returncode != 0:
+                continue
+            want = got.stdout.split(f"## {tag[1:]}", 1)
+            if len(want) < 2:
+                continue
+            body = want[1].split("\n## ", 1)[0]
+            check(f"{tag} keeps the notes it shipped with",
+                  body in changelog, f"{tag}'s section was edited after release")
+
     # Every lane kernel with a case file must appear in the spec table and
     # in the example's README. P0-6 is the one spec whose verdict depends on
     # what a kernel stores, so a seventh kernel added without documenting it
