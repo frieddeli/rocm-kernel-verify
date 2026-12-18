@@ -654,6 +654,30 @@ def cmd_capture(args) -> int:
         return 1
     rec = launches[args.launch]
 
+    # A graph node's parameters say what MAY run. The handles say what did.
+    # A node records the graph it was added to, hipGraphInstantiate records
+    # which graph an executable graph came from, and hipGraphLaunch records
+    # which executable graph ran, so the three join into a per-run answer.
+    links = [r for r in records if r.get("record") == "graph"]
+    if links and ("graph" in rec or "exec" in rec):
+        from_graph = {r["exec"]: r["graph"] for r in links
+                      if r.get("entry", "").startswith("hipGraphInstantiate")
+                      and "exec" in r and "graph" in r}
+        runs = [r["exec"] for r in links
+                if r.get("entry") == "hipGraphLaunch" and "exec" in r]
+        if "graph" in rec:
+            mine = [e for e in runs if from_graph.get(e) == rec["graph"]]
+            print(f"graph    : node of graph {rec['graph']}, "
+                  f"run {len(mine)} time(s)")
+        else:
+            # Set on the executable graph itself, so it needs no instantiate
+            # record to be tied to a run.
+            mine = [e for e in runs if e == rec["exec"]]
+            print(f"graph    : set on executable graph {rec['exec']}, "
+                  f"run {len(mine)} time(s)")
+        if not mine:
+            print("           these parameters were built but never run")
+
     if "refused" in rec:
         print(f"{UNDECIDED}: the capture refused this launch: "
               f"{rec['refused']}")

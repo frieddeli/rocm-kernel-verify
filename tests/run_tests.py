@@ -285,7 +285,7 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes six entry points", len(hooks) == 6,
+    check("the library interposes nine entry points", len(hooks) == 9,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -293,7 +293,8 @@ def test_docs() -> None:
         check(f"host/README.md names {hook}", hook in host_doc, hook)
         check(f"README.md names {hook}", hook in main_doc, hook)
     # The word, not the digit: both files write the count out.
-    words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
+    words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven",
+             8: "eight", 9: "nine", 10: "ten"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
         said = re.findall(r"(\w+) entry points", text)
@@ -909,6 +910,52 @@ def test_families_measured() -> None:
     for unknown in ("gfx8", "gfx803", "gfx13", "gfx1300", "sm_90", ""):
         check(f"{unknown or 'an empty target'} is refused",
               isa.family_of(unknown) is None, f"{unknown} was accepted")
+
+
+def test_graph_runs() -> None:
+    print("a graph run is tied to the parameters it uses")
+
+    def cap(trace: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run(
+                [sys.executable, "-I", "rkv.py", "capture",
+                 "--trace", f"tests/fixtures/{trace}",
+                 "--ir", "examples/splitk/splitk.gfx906.ll",
+                 "--kernel", "splitk_kernel",
+                 "--out", str(pathlib.Path(tmp) / "c.json")],
+                capture_output=True, text=True, cwd=ROOT)
+            return out.stdout + out.stderr
+
+    # Built, instantiated, and run twice: the join this feature exists for.
+    ran = cap("capture_graph_run.jsonl")
+    check("a run count is reported",
+          "node of graph 777, run 2 time(s)" in ran, ran[:200])
+
+    # Built and instantiated, never launched. Saying nothing here would let
+    # a reader assume a verdict covers a run that never happened.
+    unrun = cap("capture_graph_unrun.jsonl")
+    check("parameters never run are called out",
+          "built but never run" in unrun, unrun[:200])
+    check("the never-run count is zero",
+          "run 0 time(s)" in unrun, unrun[:200])
+
+    # A trace with no graph records at all must print no graph line, or an
+    # ordinary launch would look like it belonged to a graph.
+    plain = cap("capture_trace.jsonl")
+    check("a plain launch gets no graph line",
+          "node of graph" not in plain, plain[:200])
+
+    # The handles must reach the trace from the library, not just the
+    # fixtures: the three hooks that carry only handles have to be there.
+    cap_src = (ROOT / "host/rkv_capture.cpp").read_text()
+    for hook in ("hipGraphInstantiate", "hipGraphInstantiateWithFlags",
+                 "hipGraphLaunch"):
+        check(f"the library hooks {hook}",
+              f"hipError_t {hook}(" in cap_src, hook)
+    # A node handle from a failed call would tie a run to parameters that
+    # were never installed.
+    check("a node handle is taken only from a call that succeeded",
+          "rc == hipSuccess && pGraphNode" in cap_src, "")
 
 
 def test_probe() -> None:
@@ -1675,6 +1722,7 @@ def main() -> int:
     test_tool_faults()
     test_family_rules()
     test_isa()
+    test_graph_runs()
     test_probe()
     test_expcnt()
     test_families_measured()

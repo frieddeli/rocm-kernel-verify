@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Six entry points
+## Nine entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -52,6 +52,12 @@ Then check it as usual:
 | `hipGraphAddKernelNode` | blocks | `extra` | no, refused |
 | `hipGraphKernelNodeSetParams` | blocks | `kernelParams` | yes |
 | `hipGraphExecKernelNodeSetParams` | blocks | `kernelParams` | yes |
+| `hipGraphInstantiate` | no kernel | none | handles only |
+| `hipGraphInstantiateWithFlags` | no kernel | none | handles only |
+| `hipGraphLaunch` | no kernel | none | handles only |
+
+The last three launch no kernel of their own. They are hooked for their
+handles, which is what ties a run to the parameters it uses; see "Graphs".
 
 `hipModuleLaunchKernel` is the one a framework uses when it loads a code
 object at run time rather than linking the kernel into the program. Its
@@ -138,10 +144,12 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes six entry points: `hipLaunchKernel`,
-`hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
+It interposes nine entry points. Six carry kernel parameters:
+`hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
-`hipGraphExecKernelNodeSetParams`.
+`hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
+to the parameters it uses: `hipGraphInstantiate`,
+`hipGraphInstantiateWithFlags` and `hipGraphLaunch`.
 
 A buffer's base and size come from the runtime, through
 `hipPointerGetAttribute`. That is exact, and it handles a kernel handed
@@ -157,9 +165,8 @@ extent avoids the problem, and keeps this library to one hook with no state.
 ## Graphs
 
 `hipGraphLaunch` takes an executable graph and a stream, and carries no
-kernel information at all. There is nothing to read there. The grid, the
-block and the arguments are fixed earlier, so the library watches the calls
-that set them:
+kernel information at all. The grid, the block and the arguments are fixed
+earlier, so the library watches the calls that set them:
 
 | Call | When |
 |---|---|
@@ -170,6 +177,36 @@ that set them:
 Each is recorded as its own launch, numbered in the order it happened, so a
 node that is added and then replaced leaves two records. Pick the one that
 matters with `--launch`, or `RKV_ONLY` at capture time.
+
+### Which run used which parameters
+
+Those records say what **may** run. Three more hooks say what did, by
+recording handles and nothing else:
+
+| Call | What it ties together |
+|---|---|
+| `hipGraphInstantiate` | an executable graph to the graph it came from |
+| `hipGraphInstantiateWithFlags` | the same |
+| `hipGraphLaunch` | a run to the executable graph that ran |
+
+A node records the graph it was added to, so the three join. `rkv.py
+capture` prints the result:
+
+```
+graph    : node of graph 777, run 2 time(s)
+```
+
+and, for parameters that were set but never executed:
+
+```
+graph    : node of graph 777, run 0 time(s)
+           these parameters were built but never run
+```
+
+The handles are pointers in the captured process. They mean nothing outside
+it, are written as opaque numbers, and are never dereferenced. A node handle
+is recorded only when the call that created it succeeded: a handle from a
+failed call would tie a run to parameters that were never installed.
 
 The grid in `hipKernelNodeParams` is a `dim3` named `gridDim`, in blocks,
 the same unit as `hipLaunchKernel`'s first `dim3`. Nothing is converted.
@@ -184,10 +221,21 @@ place.
 `hipStreamEndCapture`, HIP turns ordinary `hipLaunchKernel` calls into
 nodes, and that hook already sees them.
 
-**What this does not settle.** A node's parameters are read when they are
-set, not when the graph runs, and a graph may run many times. The record
-says what the node was built with, and the verdict holds for that. Watching
-`hipGraphLaunch` would not improve on it: the call carries nothing to read.
+**What this does not settle.** The join says which runs used a set of
+parameters, and how many times. It does not say what each run computed: two
+runs of the same executable graph with the same parameters get one verdict,
+which is correct, because the kernel and its arguments are the same both
+times. A run that changed nothing between launches is indistinguishable from
+one that did, since there is nothing to change.
+
+Non-kernel nodes are not recorded. A graph holding memory copies or host
+callbacks is read for its kernel nodes only, and the others are invisible
+here.
+
+The signatures were checked against ROCm 7.14, and the library builds clean
+with `hipcc` and exports all nine. A graph has not been built, instantiated
+and run through the library on a real device: the join above is exercised
+against the test stub and against hand-written traces.
 
 ## When something goes wrong
 

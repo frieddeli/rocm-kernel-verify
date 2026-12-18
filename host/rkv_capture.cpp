@@ -226,6 +226,14 @@ typedef hipError_t (*ExtModLaunchFn)(hipFunction_t, uint32_t, uint32_t,
 // those are the calls worth watching. Each is recorded as its own launch,
 // because each is a set of parameters that may run.
 //
+// The handles tie a run back to those parameters. A node records the graph
+// it was added to, hipGraphInstantiate records which graph an executable
+// graph came from, and hipGraphLaunch records which executable graph ran.
+// Joining the three says what a particular run executed, rather than only
+// what some node was built with. The handles are pointers in this process
+// and mean nothing outside it, which is why they are written as opaque
+// numbers and never dereferenced.
+//
 // Kernels launched inside hipStreamBeginCapture need nothing here: HIP
 // turns ordinary hipLaunchKernel calls into nodes, and that hook sees them.
 // The library reads this struct through a pointer the application owns, so
@@ -243,6 +251,11 @@ static_assert(offsetof(hipKernelNodeParams, kernelParams) == 48,
 static_assert(offsetof(hipKernelNodeParams, sharedMemBytes) == 56,
               "sharedMemBytes");
 
+typedef hipError_t (*InstantiateFn)(hipGraphExec_t *, hipGraph_t,
+                                    hipGraphNode_t *, char *, size_t);
+typedef hipError_t (*InstantiateFlagsFn)(hipGraphExec_t *, hipGraph_t,
+                                        unsigned long long);
+typedef hipError_t (*GraphLaunchFn)(hipGraphExec_t, hipStream_t);
 typedef hipError_t (*AddKernelNodeFn)(hipGraphNode_t *, hipGraph_t,
                                       const hipGraphNode_t *, size_t,
                                       const hipKernelNodeParams *);
@@ -335,8 +348,18 @@ T real(const char *name) {
   return (T)resolveReal(name);
 }
 
+// A graph handle, written as an opaque number. It is a pointer in this
+// process and means nothing outside it, so it is never dereferenced: it
+// exists only to join a run to the node parameters it will use.
+void recordHandle(FILE *f, const char *key, const void *h) {
+  if (!h) return;
+  fprintf(f, ",\"%s\":%llu", key, (unsigned long long)(uintptr_t)h);
+}
+
 void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
-                  size_t shared, unsigned long seq, const char *entry) {
+                  size_t shared, unsigned long seq, const char *entry,
+                  const void *graph = nullptr, const void *node = nullptr,
+                  const void *exec = nullptr) {
   mark("launch: entered");
   std::vector<ArgShape> shape;
   std::string why;
@@ -357,6 +380,10 @@ void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
   if (sym) emitJsonString(f, sym); else fprintf(f, "null");
   fprintf(f, ",\"grid\":[%u,%u,%u],\"block\":[%u,%u,%u],\"shared\":%zu",
           grid.x, grid.y, grid.z, block.x, block.y, block.z, shared);
+  // Only for a graph node, and only the handles the entry point knows.
+  recordHandle(f, "graph", graph);
+  recordHandle(f, "node", node);
+  recordHandle(f, "exec", exec);
 
   if (!haveShape) {
     fprintf(f, ",\"refused\":");
@@ -417,7 +444,29 @@ void recordRefusal(unsigned long seq, const char *entry,
 }
 
 // Record one set of kernel-node parameters as a launch.
-void recordNode(const hipKernelNodeParams *p, const char *entry) {
+// A record that names handles and nothing else. Instantiating a graph and
+// running one launch no kernels by themselves; they say which parameters a
+// run will use, and that is what makes a per-run answer possible.
+void recordLink(const char *entry, const void *exec, const void *graph) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"graph\",\"entry\":");
+    emitJsonString(f, entry);
+    recordHandle(f, "exec", exec);
+    recordHandle(f, "graph", graph);
+    fprintf(f, "}\n");
+    fflush(f);
+  }
+  g_inside.store(false);
+}
+
+void recordNode(const hipKernelNodeParams *p, const char *entry,
+                const void *graph, const void *node, const void *exec) {
   bool expected = false;
   if (g_closed.load() ||
       !g_inside.compare_exchange_strong(expected, true))
@@ -438,7 +487,7 @@ void recordNode(const hipKernelNodeParams *p, const char *entry) {
       // gridDim is in blocks here, the same unit as hipLaunchKernel's
       // first dim3, and `func` is a stub symbol in this process.
       recordLaunch(p->func, p->gridDim, p->blockDim, p->kernelParams,
-                   p->sharedMemBytes, seq, entry);
+                   p->sharedMemBytes, seq, entry, graph, node, exec);
     }
   } else {
     mark("launch: skipped, RKV_ONLY names another one");
@@ -582,8 +631,16 @@ hipError_t hipGraphAddKernelNode(hipGraphNode_t *pGraphNode,
   static AddKernelNodeFn fn =
       real<AddKernelNodeFn>("hipGraphAddKernelNode");
   if (!fn) return hipErrorNotSupported;
-  recordNode(pNodeParams, "hipGraphAddKernelNode");
-  return fn(pGraphNode, graph, pDependencies, numDependencies, pNodeParams);
+  // The node handle is an out-parameter, so it is not known until the real
+  // call has run. Record after it, and pass the handle only when the call
+  // succeeded and actually wrote one: a handle from a failed call would
+  // join a run to parameters that were never installed.
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, pNodeParams);
+  const void *node =
+      (rc == hipSuccess && pGraphNode) ? (const void *)*pGraphNode : nullptr;
+  recordNode(pNodeParams, "hipGraphAddKernelNode", graph, node, nullptr);
+  return rc;
 }
 
 hipError_t hipGraphKernelNodeSetParams(
@@ -594,7 +651,10 @@ hipError_t hipGraphKernelNodeSetParams(
   if (!fn) return hipErrorNotSupported;
   // The node's parameters are being replaced, so what was recorded when it
   // was added is no longer what will run.
-  recordNode(pNodeParams, "hipGraphKernelNodeSetParams");
+  // Only the node is known here. Which graph holds it was recorded when it
+  // was added.
+  recordNode(pNodeParams, "hipGraphKernelNodeSetParams", nullptr, node,
+             nullptr);
   return fn(node, pNodeParams);
 }
 
@@ -605,8 +665,50 @@ hipError_t hipGraphExecKernelNodeSetParams(
   static SetExecNodeParamsFn fn =
       real<SetExecNodeParamsFn>("hipGraphExecKernelNodeSetParams");
   if (!fn) return hipErrorNotSupported;
-  recordNode(pNodeParams, "hipGraphExecKernelNodeSetParams");
+  // This one replaces the parameters in an executable graph, so it names
+  // the exec as well as the node. A run of that exec uses these.
+  recordNode(pNodeParams, "hipGraphExecKernelNodeSetParams", nullptr, node,
+             hGraphExec);
   return fn(hGraphExec, node, pNodeParams);
+}
+
+hipError_t hipGraphInstantiate(hipGraphExec_t *pGraphExec, hipGraph_t graph,
+                               hipGraphNode_t *pErrorNode, char *pLogBuffer,
+                               size_t bufferSize) {
+  mark("hipGraphInstantiate: entered");
+  static InstantiateFn fn = real<InstantiateFn>("hipGraphInstantiate");
+  if (!fn) return hipErrorNotSupported;
+  // The exec handle is an out-parameter, so the real call runs first.
+  const hipError_t rc =
+      fn(pGraphExec, graph, pErrorNode, pLogBuffer, bufferSize);
+  if (rc == hipSuccess && pGraphExec)
+    recordLink("hipGraphInstantiate", (const void *)*pGraphExec, graph);
+  return rc;
+}
+
+hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t *pGraphExec,
+                                        hipGraph_t graph,
+                                        unsigned long long flags) {
+  mark("hipGraphInstantiateWithFlags: entered");
+  static InstantiateFlagsFn fn =
+      real<InstantiateFlagsFn>("hipGraphInstantiateWithFlags");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc = fn(pGraphExec, graph, flags);
+  if (rc == hipSuccess && pGraphExec)
+    recordLink("hipGraphInstantiateWithFlags", (const void *)*pGraphExec,
+               graph);
+  return rc;
+}
+
+hipError_t hipGraphLaunch(hipGraphExec_t graphExec, hipStream_t stream) {
+  mark("hipGraphLaunch: entered");
+  static GraphLaunchFn fn = real<GraphLaunchFn>("hipGraphLaunch");
+  if (!fn) return hipErrorNotSupported;
+  // This call carries no kernel information of its own. What it gives is
+  // the exec handle, which the instantiate record ties to a graph and the
+  // node records tie to parameters.
+  recordLink("hipGraphLaunch", (const void *)graphExec, nullptr);
+  return fn(graphExec, stream);
 }
 
 }  // extern "C"

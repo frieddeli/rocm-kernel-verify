@@ -110,6 +110,34 @@ jobs:
             exit 1
           fi
 
+      - name: A graph run must be tied to the parameters it uses
+        run: |
+          set -e
+          for t in run unrun; do
+            python3 rkv.py capture \
+              --trace tests/fixtures/capture_graph_$t.jsonl \
+              --ir examples/splitk/splitk.gfx906.ll \
+              --kernel splitk_kernel --out /tmp/g_$t.json > /tmp/g_$t.out
+          done
+          python3 rkv.py capture --trace tests/fixtures/capture_trace.jsonl \
+            --ir examples/splitk/splitk.gfx906.ll \
+            --kernel splitk_kernel --out /tmp/g_plain.json > /tmp/g_plain.out
+          python3 - <<'PY'
+          import pathlib
+          ran = pathlib.Path("/tmp/g_run.out").read_text()
+          unrun = pathlib.Path("/tmp/g_unrun.out").read_text()
+          plain = pathlib.Path("/tmp/g_plain.out").read_text()
+          # A node's parameters say what may run; the handles say what did.
+          assert "node of graph 777, run 2 time(s)" in ran, ran
+          # Parameters built and never launched must be called out, or a
+          # reader assumes a verdict covers a run that never happened.
+          assert "built but never run" in unrun, unrun
+          assert "run 0 time(s)" in unrun, unrun
+          # An ordinary launch must not look like it belonged to a graph.
+          assert "node of graph" not in plain, plain
+          print("a graph run is tied to its parameters")
+          PY
+
       - name: The kept probe must still give the figures its write-up quotes
         run: |
           set -e

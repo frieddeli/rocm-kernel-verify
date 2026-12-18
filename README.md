@@ -355,13 +355,16 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks six entry points. Three are launches: `hipLaunchKernel`,
+It hooks nine entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
 divides. Three are graph nodes: `hipGraphAddKernelNode`,
 `hipGraphKernelNodeSetParams` and `hipGraphExecKernelNodeSetParams`, which
-is where a graph's grid and arguments are actually set.
+is where a graph's grid and arguments are actually set. Three more launch
+nothing and are hooked only for their handles: `hipGraphInstantiate`,
+`hipGraphInstantiateWithFlags` and `hipGraphLaunch`, which between them say
+which run used which parameters.
 Buffer sizes come from the
 runtime, through `hipPointerGetAttribute`, so a kernel handed `buf + offset`
 is credited with the room left from the pointer on and not the whole
@@ -509,7 +512,7 @@ the right finding.
 ## Status and roadmap
 
 Version 0.10. Six specs, ten worked examples, three wait-counter families,
-a host capture through six entry points, and twelve theorems in the Lean
+a host capture through nine entry points, and twelve theorems in the Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
 conflict for every stored value the frontend can translate.
@@ -573,12 +576,24 @@ Not done, in order:
    wait, compiled for gfx906, gfx1030, gfx1100 and gfx1200, emitted none,
    and no checked-in ISA has one. So the refusal covers a case that does
    not arise here rather than a common one; see `docs/specs.md`.
-4. A verdict that follows a graph through every run. Node parameters are
-   read when they are set, and a graph may run many times, so the record
-   says what a node was built with rather than what each run did. Watching
-   `hipGraphLaunch` would not improve on that: the call carries only an
-   executable graph and a stream. The packed `extra` form of the module and
-   node entry points is seen but refused.
+4. A verdict on a graph's **non-kernel** nodes. A graph's kernel nodes are
+   now tied to the runs that use them: a node records its graph,
+   `hipGraphInstantiate` ties an executable graph to the graph it came from,
+   and `hipGraphLaunch` records which executable graph ran, so `rkv.py
+   capture` reports `node of graph 777, run 2 time(s)`, or says plainly that
+   a set of parameters was built and never run.
+
+   What is left out is everything that is not a kernel. A graph holding
+   memory copies or host callbacks is read for its kernel nodes only. The
+   packed `extra` form of the module and node entry points is seen but
+   refused. Two runs of one executable graph with the same parameters get
+   one verdict, which is correct: the kernel and its arguments are the same
+   both times.
+
+   The signatures were checked against ROCm 7.14 and the library exports
+   all nine, but a graph has not been built and run through it on a real
+   device; the join is exercised against the test stub and hand-written
+   traces.
 5. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
    gfx1200, and a target's family is decided from its prefix. That prefix
    rule is measured, not assumed: the same fence kernel compiled for twelve

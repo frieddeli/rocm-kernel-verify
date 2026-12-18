@@ -2,8 +2,10 @@
 
 ## 0.10.0 — 2026-12-19
 
-Two roadmap items were open because nothing had tested the claim behind
-them. Both are now settled by compiler output rather than by assumption.
+Four roadmap items were open. Two were open because nothing had tested
+the claim behind them, and both are now settled by compiler output. One
+asked for something the graph API was said not to carry, and it does carry
+it. The fourth was tested and stays open, with a number instead of a claim.
 
 ### Added, a wait on expcnt alone is refused
 - `expcnt` is not modelled, and a wait that names it and nothing else now
@@ -23,6 +25,40 @@ under register pressure, volatile stores, and a `float4` store with its
 registers overwritten — emitted no `expcnt` wait on gfx906, gfx1030, gfx1100
 or gfx1200. The suite asserts no checked-in ISA has one either, so the
 refusal covers a case that does not arise here rather than a common one.
+
+### Added, a graph run is tied to the parameters it uses
+- Three more interposed entry points, nine in all: `hipGraphInstantiate`,
+  `hipGraphInstantiateWithFlags` and `hipGraphLaunch`. They launch no kernel
+  and are hooked for their handles.
+- A kernel node now records the graph it was added to, so the three join:
+  node to graph, graph to executable graph, executable graph to run.
+- `rkv.py capture` reports the result.
+
+```
+graph    : node of graph 777, run 2 time(s)
+```
+
+and, for parameters that were set but never executed:
+
+```
+graph    : node of graph 777, run 0 time(s)
+           these parameters were built but never run
+```
+
+The handles are pointers in the captured process. They mean nothing outside
+it, are written as opaque numbers, and are never dereferenced. A node handle
+is an out-parameter, so `hipGraphAddKernelNode` now records after the real
+call and only when it succeeded: a handle from a failed call would tie a run
+to parameters that were never installed.
+
+Checked against ROCm 7.14: the library builds clean with `hipcc`, all nine
+entry points export, and the three new function-pointer types match HIP's
+own prototypes. A graph has not been built and run through the library on a
+real device, and the documentation says so; the join is exercised against
+the test stub and hand-written traces.
+
+What is still left out is everything that is not a kernel. A graph holding
+memory copies or host callbacks is read for its kernel nodes only.
 
 ### Added, a probe directory, and the measured reason item 1 stays open
 - `docs/probes/range_probe.py` runs interval analysis over a KIR the tool
@@ -65,8 +101,8 @@ an unknown target, including gfx8 and anything at gfx13 or beyond, still
 refuses rather than being read with the wrong counter model.
 
 ### Counts
-- 402 tests, up from 355.
-- CI is 28 steps, up from 26.
+- 416 tests, up from 355.
+- CI is 29 steps, up from 26.
 
 ## 0.9.0 — 2026-12-19
 
