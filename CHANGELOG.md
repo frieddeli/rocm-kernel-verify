@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.10.0 — 2026-12-19
+
+Two roadmap items were open because nothing had tested the claim behind
+them. Both are now settled by compiler output rather than by assumption.
+
+### Added, a wait on expcnt alone is refused
+- `expcnt` is not modelled, and a wait that names it and nothing else now
+  refuses the kernel instead of recording a step that waits for nothing. A
+  wait that also names `vmcnt` or `lgkmcnt` is still read for those.
+- `tests/fixtures/expcnt_only.s` and its case file are the worked case.
+
+The counter orders a write's data register against reuse, which is not the
+hazard P0-5 asks about, so dropping it from a combined wait loses nothing.
+Dropping it from a wait that names nothing else is different: the step then
+waits for no counter, and nothing in the WIR tells that from a real wait.
+
+Twelve compiles bound the case. Six kernels written to force such a wait — a
+store with its data register immediately overwritten, a store-and-recompute
+loop, an LDS write with the data register reused, eight stores in flight
+under register pressure, volatile stores, and a `float4` store with its
+registers overwritten — emitted no `expcnt` wait on gfx906, gfx1030, gfx1100
+or gfx1200. The suite asserts no checked-in ISA has one either, so the
+refusal covers a case that does not arise here rather than a common one.
+
+### Added, the target family rule is measured, not assumed
+- A target's wait-counter family is decided from its prefix, so a chip
+  nobody compiled would still be given a model. The same fence kernel was
+  compiled for twelve targets to check that rule.
+
+| Family | Targets compiled | What they inserted |
+|---|---|---|
+| gfx9 | gfx906, gfx908, gfx90a, gfx942, gfx950 | `s_waitcnt lgkmcnt(0)` |
+| gfx10 | gfx1010, gfx1030, gfx1100, gfx1101, gfx1151 | that, and `s_waitcnt_vscnt null, 0x0` |
+| gfx12 | gfx1200, gfx1201 | `s_wait_kmcnt 0x0` and `s_wait_storecnt 0x0` |
+
+Every target inside a family produced identical waits, and none crossed a
+boundary. gfx950, the newest CDNA part, and gfx1151 are therefore covered by
+evidence rather than by a prefix that happens to match. The suite holds the
+table and asserts both halves: each measured target maps to its family, and
+an unknown target, including gfx8 and anything at gfx13 or beyond, still
+refuses rather than being read with the wrong counter model.
+
+### Counts
+- 391 tests, up from 355.
+- CI is 27 steps, up from 26.
+
 ## 0.9.0 — 2026-12-19
 
 P0-6 could find two lanes writing one LDS byte and could not say whether

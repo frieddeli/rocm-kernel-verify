@@ -226,6 +226,24 @@ compiler emits. A fence between two stores gives `s_waitcnt vmcnt(0)` on
 gfx906, `s_waitcnt_vscnt null, 0x0` on gfx1030 and gfx1100, and
 `s_wait_storecnt 0x0` on gfx1200.
 
+**The family is decided from the target's prefix, and that rule is
+measured.** A chip nobody compiled would still be given a model, so the rule
+was checked against twelve targets with one fence kernel:
+
+| Family | Targets compiled | What they inserted |
+|---|---|---|
+| gfx9 | gfx906, gfx908, gfx90a, gfx942, gfx950 | `s_waitcnt lgkmcnt(0)` |
+| gfx10 | gfx1010, gfx1030, gfx1100, gfx1101, gfx1151 | that, and `s_waitcnt_vscnt null, 0x0` |
+| gfx12 | gfx1200, gfx1201 | `s_wait_kmcnt 0x0` and `s_wait_storecnt 0x0` |
+
+Every target inside a family produced identical waits, and no target crossed
+a family boundary. So gfx950, the newest CDNA part, and gfx1151 are covered
+by evidence rather than by a prefix that happens to match. A target outside
+the three prefixes is refused, including gfx8 and anything at gfx13 or
+beyond, rather than read with the wrong counter model. The suite holds the
+table and asserts both halves: each measured target maps to its family, and
+an unknown target still refuses.
+
 Two things change on gfx12, and the second matters more than the first. The
 counters are renamed and each gets its own opcode, with its count in hex.
 And the shared `lgkmcnt` is **split**: LDS and scalar memory no longer share
@@ -274,17 +292,38 @@ must never give.
 
 **Not modelled: `expcnt`.** That counter orders a *source* register against
 reuse, which is a write-after-read hazard rather than the read-after-write
-one this spec asks about. A kernel that gets `expcnt` wrong is not caught
-here.
+one this spec asks about.
 
-This is a deliberate exclusion, not an oversight. A model needs compiler
-output to validate against, and there is none: a copy loop with high
-register pressure, LDS writes and register reuse, compiled for gfx906 and
-gfx1100, emits **no `expcnt` wait at all**. Neither does any example in this
-repository. The counter matters for exports, which a compute kernel does not
-use, and for hand-written assembly. With nothing correct to check a model
-against, a model here would be a guess, and a guess in this spec is a wrong
-verdict in one direction or the other.
+This is a deliberate exclusion, not an oversight, and what the tool does
+about it is settled rather than left open.
+
+**A wait naming `expcnt` alone is refused.** The kernel gets no verdict:
+
+```
+verdict  : UNDECIDED
+  p0_5  UNDECIDED P0-5 every use is covered by an s_waitcnt
+        - the ISA parser refused: s_waitcnt on expcnt alone, which this
+          model does not cover
+```
+
+Refusing is the point. The model has no counter for `expcnt`, so reading
+such a wait would record a step that waits for nothing, and nothing in the
+WIR would distinguish that from a real wait. A wait that *also* names
+`vmcnt` or `lgkmcnt` is read for those, and dropping the `expcnt` part loses
+nothing, because it orders a hazard this spec does not ask about.
+
+**The case does not arise in compiler output.** Six kernels written to force
+such a wait — a store with its data register immediately overwritten, a
+store-and-recompute loop, an LDS write with the data register reused, eight
+stores in flight under register pressure, volatile stores, and a `float4`
+store with its registers overwritten — compiled at `-O2` for gfx906,
+gfx1030, gfx1100 and gfx1200, emitted **no `expcnt` wait at all**. Twelve
+compiles in all. Neither does any checked-in ISA, which the suite asserts.
+
+The counter matters for exports, which a graphics shader emits and a compute
+kernel does not, and for hand-written assembly. With nothing correct to
+check a model against, a model here would be a guess, and a guess in this
+spec is a wrong verdict in one direction or the other. A refusal is not.
 
 **What a PASS means.** For this assembly, no path reads a register before a
 wait covers it. It says nothing about the four questions the IR specs ask,

@@ -106,7 +106,12 @@ the line of the `.s` file.
 - a branch to a label the file does not hold;
 - a register range it cannot read;
 - a kernel label the file does not hold;
-- an `s_waitcnt` that names no counter.
+- an `s_waitcnt` that names no counter;
+- an `s_waitcnt` that names `expcnt` and nothing else. The model has no
+  counter for it, so the step would wait for nothing and nothing in the WIR
+  would tell that from a real wait. A wait that also names `vmcnt` or
+  `lgkmcnt` is read for those;
+- a gfx12 wait opcode this model does not know.
 
 A non-empty `refusals` makes P0-5 `UNDECIDED`. It never makes it `PASS`.
 Each entry carries a `reason` and, where there is one, the `where` line it

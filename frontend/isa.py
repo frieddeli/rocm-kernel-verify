@@ -29,7 +29,9 @@ class IsaRefusal(Exception):
 
 
 # Counters. gfx9 has vmcnt, lgkmcnt and expcnt. This model covers the first
-# two, which are the ones that order a load against its use. expcnt orders a
+# two, which are the ones that order a load against its use. A wait naming
+# expcnt alone is refused rather than read as a wait for nothing. expcnt
+# orders a
 # *source* register against reuse, a different hazard; see docs/specs.md.
 VM, LGKM = "vm", "lgkm"
 # gfx10 and gfx11 count a memory operation that writes memory and returns
@@ -509,6 +511,18 @@ def build_wir(fn: IsaFunction) -> dict:
                                      "where": ins.raw})
                     continue
                 counts = {k: int(v) for k, v in found}
+                # expcnt is not modelled. It orders a write's DATA register
+                # against reuse, which is a different hazard from the one
+                # P0-5 asks about, so a wait that also names vmcnt or
+                # lgkmcnt is read for those and loses nothing. A wait that
+                # names expcnt ALONE would become a wait for nothing, which
+                # reads as an ordering the model does not have. Refuse it.
+                if not ({"vmcnt", "lgkmcnt"} & set(counts)):
+                    refusals.append(
+                        {"reason": "s_waitcnt on expcnt alone, which this "
+                                   "model does not cover",
+                         "where": ins.raw})
+                    continue
                 steps.append({"k": "wait",
                               "vm": counts.get("vmcnt", -1),
                               "lgkm": counts.get("lgkmcnt", -1),

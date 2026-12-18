@@ -1,0 +1,12 @@
+{
+  "case": "expcnt_only",
+  "kernel": "expcnt_only",
+  "target": "gfx906",
+  "isa": "tests/fixtures/expcnt_only.s",
+  "spec": {
+    "p0_5": {
+      "fuel": 50,
+      "note": "the only wait names expcnt, which this model does not cover"
+    }
+  }
+}

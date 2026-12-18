@@ -507,7 +507,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.9. Six specs, ten worked examples, three wait-counter families,
+Version 0.10. Six specs, ten worked examples, three wait-counter families,
 a host capture through six entry points, and twelve theorems in the Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
@@ -538,21 +538,45 @@ Not done, in order:
    at different instructions also has to stop the compiler reordering the
    accesses, with `__builtin_amdgcn_wave_barrier()` or a volatile access,
    and no spec here checks that.
-3. `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the gfx10 store
-   counter, and all four of gfx12's. The remaining counter orders a source
-   register against reuse. No kernel compiled here emits a wait on it, so
-   there is nothing to validate a model against; see `docs/specs.md`.
+3. A model of `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the
+   gfx10 store counter, and all four of gfx12's. The remaining counter
+   orders a write's data register against reuse, which is not the hazard
+   P0-5 asks about.
+
+   What is settled is the behaviour when one appears: a wait naming
+   `expcnt` **alone** is refused and the kernel gets no verdict, rather than
+   being read as a wait for nothing. Six kernels written to force such a
+   wait, compiled for gfx906, gfx1030, gfx1100 and gfx1200, emitted none,
+   and no checked-in ISA has one. So the refusal covers a case that does
+   not arise here rather than a common one; see `docs/specs.md`.
 4. A verdict that follows a graph through every run. Node parameters are
    read when they are set, and a graph may run many times, so the record
    says what a node was built with rather than what each run did. Watching
    `hipGraphLaunch` would not improve on that: the call carries only an
    executable graph and a stream. The packed `extra` form of the module and
    node entry points is seen but refused.
-5. Targets past gfx12. P0-5 is checked on gfx906, gfx1100 and gfx1200,
-   with a worked example for each, and refuses anything else rather than
-   reading it with the wrong counter model. A `flat_*` operation on gfx12
-   is refused too, since none of these kernels emits one there and a model
-   would have nothing to check itself against.
+5. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
+   gfx1200, and a target's family is decided from its prefix. That prefix
+   rule is measured, not assumed: the same fence kernel compiled for twelve
+   targets separates into exactly the three families the rule predicts.
+
+   | Family | Targets compiled |
+   |---|---|
+   | gfx9 | gfx906, gfx908, gfx90a, gfx942, gfx950 |
+   | gfx10 | gfx1010, gfx1030, gfx1100, gfx1101, gfx1151 |
+   | gfx12 | gfx1200, gfx1201 |
+
+   The gfx9 targets inserted `s_waitcnt lgkmcnt(0)`. The gfx10 targets
+   inserted that and `s_waitcnt_vscnt null, 0x0`, the separate store
+   counter. The gfx12 targets inserted `s_wait_kmcnt 0x0` and
+   `s_wait_storecnt 0x0`, the split counters with hex operands. Every
+   target within a family produced identical output.
+
+   So gfx950 and gfx1151 are covered by evidence rather than by a prefix
+   that happens to match. A target outside the three prefixes still refuses
+   rather than being read with the wrong counter model, and a `flat_*`
+   operation on gfx12 is refused too, since none of these kernels emits one
+   there and a model would have nothing to check itself against.
 
 ## Licence
 

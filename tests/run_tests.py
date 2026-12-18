@@ -875,6 +875,105 @@ def test_isa() -> None:
           bool(isa.wir_from_text("foo:\n", "no_such")["refusals"]))
 
 
+# Every target below was compiled with the same fence kernel, and the waits
+# the backend inserted are recorded beside it. The family is decided from the
+# target's prefix, so a chip nobody compiled would still get a model; this is
+# what stops that being an assumption.
+#
+#   gfx9  family: s_waitcnt lgkmcnt(0)
+#   gfx10 family: s_waitcnt lgkmcnt(0) and s_waitcnt_vscnt null, 0x0
+#   gfx12 family: s_wait_kmcnt 0x0 and s_wait_storecnt 0x0
+_MEASURED_FAMILIES = {
+    "gfx906": "gfx9", "gfx908": "gfx9", "gfx90a": "gfx9",
+    "gfx942": "gfx9", "gfx950": "gfx9",
+    "gfx1010": "gfx10", "gfx1030": "gfx10", "gfx1100": "gfx10",
+    "gfx1101": "gfx10", "gfx1151": "gfx10",
+    "gfx1200": "gfx12", "gfx1201": "gfx12",
+}
+
+
+def test_families_measured() -> None:
+    print("the target prefix rule matches what each target compiles to")
+    for target, want in sorted(_MEASURED_FAMILIES.items()):
+        check(f"{target} is in the {want} family",
+              isa.family_of(target) == want,
+              f"{isa.family_of(target)} for {target}")
+
+    # All three families are represented, or the table proves less than it
+    # looks: a table of twelve gfx9 chips would say nothing about gfx12.
+    fams = set(_MEASURED_FAMILIES.values())
+    check("all three families are covered", len(fams) == 3, str(sorted(fams)))
+
+    # A target outside the three prefixes must still refuse. Guessing a
+    # family for an unknown chip is how a wrong counter model gets applied.
+    for unknown in ("gfx8", "gfx803", "gfx13", "gfx1300", "sm_90", ""):
+        check(f"{unknown or 'an empty target'} is refused",
+              isa.family_of(unknown) is None, f"{unknown} was accepted")
+
+
+def test_expcnt() -> None:
+    print("expcnt is refused, not read as a wait for nothing")
+    # expcnt orders a write's DATA register against reuse. That is not the
+    # hazard P0-5 asks about, and the model has no counter for it.
+    text = (FIX / "expcnt_only.s").read_text()
+    w = isa.wir_from_text(text, "expcnt_only")
+    check("a wait on expcnt alone is refused",
+          len(w["refusals"]) == 1, str(w["refusals"]))
+    check("the refusal names expcnt",
+          "expcnt" in w["refusals"][0]["reason"], str(w["refusals"][:1]))
+
+    # Refusing is the whole point. Dropping the counter silently would leave
+    # a step that waits for nothing, and a reader of the WIR cannot tell
+    # that from a real wait. The fixture keeps an earlier, ordinary
+    # lgkmcnt wait, so what matters is that no step waits on no counter.
+    empty = [st for b in w["blocks"] for st in b["steps"]
+             if st["k"] == "wait" and st["vm"] < 0 and st["lgkm"] < 0
+             and st["ds"] < 0 and st["km"] < 0 and st["vs"] < 0]
+    check("no step waits for nothing", not empty, str(empty[:1]))
+
+    # A wait that also names a counter the model has is read for those. The
+    # expcnt part is dropped, and that loses nothing, because it orders a
+    # different hazard.
+    src = (FIX / "cross_counter.s").read_text()
+    both = src.replace("\ts_waitcnt lgkmcnt(0)\n\t.loc\t0 7 1",
+                       "\ts_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)"
+                       "\n\t.loc\t0 7 1", 1)
+    check("the combined fixture was built", "expcnt(0)" in both, "no expcnt")
+    wb = isa.wir_from_text(both, "cross_counter")
+    check("a combined wait is not refused", not wb["refusals"],
+          str(wb["refusals"][:1]))
+    waits = [(st["vm"], st["lgkm"]) for b in wb["blocks"]
+             for st in b["steps"] if st["k"] == "wait"]
+    check("a combined wait keeps vmcnt and lgkmcnt",
+          (0, 0) in waits, str(waits))
+
+    # No kernel compiled for this repository emits a wait on expcnt, across
+    # four architectures and six kernels written to force one. The guard is
+    # that none of the checked-in ISA has one either, so the refusal above
+    # stays a statement about a case that does not arise rather than one
+    # that is quietly common.
+    seen = 0
+    for path in sorted(ROOT.glob("examples/**/*.s")):
+        rel = path.relative_to(ROOT)
+        check(f"{rel} waits on no expcnt",
+              "expcnt" not in path.read_text(), str(rel))
+        seen += 1
+    check("there is ISA to check", seen >= 4, f"{seen} files")
+
+
+def test_expcnt_verdict() -> None:
+    print("a kernel that waits on expcnt gets no verdict")
+    # The refusal has to reach the verdict. A refusal the report swallows
+    # would be worse than no refusal at all: the kernel would read as
+    # checked.
+    r = run_rkv(FIX / "expcnt_only_case.json", "E1")
+    check("P0-5 is UNDECIDED", sv(r, "p0_5") == "UNDECIDED", sv(r, "p0_5"))
+    check("the whole verdict is UNDECIDED",
+          r["verdict"] == "UNDECIDED", r["verdict"])
+    notes = json.dumps(r["specs"]["p0_5"]["notes"])
+    check("the note names the refusal", "expcnt" in notes, notes)
+
+
 def test_waitcnt() -> None:
     print("spec P0-5 (Lean)")
     r = run_rkv(BARRIER_CASE, "W0")
@@ -1522,12 +1621,15 @@ def main() -> int:
     test_tool_faults()
     test_family_rules()
     test_isa()
+    test_expcnt()
+    test_families_measured()
     if not a.fast:
         test_end_to_end()
         test_bounds()
         test_barriers()
         test_races()
         test_negatives()
+        test_expcnt_verdict()
         test_waitcnt()
         test_lanes()
         test_families()

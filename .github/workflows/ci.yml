@@ -110,6 +110,30 @@ jobs:
             exit 1
           fi
 
+      - name: A wait on expcnt alone must be refused, not read as a no-op
+        run: |
+          set -e
+          python3 rkv.py check --case tests/fixtures/expcnt_only_case.json \
+            --json > /tmp/expcnt.out || true
+          python3 - <<'PY'
+          import json
+          import pathlib
+          got = json.load(open("/tmp/expcnt.out"))
+          p5 = got["specs"]["p0_5"]
+          # The model has no expcnt counter, so reading such a wait would
+          # record a step that waits for nothing. Refusing is the only sound
+          # answer, and the refusal has to reach the verdict.
+          assert p5["verdict"] == "UNDECIDED", p5
+          assert got["verdict"] == "UNDECIDED", got["verdict"]
+          assert "expcnt" in json.dumps(p5["notes"]), p5
+          # No compiler output checked in here waits on expcnt, so the
+          # refusal covers a case that does not arise rather than a common
+          # one. If that changes, the claim in the docs needs revisiting.
+          for path in sorted(pathlib.Path("examples").glob("**/*.s")):
+              assert "expcnt" not in path.read_text(), path
+          print("expcnt is refused, and no checked-in ISA waits on it")
+          PY
+
       - name: One version, and a released tag keeps the notes it shipped with
         run: |
           set -e
