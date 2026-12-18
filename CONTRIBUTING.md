@@ -31,7 +31,7 @@ All checks must pass, including the FAIL and UNDECIDED ones.
 ## Adding IR support
 
 Extend `frontend/llir.py` to parse the instruction, then
-`frontend/slice.py` to translate it. Add a fixture under `tests/fixtures/`.
+`frontend/slicing.py` to translate it. Add a fixture under `tests/fixtures/`.
 If the instruction can appear in an address but cannot be modelled exactly,
 add it to the refusal list in `README.md` instead.
 

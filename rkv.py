@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "frontend"))
 
 import emit_lean  # noqa: E402
 import llir  # noqa: E402
-import slice as slicer  # noqa: E402
+import slicing as slicer  # noqa: E402
 
 LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"

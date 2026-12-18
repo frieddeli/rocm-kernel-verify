@@ -278,7 +278,6 @@ def _parse_call(body: str, instr: Instr) -> None:
         for p in split_top(arglist):
             t = p.split()
             instr.args.append(_operand(t[-1]))
-        w = int_width(body.split()[-2]) if False else None
         return
     if fn == "llvm.amdgcn.s.barrier":
         instr.op = "barrier"

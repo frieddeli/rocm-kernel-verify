@@ -111,7 +111,7 @@ const int c = col0 + tx + n;   // bug: forgot to scale by TN
       |  hipcc --cuda-device-only -O2 -gline-tables-only -S -emit-llvm
       v
   kernel.gfx906.ll ---> frontend/llir.py    parse the IR
-                   ---> frontend/slice.py   slice every global store into
+                   ---> frontend/slicing.py   slice every global store into
                                             (buffer, address, predicate)
                    ---> frontend/emit_lean.py
       |

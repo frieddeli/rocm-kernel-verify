@@ -21,7 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "frontend"))
 
 import llir  # noqa: E402
-import slice as slicer  # noqa: E402
+import slicing as slicer  # noqa: E402
 
 GOOD_LL = ROOT / "examples/splitk/splitk.gfx906.ll"
 GOOD_CASE = ROOT / "examples/splitk/case.json"
