@@ -24,6 +24,11 @@ inductive Counter where
   | vm      -- vmcnt: vector memory
   | lgkm    -- lgkmcnt: LDS, scalar memory, messages
   | both    -- a flat operation, which may reach either, and counts on both
+  /-- `vscnt` on gfx10 and gfx11: an operation that writes memory and
+      returns nothing. It fills no register, so nothing in this model ever
+      waits on it. It is kept apart only so that it does not advance
+      `vmcnt`, which on those targets counts loads alone. -/
+  | vs
   deriving Repr, Inhabited, DecidableEq
 
 /-- The class of an `lgkmcnt` operation. Operations of different classes may
@@ -106,6 +111,7 @@ def mergeState (a b : State) : State :=
 /-- One memory operation is issued. Every register already pending on the
     same counter moves one step further back in the queue. -/
 def bump (st : State) (c : Counter) (cls : LgkmClass) : State :=
+  if c == .vs then st else
   st.map fun r =>
     let r := if (c == .vm || c == .both) && r.pv != clear
              then { r with pv := Nat.min (r.pv + 1) cap } else r
@@ -124,6 +130,9 @@ def markDefs (st : State) (c : Counter) (cls : LgkmClass)
         | .vm   => { pv := 0, pl := clear, cls := .none, mix := false }
         | .lgkm => { pv := clear, pl := 0, cls := cls, mix := false }
         | .both => { pv := 0, pl := 0, cls := .flat, mix := false }
+        -- A store fills no register, so this case cannot arise from the
+        -- frontend. Leaving the register clear is the safe reading.
+        | .vs   => { }
       s.set d fresh h
     else s
 
@@ -139,8 +148,13 @@ def defHazard (c : Counter) (cls : LgkmClass) (r : RegState) : Bool :=
   -- A flat operation counts on both queues, so it is ordered against a
   -- pending load on either one.
   | .both => false
+  -- A store writes no register, so it has no destination to collide.
+  | .vs   => false
 
-/-- `s_waitcnt` clears every register it is known to cover. -/
+/-- `s_waitcnt` clears every register it is known to cover.
+
+    `s_waitcnt_vscnt` reaches here with both counters absent, so it clears
+    nothing, which is right: no register is ever filled by a store. -/
 def applyWait (st : State) (vm lgkm : Option Nat) : State :=
   st.map fun r0 =>
     let r := match vm with

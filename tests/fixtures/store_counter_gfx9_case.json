@@ -1,0 +1,7 @@
+{
+  "case": "store-counter-gfx9",
+  "kernel": "store_counter",
+  "isa": "tests/fixtures/store_counter_gfx9.s",
+  "spec": {"p0_5": {"fuel": 20,
+    "note": "the same instructions; only the target differs"}}
+}

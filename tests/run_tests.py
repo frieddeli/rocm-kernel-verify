@@ -47,6 +47,10 @@ XC_CASE = FIX / "cross_counter_case.json"
 XC_OK_CASE = FIX / "cross_counter_ok_case.json"
 LC_CASE = FIX / "loop_carried_case.json"
 LC_OK_CASE = FIX / "loop_carried_ok_case.json"
+SC9_CASE = FIX / "store_counter_gfx9_case.json"
+SC10_CASE = FIX / "store_counter_gfx10_case.json"
+RDNA_CASE = ROOT / "examples/splitk-rdna/case.json"
+RDNA_ISA = ROOT / "examples/splitk-rdna/splitk.gfx1100.s"
 TRACE = FIX / "capture_trace.jsonl"
 ARGS = {0: "A", 1: "B", 2: "dst", 3: "M", 4: "N", 5: "K", 6: "ldd",
         7: "kt_per", 8: "dst_z_stride"}
@@ -498,19 +502,50 @@ def test_isa() -> None:
     check("a plain ALU opcode touches no counter",
           isa.classify("v_fmac_f32") == (None, None, False))
 
-    # The counter model is gfx9's. On gfx10 a store counts in vscnt, so
-    # reading such a file with this model would make a wait look as though
-    # it covered more than it did. That must be refused, never passed.
-    rdna = BARRIER_ISA.read_text().replace("gfx906", "gfx1100")
-    r = isa.wir_from_text(rdna, "barrier_kernel")
-    check("a non-gfx9 target is refused", bool(r["refusals"]), str(r)[:200])
-    check("the refusal names vscnt",
-          "vscnt" in r["refusals"][0]["reason"], r["refusals"][0]["reason"])
+    # Wait-counter families. gfx9 counts a store in vmcnt; gfx10 and gfx11
+    # count it in vscnt and leave vmcnt to loads. gfx12 renames the counters
+    # again and is not modelled.
+    for t, want in (("gfx906", isa.GFX9), ("gfx90a", isa.GFX9),
+                    ("gfx942", isa.GFX9), ("gfx1030", isa.GFX10),
+                    ("gfx1100", isa.GFX10), ("gfx1200", None),
+                    ("gfx803", None)):
+        check(f"{t} maps to {want}", isa.family_of(t) == want,
+              f"{t} -> {isa.family_of(t)}")
+    check("a gfx9 store counts in vmcnt",
+          isa.classify("global_store_dword", isa.GFX9)[0] == isa.VM)
+    check("a gfx10 store counts in vscnt",
+          isa.classify("global_store_b32", isa.GFX10)[0] == isa.VS)
+    check("a gfx10 load still counts in vmcnt",
+          isa.classify("global_load_b32", isa.GFX10)[0] == isa.VM)
+    check("a returning atomic counts in vmcnt on gfx10",
+          isa.classify("global_atomic_add_f32", isa.GFX10)[0] == isa.VM)
+
+    # An unmodelled target must be refused, never read with the wrong model.
+    r = isa.wir_from_text(
+        BARRIER_ISA.read_text().replace("gfx906", "gfx1200"),
+        "barrier_kernel")
+    check("a gfx12 target is refused", bool(r["refusals"]), str(r)[:200])
     check("a file with no target directive is refused",
           bool(isa.wir_from_text("k:\n\ts_endpgm\n", "k")["refusals"]))
-    check("the real example states its target",
-          isa.wir_from_text(BARRIER_ISA.read_text(),
-                            "barrier_kernel")["target"] == "gfx906")
+    check("the real example states its target and family",
+          isa.wir_from_text(BARRIER_ISA.read_text(), "barrier_kernel")
+          ["target"] == "gfx906")
+
+    # Real RDNA3 output from the same source file.
+    rd = isa.wir_from_text(RDNA_ISA.read_text(), "splitk_kernel")
+    check("the RDNA3 ISA parses with no refusal", not rd["refusals"],
+          str(rd["refusals"][:1]))
+    check("it is read as the gfx10 family", rd["family"] == isa.GFX10,
+          str(rd["family"]))
+    kinds = [st["counter"] for b in rd["blocks"] for st in b["steps"]
+             if st["k"] == "mem"]
+    check("its stores land in vscnt", kinds.count("vs") > 0,
+          str(sorted(set(kinds))))
+    check("its loads stay in vmcnt", kinds.count("vm") > 0,
+          str(sorted(set(kinds))))
+    check("s_waitcnt_vscnt is read, not refused",
+          rd["n_wait"] >= RDNA_ISA.read_text().count("s_waitcnt"),
+          f"{rd['n_wait']}")
 
     # A kernel the parser cannot read must be refused, never passed.
     bad = isa.wir_from_text("bad_kernel:\n\ts_branch .Lnowhere\n",
@@ -577,18 +612,33 @@ def test_waitcnt() -> None:
     check("a case with no launch still runs P0-5",
           "ir" not in json.loads(XC_CASE.read_text()))
 
-    # A non-gfx9 ISA must be UNDECIDED through the whole tool, not just in
-    # the frontend.
-    rdna = pathlib.Path(tempfile.mkdtemp()) / "rdna.s"
-    rdna.write_text(BARRIER_ISA.read_text().replace("gfx906", "gfx1100"))
+    # An unmodelled target must be UNDECIDED through the whole tool, not
+    # just in the frontend.
+    gfx12 = pathlib.Path(tempfile.mkdtemp()) / "gfx12.s"
+    gfx12.write_text(BARRIER_ISA.read_text().replace("gfx906", "gfx1200"))
     c = json.loads(XC_CASE.read_text())
     c["kernel"] = "barrier_kernel"
-    c["isa"] = str(rdna)
+    c["isa"] = str(gfx12)
     path = pathlib.Path(tempfile.mkdtemp()) / "case.json"
     path.write_text(json.dumps(c))
     r = run_rkv(path, "W7")
-    check("a non-gfx9 ISA is UNDECIDED, never PASS",
+    check("an unmodelled target is UNDECIDED, never PASS",
           sv(r, "p0_5") == "UNDECIDED", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    # The same instructions under two target headers. On gfx9 the store
+    # shares vmcnt with the load, so vmcnt(1) retires the load and the read
+    # is safe. On gfx11 the store is in vscnt, so vmcnt(1) leaves the load
+    # outstanding and the read is too early. One verdict each way, from one
+    # instruction sequence: this is what makes the family handling matter.
+    r = run_rkv(SC9_CASE, "Wsc9")
+    check("gfx9 shares vmcnt, so the read is covered",
+          sv(r, "p0_5") == "PASS", f"{sv(r,'p0_5')} {r.get('notes')}")
+    r = run_rkv(SC10_CASE, "Wsc10")
+    check("gfx11 splits vscnt off, so the same read is not",
+          sv(r, "p0_5") == "FAIL", f"{sv(r,'p0_5')} {r.get('notes')}")
+    check("the finding names the register and vmcnt",
+          any("reg=v5" in n and "vmcnt" in n for n in r.get("notes", [])),
+          str(r.get("notes")))
 
     # A load at the bottom of a loop body and its use at the top. The
     # hazard exists only from the second iteration, so it appears only once
@@ -615,6 +665,33 @@ def test_waitcnt() -> None:
               sv(r, "p0_5") != "PASS", sv(r, "p0_5"))
 
 
+def test_targets() -> None:
+    print("second target, gfx1100 (Lean)")
+    r = run_rkv(RDNA_CASE, "T0")
+    check("every spec passes on real RDNA3 output",
+          r["verdict"] == "PASS", f"{r['verdict']} {r.get('notes')}")
+    for spec in ("p0_3", "p0_1", "p0_2", "p0_4", "p0_5"):
+        check(f"{spec} passes on gfx1100", sv(r, spec) == "PASS",
+              f"{spec} {sv(r, spec)}")
+
+    # The IR is the same program. Only the triple, the data layout and the
+    # per-compilation id differ, so the IR specs must read the same thing.
+    a = (ROOT / "examples/splitk/splitk.gfx906.ll").read_text().splitlines()
+    b = (ROOT / "examples/splitk-rdna/splitk.gfx1100.ll"
+         ).read_text().splitlines()
+    diff = [x for x, y in zip(a, b) if x != y]
+    check("the two targets' IR differs in only a few lines",
+          len(a) == len(b) and len(diff) <= 6,
+          f"{len(a)} vs {len(b)} lines, {len(diff)} differ")
+
+    # RDNA runs 32 lanes to a wavefront. A wave size that is too large hides
+    # races, because the spec treats one wavefront as a single unit.
+    case = json.loads(RDNA_CASE.read_text())
+    check("the RDNA case says wave_size 32",
+          case["spec"]["p0_4"]["wave_size"] == 32,
+          str(case["spec"]["p0_4"].get("wave_size")))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fast", action="store_true",
@@ -633,6 +710,7 @@ def main() -> int:
         test_races()
         test_negatives()
         test_waitcnt()
+        test_targets()
 
     print()
     if failures:

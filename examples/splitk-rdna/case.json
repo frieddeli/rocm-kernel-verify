@@ -1,0 +1,102 @@
+{
+  "case": "splitk-128x128x256-s2-rdna3",
+  "kernel": "splitk_kernel",
+  "target": "gfx1100",
+  "source": "examples/splitk-rdna/splitk.hip",
+  "ir": "examples/splitk-rdna/splitk.gfx1100.ll",
+  "isa": "examples/splitk-rdna/splitk.gfx1100.s",
+  "toolchain": {
+    "compiler": "hipcc",
+    "flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx1100",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S",
+      "-emit-llvm"
+    ],
+    "isa_flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx1100",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S"
+    ],
+    "verified_with": [
+      "ROCm 7.2.26015",
+      "ROCm 7.14.60850"
+    ],
+    "note": "Both produce byte-identical IR apart from the __hip_cuid_* symbol."
+  },
+  "args": [
+    "A",
+    "B",
+    "dst",
+    "M",
+    "N",
+    "K",
+    "ldd",
+    "kt_per",
+    "dst_z_stride"
+  ],
+  "launch": {
+    "grid": [
+      2,
+      2,
+      2
+    ],
+    "block": [
+      256,
+      1,
+      1
+    ],
+    "note": "grid.x = N/BN, grid.y = M/BM, grid.z = S (the split-K slice count)"
+  },
+  "values": {
+    "M": 128,
+    "N": 128,
+    "K": 256,
+    "ldd": 128,
+    "kt_per": 4,
+    "dst_z_stride": 16384
+  },
+  "buffers": {
+    "A": {
+      "bytes": 131072
+    },
+    "B": {
+      "bytes": 131072
+    },
+    "dst": {
+      "bytes": 131072
+    }
+  },
+  "spec": {
+    "p0_3": {
+      "buffer": "dst",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 32768,
+      "note": "S*M*N floats: every partial-sum slot is written exactly once"
+    },
+    "p0_1": {
+      "note": "every global load and store lies inside its buffer"
+    },
+    "p0_2": {
+      "note": "every work item of a workgroup runs the same barriers"
+    },
+    "p0_4": {
+      "wave_size": 32,
+      "max_epochs": 16,
+      "note": "RDNA runs 32 lanes to a wavefront, so this kernel has eight per workgroup, not four"
+    },
+    "p0_5": {
+      "fuel": 200,
+      "note": "gfx11 counts a store in vscnt, not vmcnt, so the model reads this target differently"
+    }
+  }
+}

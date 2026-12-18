@@ -86,3 +86,26 @@ jobs:
               assert s[k]["verdict"] == "PASS", (k, s[k])
           print("P0-5 failed alone, as it must")
           PY
+
+      - name: RDNA3 example must PASS on all five specs
+        run: |
+          python3 rkv.py check --case examples/splitk-rdna/case.json \
+            --json > "$RUNNER_TEMP/r.json"
+          python3 - <<'PY'
+          import json, os
+          r = json.load(open(os.environ["RUNNER_TEMP"] + "/r.json"))
+          assert r["verdict"] == "PASS", r["verdict"]
+          for k in ("p0_3", "p0_1", "p0_2", "p0_4", "p0_5"):
+              assert r["specs"][k]["verdict"] == "PASS", (k, r["specs"][k])
+          print("all five specs PASS on gfx1100")
+          PY
+
+      - name: The store counter must decide the verdict
+        run: |
+          python3 rkv.py check \
+            --case tests/fixtures/store_counter_gfx9_case.json
+          if python3 rkv.py check \
+               --case tests/fixtures/store_counter_gfx10_case.json; then
+            echo "the same instructions passed under both targets"
+            exit 1
+          fi

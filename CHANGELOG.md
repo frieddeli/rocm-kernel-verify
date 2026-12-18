@@ -3,7 +3,28 @@
 ## 0.7.0 — unreleased
 
 Spec P0-5, the last item on the roadmap. The tool now reads the ISA as well
-as the LLVM IR.
+as the LLVM IR, and gfx1100 is a checked target rather than a claim.
+
+### Added, second target
+- `examples/splitk-rdna`, the split-K GEMM compiled for gfx1100 (RDNA3).
+  All five specs PASS on it. The README claimed gfx1100 support before this
+  and no gfx1100 file was in the repository; now there is one, and CI
+  checks it.
+- Two wait-counter families in P0-5. On gfx9 a store counts in `vmcnt`. On
+  gfx10 and gfx11 it counts in a separate `vscnt`, waited by its own
+  opcode, `s_waitcnt_vscnt`, and `vmcnt` counts loads alone. The frontend
+  reads `.amdgcn_target` and picks the family, and refuses a target it does
+  not hold, gfx12 included.
+- `tests/fixtures/store_counter_gfx9.s` and `store_counter_gfx10.s`: the
+  same four instructions under two target headers. gfx9 PASSes and gfx11
+  FAILs, which is what makes the family handling worth having rather than a
+  detail.
+
+The families were settled by compiling one kernel for each target and
+reading the wait a fence between two stores produces. gfx906 gives
+`s_waitcnt vmcnt(0)`; gfx1030 and gfx1100 both give
+`s_waitcnt_vscnt null, 0x0`; gfx1200 gives neither. Guessing here would
+have been a false PASS on every RDNA kernel.
 
 ### Added
 - **Spec P0-5, "every use is covered by an `s_waitcnt`".** No register is
@@ -22,7 +43,7 @@ as the LLVM IR.
   fails it, naming the register and the counter. The example states plainly
   that the assembly is hand-edited, and why.
 - An `isa` field in the case file, and the assembly for three examples.
-- 134 tests, up from 83.
+- 160 tests, up from 83.
 
 ### Fixed
 - `check --json` was not parseable when the Lean library had to build first.

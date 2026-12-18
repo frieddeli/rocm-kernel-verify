@@ -5,8 +5,9 @@ Check AMD GPU kernels for indexing bugs with Lean 4. No GPU is needed.
 This project applies the method of
 [lean_kernel_verify](https://github.com/facebookresearch/lean_kernel_verify)
 (LKV, MIT, Meta) to AMDGPU. LKV reads PTX and targets NVIDIA Blackwell. This
-project reads AMDGPU LLVM IR and targets gfx906 and gfx1100. The architecture
-is LKV's. No source code was copied. See [NOTICE](NOTICE).
+project reads AMDGPU LLVM IR and assembly, and targets gfx906 and gfx1100,
+with a worked example on each. The architecture is LKV's. No source code was
+copied. See [NOTICE](NOTICE).
 
 There is no hand-written model of the kernel. The real compiler runs, and the
 checker reads what it produced.
@@ -320,6 +321,11 @@ hipcc -x hip --offload-arch=gfx906 --cuda-device-only \
 The two come from one source and one set of flags. `s_waitcnt` appears only
 in the second, which is why P0-5 reads it.
 
+For a second target, change one flag. `examples/splitk-rdna` is the same
+source at `--offload-arch=gfx1100`, and its case file sets
+`"wave_size": 32`, because RDNA runs 32 lanes to a wavefront where gfx906
+runs 64.
+
 `-gline-tables-only` keeps the `-O2` code identical and adds the line tables
 that put a source line on each finding. Without it the report falls back to IR
 line numbers.
@@ -390,29 +396,32 @@ Refused, and therefore `UNDECIDED`:
 `expcnt` is not modelled. It orders a source register against reuse, which
 is a different hazard from the one P0-5 asks about.
 
-P0-5 is gfx9 only. The frontend reads `.amdgcn_target` and refuses any other
-target, because on gfx10 and later a store counts in a separate `vscnt`.
-Reading an RDNA file with the gfx9 model would make a missing wait look like
-a PASS, so it is refused instead.
+P0-5 models two wait-counter families: gfx9, where a store counts in
+`vmcnt`, and gfx10, covering RDNA1 to RDNA3, where it counts in a separate
+`vscnt` and `vmcnt` counts loads alone. The frontend reads `.amdgcn_target`
+and refuses any other target, gfx12 included, because reading a kernel with
+the wrong counter model can make a missing wait look like a PASS.
 
 ## Tests
 
 ```bash
 python3 tests/run_tests.py --fast   # frontend and capture only, seconds
-python3 tests/run_tests.py          # with Lean, about 13 minutes
+python3 tests/run_tests.py          # with Lean, about 16 minutes
 make -C host check                  # the capture library, no ROCm needed
 ```
 
 The suite checks the failure paths, not just the passing one. Every spec has
 a kernel that must `FAIL` it, and four of the five have a kernel that fails
-that spec while passing the others. A refused address must come back
+that spec while passing the others. Two fixtures hold the same instructions
+under two target headers and must disagree, because the wait counters
+differ. A refused address must come back
 `UNDECIDED`, never `PASS`, and five mutated case files must each `FAIL` with
 the right finding.
 
 ## Status and roadmap
 
-Version 0.7. Five specs, six worked examples, a host capture. Every spec on
-the roadmap is built.
+Version 0.7. Five specs, seven worked examples, two targets, a host capture.
+Every spec on the roadmap is built.
 
 Not done, in order:
 
@@ -429,10 +438,9 @@ Not done, in order:
    not ask about.
 4. `hipModuleLaunchKernel` and `hipGraphLaunch` captures. Only
    `hipLaunchKernel` is recorded today.
-5. More targets. P0-1 to P0-4 are checked on gfx906 and gfx1100. P0-5 is
-   gfx9 only, and refuses anything else, because RDNA counts stores in a
-   separate `vscnt` that its model does not describe. Adding that counter is
-   what would widen it.
+5. gfx12 and later. All five specs are checked on gfx906 and gfx1100, with
+   a worked example for each. RDNA4 renames and splits the wait counters
+   again, so P0-5 refuses it rather than reading it with the wrong model.
 
 ## Licence
 

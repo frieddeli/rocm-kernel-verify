@@ -210,18 +210,45 @@ Three points where the model is deliberately strict:
 
 `flat_*` operations count on both counters, and need both waited.
 
-### gfx9 only
+### Two counter families
 
-The model is gfx9's: two counters, with stores counted in `vmcnt`. On gfx10
-and later a store counts in a separate `vscnt` instead. Reading such a file
-with this model would count stores into `vmcnt`, which makes every wait look
-as though it covered more than it did, and that turns a missing wait into a
-PASS.
+Which counter a store sits in depends on the target, and it decides
+verdicts.
 
-So the frontend reads the `.amdgcn_target` directive and refuses anything
-that is not gfx9, and refuses a file that states no target at all. The
-result is `UNDECIDED`. A wrong PASS is the one answer this tool must never
-give.
+| Family | Targets | `vmcnt` | Store counter |
+|---|---|---|---|
+| gfx9 | gfx900 to gfx95x, Vega and CDNA | loads and stores | `vmcnt` |
+| gfx10 | gfx10xx and gfx11xx, RDNA1 to RDNA3 | loads only | `vscnt`, waited by `s_waitcnt_vscnt` |
+| gfx12 | RDNA4 | renamed and split again | not modelled |
+
+Settled by compiling one kernel for each target and reading the wait a fence
+between two stores produces: gfx906 gives `s_waitcnt vmcnt(0)`, gfx1030 and
+gfx1100 both give `s_waitcnt_vscnt null, 0x0`, and gfx1200 gives neither.
+
+Nothing in this model ever waits on the store counter, because a store fills
+no register. The counter is kept apart only so that a store does not advance
+`vmcnt` on a target where it does not.
+
+That is not a detail. `tests/fixtures/store_counter_gfx9.s` and
+`store_counter_gfx10.s` hold the same four instructions under two target
+headers:
+
+```
+global_load_dword  v5, v[0:1], off
+global_store_dword v[2:3], v6, off
+s_waitcnt vmcnt(1)
+v_add_f32_e32      v7, 1.0, v5
+```
+
+On gfx9 the store is in `vmcnt` too, so two operations are outstanding and
+`vmcnt(1)` retires the older one. The load has landed: **PASS**. On gfx11
+the store is in `vscnt`, so the load is alone in `vmcnt` and `vmcnt(1)`
+permits it to remain outstanding. The read is too early: **FAIL**.
+
+So the frontend reads the `.amdgcn_target` directive and refuses any target
+whose scheme it does not hold, and refuses a file that states no target at
+all. The result is `UNDECIDED`. A wrong PASS is the one answer this tool
+must never give.
 
 **Not modelled: `expcnt`.** That counter orders a *source* register against
 reuse, which is a write-after-read hazard rather than the read-after-write

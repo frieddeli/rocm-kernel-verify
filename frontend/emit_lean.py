@@ -367,7 +367,8 @@ def emit(kir: dict, case: dict, module: str = "Case",
     return "\n".join(lines)
 
 
-_COUNTER = {"vm": "Counter.vm", "lgkm": "Counter.lgkm", "both": "Counter.both"}
+_COUNTER = {"vm": "Counter.vm", "lgkm": "Counter.lgkm",
+            "both": "Counter.both", "vs": "Counter.vs"}
 _CLS = {"ds": "LgkmClass.ds", "smem": "LgkmClass.smem",
         "flat": "LgkmClass.flat", "vmem": "LgkmClass.none"}
 

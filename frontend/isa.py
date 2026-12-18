@@ -32,6 +32,12 @@ class IsaRefusal(Exception):
 # two, which are the ones that order a load against its use. expcnt orders a
 # *source* register against reuse, a different hazard; see docs/specs.md.
 VM, LGKM = "vm", "lgkm"
+# gfx10 and gfx11 count a memory operation that writes memory and returns
+# nothing in a separate counter, `vscnt`. No register ever waits on it,
+# because such an operation fills no register, so the model records the
+# operation without letting it advance `vmcnt`. Counting a store in `vmcnt`
+# on these targets would make every later wait look stronger than it is.
+VS = "vs"
 
 # Classes within lgkmcnt. They matter because lgkm operations of different
 # classes may return out of order, so only `lgkmcnt(0)` orders them.
@@ -49,6 +55,20 @@ _RETURNS = ("_load", "_read", "_memtime", "_memrealtime")
 _WRITES_ONLY = ("_store", "_write")
 
 _TARGET = re.compile(r'^\s*\.amdgcn_target\s+"[^"]*--(gfx\w+)')
+
+_VSCNT_WAIT = {"s_waitcnt_vscnt"}
+
+
+def _vscnt_count(ins: "Ins") -> int | None:
+    """The count in `s_waitcnt_vscnt null, 0x0`, decimal or hex."""
+    for tok in reversed(ins.operands):
+        t = tok.strip()
+        try:
+            return int(t, 0)
+        except ValueError:
+            continue
+    return None
+
 
 _LABEL = re.compile(r"^(\.?[\w.$@]+):\s*(?:;.*)?$")
 _WAIT = re.compile(r"\b(vmcnt|lgkmcnt|expcnt)\s*\(\s*(\d+)\s*\)")
@@ -69,6 +89,29 @@ _BRANCH_UNCOND = ("s_branch",)
 _TERMINATES = ("s_endpgm",)
 # A branch this model cannot follow. Refuse rather than guess the target.
 _INDIRECT = ("s_setpc", "s_swappc", "s_call", "s_rfe")
+
+# Which wait-counter scheme a target uses.
+#   gfx9  : vmcnt counts loads and stores; lgkmcnt; expcnt.
+#   gfx10 : vmcnt counts loads only; vscnt counts stores; lgkmcnt; expcnt.
+#           gfx11 is the same scheme.
+#   gfx12 : renamed and split again (`s_wait_loadcnt`, `s_wait_storecnt`).
+#           Not modelled, so it is refused.
+GFX9, GFX10 = "gfx9", "gfx10"
+
+
+def family_of(target: str) -> str | None:
+    """The wait-counter scheme of a `gfxNNN` target, or None if unmodelled.
+
+    Settled by compiling the same kernel for each target and reading the
+    wait a fence between two stores produces: gfx906 gives
+    `s_waitcnt vmcnt(0)`, gfx1030 and gfx1100 give `s_waitcnt_vscnt null, 0`,
+    and gfx1200 gives neither.
+    """
+    if target.startswith("gfx9"):
+        return GFX9
+    if target.startswith(("gfx10", "gfx11")):
+        return GFX10
+    return None
 
 
 @dataclass
@@ -96,6 +139,7 @@ class IsaFunction:
     order: list[str]
     source_file: str | None = None
     target: str | None = None
+    family: str = GFX9
 
 
 def _strip_comment(s: str) -> str:
@@ -154,21 +198,28 @@ def regs_of(tok: str) -> list[str]:
     return []
 
 
-def classify(op: str) -> tuple[str | None, str | None, bool]:
+def classify(op: str, family: str = GFX9) -> tuple[str | None, str | None,
+                                                   bool]:
     """(counter, lgkm class, writes a register) for a memory operation.
 
     Returns `(None, None, False)` when the opcode touches no counter.
     """
     if op.startswith(_FLAT_PREFIX):
-        # On gfx9 a flat operation may reach LDS, so it counts on both
-        # counters and both have to be waited.
-        return FLAT, FLAT, any(k in op for k in _RETURNS) or "_atomic" in op
+        # A flat operation may reach LDS, so it counts on both counters and
+        # both have to be waited.
+        returns = any(k in op for k in _RETURNS) or "_atomic" in op
+        return FLAT, FLAT, returns
     if op.startswith(_DS_PREFIX):
         return LGKM, DS, any(k in op for k in _RETURNS) or "_atomic" in op
     if op.startswith(_SMEM_PREFIX):
         return LGKM, SMEM, any(k in op for k in _RETURNS)
     if op.startswith(_VMEM_PREFIX):
-        return VM, None, any(k in op for k in _RETURNS) or "_atomic" in op
+        returns = any(k in op for k in _RETURNS) or "_atomic" in op
+        # On gfx10 and gfx11 an operation that returns nothing sits in
+        # vscnt, so it must not advance vmcnt.
+        if family == GFX10 and not returns:
+            return VS, None, False
+        return VM, None, returns
     return None, None, False
 
 
@@ -190,27 +241,29 @@ def target_of(text: str) -> str | None:
 def check_target(text: str) -> str:
     """Refuse any target whose wait counters this model does not describe.
 
-    The model in `RKV/Wir.lean` is gfx9's: two counters, with stores counted
-    in `vmcnt`. On gfx10 and later a store counts in a separate `vscnt`
-    instead. Reading such a file with this model would count stores into
-    `vmcnt`, which makes every wait look as though it covered more than it
-    did, and that turns a missing wait into a PASS. A wrong PASS is the one
+    Two schemes are modelled, gfx9's and gfx10's, and the difference matters:
+    on gfx10 and gfx11 a store sits in `vscnt` rather than `vmcnt`. Counting
+    it in `vmcnt` would make every later wait look as though it covered more
+    than it did, and that turns a missing wait into a PASS. gfx12 renames and
+    splits the counters again and is not modelled. A wrong PASS is the one
     answer this tool must never give, so an unknown target is refused.
     """
     t = target_of(text)
     if t is None:
         raise IsaRefusal("the file states no `.amdgcn_target`, so the "
                          "wait-counter model cannot be confirmed")
-    if not t.startswith("gfx9"):
-        raise IsaRefusal(f"target {t} is not gfx9; its store operations "
-                         f"count in vscnt, which this model does not "
-                         f"describe")
+    if family_of(t) is None:
+        raise IsaRefusal(f"target {t} has a wait-counter scheme this model "
+                         f"does not describe; gfx9, gfx10 and gfx11 are "
+                         f"modelled")
     return t
 
 
 def parse_function(text: str, kernel: str) -> IsaFunction:
     """Parse one kernel's body out of an `.s` file."""
-    check_target(text)
+    # Named `tgt`, because `target` is the branch-target variable below.
+    tgt = check_target(text)
+    family = family_of(tgt) or GFX9
     lines = text.splitlines()
     start = None
     for i, ln in enumerate(lines):
@@ -308,7 +361,7 @@ def parse_function(text: str, kernel: str) -> IsaFunction:
             cur = nxt
 
     fn = IsaFunction(name=kernel, blocks=blocks, order=order,
-                     source_file=src_file, target=target_of(text))
+                     source_file=src_file, target=tgt, family=family)
     _check_targets(fn)
     return fn
 
@@ -369,6 +422,20 @@ def build_wir(fn: IsaFunction) -> dict:
         blk = fn.blocks[label]
         steps = []
         for ins in blk.instrs:
+            if ins.op in _VSCNT_WAIT:
+                # Waits on the store counter. No register is ever filled by
+                # a store, so nothing in this model waits on it. The step is
+                # recorded so the instruction is accounted for, and it
+                # changes no state.
+                n = _vscnt_count(ins)
+                if n is None:
+                    refusals.append({"reason": "s_waitcnt_vscnt with no "
+                                               "count", "where": ins.raw})
+                    continue
+                steps.append({"k": "wait", "vm": -1, "lgkm": -1,
+                              "vs": n, "site": site_of(ins)})
+                n_wait += 1
+                continue
             if ins.op == "s_waitcnt" or ins.op.startswith("s_waitcnt_"):
                 found = _WAIT.findall(" ".join(ins.operands))
                 if not found:
@@ -379,6 +446,7 @@ def build_wir(fn: IsaFunction) -> dict:
                 steps.append({"k": "wait",
                               "vm": counts.get("vmcnt", -1),
                               "lgkm": counts.get("lgkmcnt", -1),
+                              "vs": -1,
                               "site": site_of(ins)})
                 n_wait += 1
                 continue
@@ -389,7 +457,7 @@ def build_wir(fn: IsaFunction) -> dict:
                 refusals.append({"reason": r.reason, "where": ins.raw})
                 continue
 
-            counter, cls, returns = classify(ins.op)
+            counter, cls, returns = classify(ins.op, fn.family)
             if counter is not None:
                 defs: list[str] = []
                 uses: list[str] = []
@@ -431,6 +499,7 @@ def build_wir(fn: IsaFunction) -> dict:
         "kernel": fn.name,
         "source_file": src,
         "target": fn.target,
+        "family": fn.family,
         "nregs": len(reg_index),
         "regs": [name for name, _ in sorted(reg_index.items(),
                                             key=lambda kv: kv[1])],
@@ -449,7 +518,7 @@ def wir_from_text(text: str, kernel: str) -> dict:
     except IsaRefusal as r:
         return {
             "wir_version": "0.1", "kernel": kernel, "source_file": None,
-            "target": None,
+            "target": None, "family": None,
             "nregs": 0, "regs": [], "entry": 0, "blocks": [], "sites": [],
             "n_mem": 0, "n_wait": 0,
             "refusals": [{"reason": r.reason, "where": r.where}],
