@@ -236,3 +236,113 @@ had their per-register steps inline, so there was nothing to state a theorem
 about; those are now `bumpReg` and `waitReg`, with behaviour unchanged. And
 `omega` does not know `Nat.min`, so the merge lemma goes through
 `simp only [Nat.min_def]` first, after `rw` failed to match the pattern.
+
+## 0.8.0 — gfx12, the third counter family
+
+gfx12 was refused outright. Reading it needed knowing what changed, and the
+answer came from the compiler rather than from memory: five isolating
+kernels compiled for gfx1200 and gfx1201, plus the real split-K kernel.
+
+RDNA4 splits the shared `lgkmcnt` into separate `dscnt` and `kmcnt`, renames
+every wait to its own opcode, and writes the count in hex. Each counter now
+retires in order, so a non-zero gfx12 wait is exact and no class is tracked.
+`s_wait_alu depctr_*` is a register hazard, not a memory counter, and is
+read as a no-op rather than refused. A `flat_*` operation on gfx12 is
+refused, since none of these kernels emits one there.
+
+One fence compiled four ways settled the family boundaries: gfx906 gives
+`s_waitcnt vmcnt(0)`, gfx1030 and gfx1100 both give
+`s_waitcnt_vscnt null, 0x0`, and gfx1200 gives `s_wait_storecnt 0x0`. An
+earlier guess that gfx11 had dropped `vscnt` was wrong, and the experiment
+caught it before it reached the model.
+
+The gfx12 negative tests all passed at first, which was a broken test and
+not a sound model: the deleted wait was at line 166, which precedes the
+loads and guards nothing. The real guard is `s_wait_dscnt 0xc` at line 200,
+between seventeen `ds_load_b128` operations and their first use.
+
+## 0.8.0 — two more launch entry points
+
+`hipModuleLaunchKernel` and `hipExtModuleLaunchKernel` are what a framework
+calls when it loads a code object at run time. The grid unit differed
+between them and the header wording was ambiguous, so it was measured on
+hardware: both give the kernel `gridDim.x = 128` for 8192 work items, which
+means `hipExtModuleLaunchKernel` takes work items and the library must
+divide. A global work size that is not a whole number of blocks is refused
+rather than rounded.
+
+A build against real HIP caught a declaration this machine's stub had let
+through: `hipFunction_t` is a pointer to an opaque struct, not `void *`. The
+stub now declares the handles as HIP does, so the next such mistake fails
+here instead of on the cluster.
+
+## 0.8.0 — spec P0-6, lane write conflicts
+
+P0-4 documented its own gap: it counts at wavefront granularity and says
+nothing about two lanes of one wavefront. Most of that gap is not a bug.
+Lanes run in lockstep, so a write by one lane reaches the others at the next
+instruction, and kernels rely on it. What the hardware does not order is two
+lanes writing one byte inside one instruction.
+
+P0-6 reports UNDECIDED and never FAIL. Every lane writing the same value to
+one address is a legal broadcast, and separating that from a real conflict
+needs the value written, which the KIR does not carry. A FAIL would blame
+correct kernels and a PASS would hide broken ones. It is opt-in rather than
+folded into P0-4, because reporting lane conflicts under P0-4 would turn a
+correct broadcasting kernel into UNDECIDED.
+
+Writing it exposed a bug that predates it: a case asking for `p0_4` alone
+failed, and the tool reported that as a FAIL against the kernel. `ldsMap`
+names `bufSizes`, which was emitted only for `p0_1`, and every example asks
+for `p0_1` too, so nothing had exercised it.
+
+## 0.8.0 — graph capture
+
+`hipGraphLaunch` carries no kernel information: an executable graph and a
+stream, and nothing else. A graph's grid, block and arguments are fixed when
+a node is added or replaced, so those three calls are interposed instead.
+Six entry points now. Stream capture needed nothing, because HIP turns
+ordinary `hipLaunchKernel` calls into nodes.
+
+`hipKernelNodeParams` declares its fields alphabetically rather than
+logically, so `blockDim` comes before `gridDim`. The offsets were measured
+against ROCm 7.14 and are asserted at compile time, verified by building
+against real HIP rather than only the stub.
+
+`host/README.md` had three stale claims that all contradicted its own
+entry-point table two sections up, and all three had survived two feature
+additions, because prose is not compiled. The suite now reads the interposed
+entry points out of the source and fails when either README leaves one out
+or states a different count.
+
+## 0.8.0 — launch families
+
+A case file may name a set of launches rather than one. This is bounded
+enumeration, not quantification, and the report says so in those words: a
+PASS prints the launches it covered and states that nothing is claimed
+outside them. The whole-range proof stays on the not-done list, because
+proving a spec for every `n` needs a symbolic argument per kernel rather
+than a decision per launch.
+
+What it buys is the launch a single case cannot reach. A guard written
+`i <= n` instead of `i < n` is correct at `n = 64` with a block of 64: the
+grid is one block, `i` never reaches 64, and the broken guard is never asked
+the question it gets wrong. A single launch passes it, which is the right
+answer to the launch it was asked about.
+
+Rules come from a fixed set rather than an expression language, and a rule
+naming an argument the sweep does not vary is refused, because following a
+second argument would mean guessing how the two move together. That guard
+caught its own test fixture on the first run.
+
+Three bugs came out of it. A stray brace emitted two closing braces where
+one belonged, because the piece it sat in was a plain string rather than an
+f-string; the module stopped elaborating and the tool reported FAIL with no
+counterexample on a correct kernel. Every `#eval` runs before any theorem,
+so a real counterexample always prints a brief, and `sorryAx` with no brief
+is now an ERROR that says it is a tool fault. A family asking for `p0_2`
+alone raised an error about the case file, the same shape as the `bufSizes`
+bug and found the same way. And a family brief reads `n=16: laneConflict`,
+so deciding on the first token saw the member label and turned P0-6's
+UNDECIDED into a FAIL, blaming a kernel for exactly what the tool cannot
+judge.

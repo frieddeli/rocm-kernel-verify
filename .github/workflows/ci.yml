@@ -110,6 +110,30 @@ jobs:
             exit 1
           fi
 
+      - name: A family must not turn an UNDECIDED into a FAIL
+        run: |
+          set -e
+          python3 - <<'PY'
+          import json, pathlib
+          c = json.loads(pathlib.Path(
+              "examples/lane-conflict/lane_conflict.case.json").read_text())
+          c["family"] = {"vary": "n", "values": [16, 32, 64]}
+          pathlib.Path("/tmp/lanefam.json").write_text(json.dumps(c))
+          PY
+          python3 rkv.py check --case /tmp/lanefam.json \
+            --json > /tmp/lanefam.out || true
+          python3 - <<'PY'
+          import json
+          r = json.load(open("/tmp/lanefam.out"))["specs"]
+          # A family brief reads "n=16: laneConflict ...". Classifying on
+          # the first token sees "n=16:" and misses that this is a finding
+          # the tool cannot decide, so the verdict became FAIL and blamed a
+          # kernel for something it never judged.
+          assert r["p0_6"]["verdict"] == "UNDECIDED", r["p0_6"]
+          assert r["p0_4"]["verdict"] == "PASS", r["p0_4"]
+          print("a labelled lane conflict is still UNDECIDED")
+          PY
+
       - name: A family must catch what one launch hides
         run: |
           set -e

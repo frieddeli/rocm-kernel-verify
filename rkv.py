@@ -234,8 +234,25 @@ _INCONCLUSIVE_HINT = {
 }
 
 
+def _finding_kind(brief: str, labels: list[str]) -> str:
+    """The finding's own name, with any family member label taken off.
+
+    A family brief reads `n=16: laneConflict ...`. Classifying on the first
+    token would then see `n=16:` and miss that the finding is one the tool
+    cannot decide, so a family would turn an UNDECIDED into a FAIL and blame
+    a kernel for something it never judged. The labels are known here, so
+    the prefix is removed by name rather than guessed at.
+    """
+    for label in labels:
+        if brief.startswith(label + ": "):
+            brief = brief[len(label) + 2:]
+            break
+    return brief.split(" ")[0]
+
+
 def _classify_spec(out: str, spec: str, briefs: dict[str, str],
-                   axioms: dict[str, list[str]]) -> tuple[str, list[str]]:
+                   axioms: dict[str, list[str]],
+                   labels: list[str] | None = None) -> tuple[str, list[str]]:
     thm = SPEC_THEOREM[spec]
     ax = axioms.get(thm)
     brief = briefs.get(spec)
@@ -244,7 +261,7 @@ def _classify_spec(out: str, spec: str, briefs: dict[str, str],
     if ax is None:
         return ERROR, [f"no `#print axioms` line for {thm}"]
     if "sorryAx" in ax:
-        kind = brief.split(" ")[0] if brief else ""
+        kind = _finding_kind(brief, labels or []) if brief else ""
         if kind in _INCONCLUSIVE:
             return UNDECIDED, [f"the analysis did not conclude: {brief}",
                                _INCONCLUSIVE_HINT[kind]]
@@ -279,7 +296,8 @@ def _classify_spec(out: str, spec: str, briefs: dict[str, str],
 
 
 def _classify(r: subprocess.CompletedProcess,
-              specs: list[str]) -> dict[str, dict]:
+              specs: list[str],
+              labels: list[str] | None = None) -> dict[str, dict]:
     out = r.stdout + r.stderr
     briefs = {m.group(1): m.group(2).strip() for m in _BRIEF.finditer(out)}
     axioms = {}
@@ -289,7 +307,7 @@ def _classify(r: subprocess.CompletedProcess,
                               if a.strip()]
     result = {}
     for spec in specs:
-        v, notes = _classify_spec(out, spec, briefs, axioms)
+        v, notes = _classify_spec(out, spec, briefs, axioms, labels)
         result[spec] = {"verdict": v, "notes": notes,
                         "title": SPEC_TITLE[spec]}
     return result
@@ -357,12 +375,13 @@ def _check_ir(case: dict, case_path: pathlib.Path, args,
 
     if args.verbose:
         report["lean_output"] = (r.stdout + r.stderr).strip()
-    per = _classify(r, wanted)
+    labels = ([m["label"] for m in family.expand(case)]
+              if case.get("family") else [])
+    per = _classify(r, wanted, labels)
     per.update(blocked)
     # A family verdict covers the launches it names and no others. Say how
     # many, so a PASS cannot be read as a statement about a range.
-    if case.get("family"):
-        labels = [m["label"] for m in family.expand(case)]
+    if labels:
         shown = ", ".join(labels[:8])
         if len(labels) > 8:
             shown += f", and {len(labels) - 8} more"

@@ -1060,6 +1060,24 @@ def test_tool_faults() -> None:
         "", "p0_3", {"p0_3": "notSettled fuel ran out"}, ax)
     check("an inconclusive finding is UNDECIDED", v == rkv.UNDECIDED, v)
 
+    # A family brief reads "n=16: laneConflict ...". Classifying on the
+    # first token would see "n=16:" and miss that the finding is one the
+    # tool cannot decide, so a family would turn an UNDECIDED into a FAIL
+    # and blame a kernel for something it never judged.
+    check("a member label is taken off the finding",
+          rkv._finding_kind("n=16: laneConflict wg=(0,0,0)", ["n=16"])
+          == "laneConflict",
+          rkv._finding_kind("n=16: laneConflict wg=(0,0,0)", ["n=16"]))
+    check("a brief with no label is left alone",
+          rkv._finding_kind("laneConflict wg=(0,0,0)", ["n=16"])
+          == "laneConflict", "")
+    ax6 = {"p0_6_lane_write_safe":
+           ["propext", "sorryAx", "Classical.choice"]}
+    v, _ = rkv._classify_spec(
+        "", "p0_6", {"p0_6": "n=16: laneConflict wg=(0,0,0)"}, ax6, ["n=16"])
+    check("a labelled lane conflict is still UNDECIDED",
+          v == rkv.UNDECIDED, v)
+
 
 def test_family_rules() -> None:
     print("launch family rules")
@@ -1129,6 +1147,40 @@ def test_family_rules() -> None:
             check(f"{why} is refused", False, "it was accepted")
         except fam.FamilyRefusal:
             check(f"{why} is refused", True, "")
+
+
+def test_lds_families() -> None:
+    print("the LDS specs over a family (Lean)")
+    # The fill kernels have no LDS, so P0-4 and P0-6 over a family are a
+    # separate path. P0-4 reads the buffer sizes through the LDS map, which
+    # the member replaces, so it is worth running rather than arguing about.
+    c = json.loads((ROOT / "examples/barrier/case.json").read_text())
+    c["family"] = {"vary": "rounds", "values": [1, 2, 3]}
+    d = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    d.write_text(json.dumps(c))
+    r = run_rkv(d, "D0")
+    check("P0-4 holds across a family", sv(r, "p0_4") == "PASS",
+          f"{sv(r,'p0_4')} {r.get('notes')}")
+    check("and P0-2 with it", sv(r, "p0_2") == "PASS", sv(r, "p0_2"))
+    note = json.dumps(r["specs"]["p0_4"]["notes"])
+    check("the report names the members", "rounds=1" in note, note[-200:])
+    # P0-5 holds for every launch already, so a family note on it would
+    # understate what it proved.
+    check("P0-5 carries no family note",
+          "covered" not in json.dumps(r["specs"]["p0_5"]["notes"]),
+          str(r["specs"]["p0_5"]["notes"]))
+
+    # A lane conflict is UNDECIDED whether or not a family found it. The
+    # member label must not turn it into a FAIL.
+    c = json.loads(LANE_BAD.read_text())
+    c["family"] = {"vary": "n", "values": [16, 32, 64]}
+    d = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    d.write_text(json.dumps(c))
+    r = run_rkv(d, "D1")
+    check("a lane conflict in a family is UNDECIDED, not FAIL",
+          sv(r, "p0_6") == "UNDECIDED",
+          f"{sv(r,'p0_6')} {r.get('notes')}")
+    check("P0-4 still passes it", sv(r, "p0_4") == "PASS", sv(r, "p0_4"))
 
 
 def test_gfx12(fast: bool = False) -> None:
@@ -1244,6 +1296,7 @@ def main() -> int:
         test_waitcnt()
         test_lanes()
         test_families()
+        test_lds_families()
     # Its parse checks are cheap; only the Lean runs need the full suite.
     test_gfx12(fast=a.fast)
     test_targets()

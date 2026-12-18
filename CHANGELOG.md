@@ -44,6 +44,16 @@ single launch goes through. One `native_decide` covers the family, and
 is broken costs one launch rather than all of them. The counterexample
 carries the member's label.
 
+### Fixed, a family turned an UNDECIDED into a FAIL
+- A family brief reads `n=16: laneConflict ...`. The verdict was decided on
+  the brief's first token, which was then the member label rather than the
+  finding, so P0-6 over a family read as FAIL. That blamed a kernel for
+  something the tool had not judged, and a lane conflict is precisely what
+  it cannot judge. The member labels are known to the classifier, so the
+  prefix is now removed by name rather than guessed at.
+- P0-4 and P0-6 over a family are exercised end to end. The `fill_*` kernels
+  have no LDS, so nothing had run that path.
+
 ### Fixed, an emitter bug read as a kernel fault
 - A FAIL with no counterexample is now an ERROR that says it is a tool
   fault. Every `#eval` runs before any theorem, so a real counterexample
@@ -193,8 +203,8 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 287 tests, up from 199.
-- CI is 22 steps.
+- 296 tests, up from 199.
+- CI is 23 steps.
 
 ## 0.7.0 — 2026-12-18
 
