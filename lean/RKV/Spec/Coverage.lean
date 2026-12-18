@@ -10,17 +10,9 @@
 
   Lean 4 core only. No Mathlib. No `sorry`.
 -/
-import RKV.Expr
+import RKV.Kir
 
 namespace RKV
-
-/-- One global store site, as the frontend sliced it. -/
-structure Site where
-  id    : String
-  bytes : Nat
-  addr  : Expr
-  pred  : Expr
-  deriving Repr, Inhabited
 
 structure Launch where
   gridX  : Nat
@@ -33,12 +25,16 @@ structure Launch where
 
 /-- The bytes that the launch must cover exactly once. -/
 structure Region where
+  /-- Which buffer, as a kernel parameter index. -/
+  buf       : Nat
   base      : Nat
   elemBytes : Nat
   count     : Nat
   deriving Repr, Inhabited
 
 inductive Finding where
+  /-- The interpreter could not finish this work item. -/
+  | runtime (c : Ctx) (e : Err)
   /-- A store landed outside the intended region. -/
   | outOfRegion (site : String) (c : Ctx) (addr : Nat)
   /-- A store was not a whole number of elements from the region base. -/
@@ -46,17 +42,44 @@ inductive Finding where
   /-- A store wrote an element that another store had already written. -/
   | doubleWrite (site : String) (c : Ctx) (idx : Nat)
   /-- A store wrote a different number of bytes than the region element. -/
-  | widthMismatch (site : String) (bytes : Nat)
+  | widthMismatch (site : String) (c : Ctx) (bytes : Nat)
   /-- No store wrote this element. -/
   | notWritten (idx : Nat)
   deriving Repr, Inhabited
 
+@[inline] def siteName (k : Kernel) (i : Nat) : String :=
+  if i < k.sites.size then k.sites[i]! else s!"site#{i}"
+
+/-- Fold one work item's events into the seen-map. -/
+def takeEvents (k : Kernel) (r : Region) (c : Ctx)
+    (seen : Array Bool) (ev : Array Event) :
+    Except Finding (Array Bool) :=
+  ev.foldlM (init := seen) fun seen e =>
+    if e.buf != r.buf then
+      .ok seen
+    else if e.bytes != r.elemBytes then
+      .error (.widthMismatch (siteName k e.site) c e.bytes)
+    else
+      let a := e.off.toNat
+      if a < r.base then
+        .error (.outOfRegion (siteName k e.site) c a)
+      else
+        let off := a - r.base
+        if off % r.elemBytes != 0 then
+          .error (.misaligned (siteName k e.site) c a)
+        else
+          let idx := off / r.elemBytes
+          if idx ≥ r.count then
+            .error (.outOfRegion (siteName k e.site) c a)
+          else if seen[idx]! then
+            .error (.doubleWrite (siteName k e.site) c idx)
+          else
+            .ok (seen.set! idx true)
+
 /-- Run every work item of the launch. Return the first finding, if any. -/
-def coverage (l : Launch) (r : Region) (sites : List Site) : Option Finding :=
+def coverage (k : Kernel) (l : Launch) (r : Region) (fuel : Nat) :
+    Option Finding :=
   Id.run do
-    for s in sites do
-      if s.bytes != r.elemBytes then
-        return some (.widthMismatch s.id s.bytes)
     let mut seen : Array Bool := Array.replicate r.count false
     for gz in [0:l.gridZ] do
       for gy in [0:l.gridY] do
@@ -66,31 +89,24 @@ def coverage (l : Launch) (r : Region) (sites : List Site) : Option Finding :=
               for lx in [0:l.blockX] do
                 let c : Ctx :=
                   { gx := gx, gy := gy, gz := gz, lx := lx, ly := ly, lz := lz }
-                for s in sites do
-                  if evalBool c s.pred then
-                    let a := (eval c s.addr).toNat
-                    if a < r.base then
-                      return some (.outOfRegion s.id c a)
-                    let off := a - r.base
-                    if off % r.elemBytes != 0 then
-                      return some (.misaligned s.id c a)
-                    let idx := off / r.elemBytes
-                    if idx ≥ r.count then
-                      return some (.outOfRegion s.id c a)
-                    if seen[idx]! then
-                      return some (.doubleWrite s.id c idx)
-                    seen := seen.set! idx true
+                match run k c fuel with
+                | .error e => return some (.runtime c e)
+                | .ok ev =>
+                  match takeEvents k r c seen ev with
+                  | .error f => return some f
+                  | .ok s => seen := s
     for idx in [0:r.count] do
       if !seen[idx]! then
         return some (.notWritten idx)
     return none
 
 /-- PASS when the launch covers the region exactly once. -/
-def coversExactlyOnce (l : Launch) (r : Region) (sites : List Site) : Bool :=
-  (coverage l r sites).isNone
+def coversExactlyOnce (k : Kernel) (l : Launch) (r : Region)
+    (fuel : Nat) : Bool :=
+  (coverage k l r fuel).isNone
 
-/-- How many stores the launch issues. Useful in a report. -/
-def storeCount (l : Launch) (sites : List Site) : Nat :=
+/-- How many stores the launch issues into the region. Useful in a report. -/
+def storeCount (k : Kernel) (l : Launch) (r : Region) (fuel : Nat) : Nat :=
   Id.run do
     let mut n := 0
     for gz in [0:l.gridZ] do
@@ -101,9 +117,10 @@ def storeCount (l : Launch) (sites : List Site) : Nat :=
               for lx in [0:l.blockX] do
                 let c : Ctx :=
                   { gx := gx, gy := gy, gz := gz, lx := lx, ly := ly, lz := lz }
-                for s in sites do
-                  if evalBool c s.pred then
-                    n := n + 1
+                match run k c fuel with
+                | .error _ => pure ()
+                | .ok ev => for e in ev do
+                    if e.buf == r.buf then n := n + 1
     return n
 
 end RKV

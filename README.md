@@ -110,27 +110,33 @@ const int c = col0 + tx + n;   // bug: forgot to scale by TN
   kernel.hip
       |  hipcc --cuda-device-only -O2 -gline-tables-only -S -emit-llvm
       v
-  kernel.gfx906.ll ---> frontend/llir.py    parse the IR
-                   ---> frontend/slicing.py   slice every global store into
-                                            (buffer, address, predicate)
-                   ---> frontend/emit_lean.py
-      |
+  kernel.gfx906.ll
+      |  frontend/llir.py        parse the IR
+      |  frontend/slicing.py     keep the integer and control skeleton (KIR)
+      |  frontend/emit_lean.py   write it out as Lean data
       v
-  Case.lean  +  lean/RKV/            exact-width evaluator and the spec
-      |
+  Case.lean
+      |  lean/RKV/Ops.lean           exact-width operations
+      |  lean/RKV/Kir.lean           interpret KIR for one work item
+      |  lean/RKV/Spec/Coverage.lean spec P0-3 over the store events
       v
   verdict
 ```
 
-The slicer walks back from each `store` to `addrspace(1)`. It produces two
-closed expressions over the workgroup and work-item ids and the kernel
-arguments: the byte offset inside a named buffer, and the condition under
-which the store runs. The condition comes from the control dependences of the
-store's block, computed from post-dominators.
+The slicer keeps every instruction that feeds a global store address, a store
+predicate or a branch condition, and drops the rest. Control flow is kept
+whole, so loops stay loops. For the worked example that is 117 steps and 40
+blocks, out of 2,161 lines of IR.
 
-Lean then runs every work item of the launch, marks each written element, and
+Lean then interprets that skeleton once per work item, with exact `BitVec`
+widths, and collects the stores it issued. It marks each written element and
 reports the first double write, out-of-region store, misaligned store or
 unwritten element.
+
+Because the interpreter executes the loop rather than describing it, a
+loop-carried address needs no closed form. `fuel` bounds how many blocks one
+work item may run, so a runaway loop ends in a `runtime` finding, never in a
+wrong PASS.
 
 ## Writing a case file
 
@@ -144,6 +150,7 @@ See `examples/splitk/case.json`. The fields are:
 | `launch.grid`, `launch.block` | the launch geometry |
 | `values` | the value of each non-pointer argument |
 | `spec.p0_3` | the buffer, base byte, element size and element count that must be covered |
+| `fuel` | optional; how many blocks one work item may run. Default 100000. |
 
 Argument values are bound as constants before Lean sees them, so a case file
 is a concrete launch, not a family of launches.
@@ -173,15 +180,21 @@ Supported: `add sub mul shl lshr ashr and or xor udiv sdiv urem srem`,
 `bitcast`, `ptrtoint`, `inttoptr`, the workgroup and work-item id intrinsics,
 and `llvm.smin/smax/umin/umax`.
 
+Loops and `phi` nodes are supported. The interpreter runs them.
+
 Refused, and therefore `UNDECIDED`:
 
-- a global store inside a loop;
-- an address or a predicate that depends on a `phi` node;
-- an address or a predicate that depends on a memory load;
-- a pointer argument used as an integer;
+- an address or a condition that depends on a memory load;
 - a `getelementptr` with more than one index;
 - a `switch` terminator;
-- any instruction the parser does not model, when an address needs it.
+- any instruction the parser does not model, when an address or a condition
+  needs it.
+
+Caught at run time, and therefore `FAIL`, not a refusal:
+
+- pointer arithmetic that the model does not allow, such as a pointer used as
+  an integer operand;
+- a work item that runs out of `fuel`.
 
 Floating-point instructions are left unmodelled on purpose. They feed stored
 values, never addresses, so they cannot affect this spec.
@@ -199,15 +212,14 @@ case files must each `FAIL` with the right finding.
 
 ## Status and roadmap
 
-Version 0.1. One spec, one worked example, one target family.
+Version 0.2. One spec, two worked examples, one target family.
 
 Next, in order:
 
 1. Spec P0-1, global accesses in bounds. Note that `buffer_load` and
    `buffer_store` clamp against `num_records` in the descriptor, while
    `global_*` and `flat_*` do not, so the spec must be scoped to the latter.
-2. Stores inside loops, by bounded unrolling in the evaluator.
-3. Spec P0-2, trip-count agreement between roles.
+2. Spec P0-2, trip-count agreement between roles.
 4. An `s_waitcnt` ordering spec, which replaces LKV's mbarrier specs.
 5. A host adapter that records real launches through `hipLaunchKernel`, so a
    case file can be captured instead of written.

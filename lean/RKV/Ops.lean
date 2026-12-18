@@ -1,5 +1,5 @@
 /-
-  RKV.Expr -- the expression language that the frontend emits.
+  RKV.Ops -- primitive exact-width operations.
 
   A value of declared width `w` is stored as its unsigned `w`-bit value inside a
   `BitVec 64`. Every operation masks its result back to `w` bits, so wrap-around
@@ -31,18 +31,6 @@ inductive CmpOp where
   | eq | ne | slt | sle | sgt | sge | ult | ule | ugt | uge
   deriving Repr, DecidableEq, Inhabited
 
-inductive Expr where
-  | const (w : Nat) (v : BitVec 64)
-  | sym   (s : Sym)
-  | bin   (op : BinOp) (w : Nat) (a b : Expr)
-  | cast  (op : CastOp) (frm w : Nat) (a : Expr)
-  | icmp  (op : CmpOp) (w : Nat) (a b : Expr)
-  | sel   (w : Nat) (c a b : Expr)
-  | not1  (a : Expr)
-  | and1  (a b : Expr)
-  | or1   (a b : Expr)
-  deriving Repr, Inhabited
-
 /-- The ids of the work item this evaluation stands for. -/
 structure Ctx where
   gx : Nat
@@ -51,7 +39,7 @@ structure Ctx where
   lx : Nat
   ly : Nat
   lz : Nat
-  deriving Repr, Inhabited
+  deriving Repr, Inhabited, DecidableEq
 
 @[inline] def wmask (w : Nat) : BitVec 64 :=
   if w == 0 then 0
@@ -121,19 +109,5 @@ def evalCast (op : CastOp) (frm w : Nat) (a : BitVec 64) : BitVec 64 :=
   | .lx => BitVec.ofNat 64 c.lx
   | .ly => BitVec.ofNat 64 c.ly
   | .lz => BitVec.ofNat 64 c.lz
-
-def eval (c : Ctx) : Expr → BitVec 64
-  | .const w v      => zx w v
-  | .sym s          => zx 32 (c.get s)
-  | .bin op w a b   => evalBin op w (eval c a) (eval c b)
-  | .cast op f w a  => evalCast op f w (eval c a)
-  | .icmp op w a b  => evalCmp op w (eval c a) (eval c b)
-  | .sel _ cnd a b  => if eval c cnd == 0 then eval c b else eval c a
-  | .not1 a         => ofBool (eval c a == 0)
-  | .and1 a b       => ofBool (eval c a != 0 && eval c b != 0)
-  | .or1 a b        => ofBool (eval c a != 0 || eval c b != 0)
-
-/-- True when the expression is a non-zero i1. -/
-@[inline] def evalBool (c : Ctx) (e : Expr) : Bool := eval c e != 0
 
 end RKV

@@ -35,9 +35,9 @@ import slicing as slicer  # noqa: E402
 
 LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
-MODULES = ["RKV/Expr.lean", "RKV/Spec/Coverage.lean"]
+MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean"]
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -101,10 +101,8 @@ def do_extract(case: dict, base: pathlib.Path) -> dict:
         raise SystemExit(
             f"{ERROR}: case lists {len(names)} arguments but the kernel takes "
             f"{len(fn.params)}")
-    kir = slicer.slice_stores(fn, names)
-    kir["kernel"] = case["kernel"]
+    kir = slicer.build_kir(fn, names)
     kir["target"] = case.get("target", "")
-    kir["kir_version"] = "0.1"
     return kir
 
 
@@ -115,6 +113,7 @@ def cmd_extract(args) -> int:
     if args.out:
         pathlib.Path(args.out).write_text(out + "\n")
         print(f"wrote {args.out}: {len(kir['sites'])} sites, "
+              f"{len(kir['blocks'])} blocks, "
               f"{len(kir['refusals'])} refusals")
     else:
         print(out)
@@ -207,20 +206,18 @@ def cmd_check(args) -> int:
         return _finish(report, args)
 
     kir = do_extract(case, ROOT)
-    buf = case["spec"]["p0_3"]["buffer"]
-    mine = [s for s in kir["sites"] if s["buffer"] == buf]
-    report["sites"] = len(mine)
+    report["sites"] = len(kir["sites"])
+    report["blocks"] = len(kir["blocks"])
     report["refusals"] = kir["refusals"]
 
     if kir["refusals"]:
         report["verdict"] = UNDECIDED
-        report["notes"] = [
-            f"{len(kir['refusals'])} store site(s) refused; "
-            f"nothing was proved"]
+        report["notes"] = ["the slicer refused this kernel; "
+                           "nothing was proved"]
         return _finish(report, args)
-    if not mine:
+    if not kir["sites"]:
         report["verdict"] = UNDECIDED
-        report["notes"] = [f"no sliced store writes buffer {buf!r}"]
+        report["notes"] = ["the kernel has no global store to check"]
         return _finish(report, args)
 
     gen = pathlib.Path(args.gen or (case_path.parent / "Case.lean"))
@@ -250,12 +247,14 @@ def _finish(report: dict, args) -> int:
         print(f"case     : {report['case']}")
         print(f"kernel   : {report['kernel']}  ({report.get('target','')})")
         print(f"spec     : {report['spec']}")
-        print(f"sites    : {report.get('sites', 0)}")
+        print(f"sites    : {report.get('sites', 0)}"
+              + (f"   blocks: {report['blocks']}" if "blocks" in report
+                 else ""))
         print(f"verdict  : {report['verdict']}")
         for n in report.get("notes", []):
             print(f"  - {n}")
         for ref in report.get("refusals", []):
-            print(f"  refused {ref['id']}: {ref['reason']}")
+            print(f"  refused {ref.get('id','')}: {ref['reason']}")
             if ref.get("where"):
                 print(f"      {ref['where']}")
         if report.get("lean_output"):

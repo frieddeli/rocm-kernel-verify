@@ -20,13 +20,17 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "frontend"))
 
+import emit_lean  # noqa: E402
 import llir  # noqa: E402
-import slicing as slicer  # noqa: E402
+import slicing  # noqa: E402
 
+FIX = ROOT / "tests/fixtures"
 GOOD_LL = ROOT / "examples/splitk/splitk.gfx906.ll"
 GOOD_CASE = ROOT / "examples/splitk/case.json"
 BUG_CASE = ROOT / "examples/splitk-bug/case.json"
-LOOP_CASE = ROOT / "tests/fixtures/loop_store_case.json"
+LOOP_CASE = FIX / "loop_store_case.json"
+LOOP_BUG_CASE = FIX / "loop_store_bug_case.json"
+LOAD_CASE = FIX / "load_addr_case.json"
 ARGS = {0: "A", 1: "B", 2: "dst", 3: "M", 4: "N", 5: "K", 6: "ldd",
         7: "kt_per", 8: "dst_z_stride"}
 
@@ -77,6 +81,11 @@ def mutate(base: pathlib.Path, **changes) -> pathlib.Path:
     return out
 
 
+def kir_of(ll: pathlib.Path, kernel: str, names: dict[int, str]) -> dict:
+    fn = llir.parse_module(ll.read_text())[kernel]
+    return slicing.build_kir(fn, names)
+
+
 # ------------------------------------------------------------- frontend
 
 
@@ -87,80 +96,87 @@ def test_parser() -> None:
     check("parameter count", len(fn.params) == 9, str(len(fn.params)))
     check("pointer params tagged addrspace 1",
           all(p.addrspace == 1 for p in fn.params if p.ty == "ptr"))
-    ops = [i.op for b in fn.blocks.values() for i in b.instrs]
-    check("no unparsed integer ops",
-          all(i.op != "opaque" or i.raw.split()[2] in ("fmul", "fadd")
-              for b in fn.blocks.values() for i in b.instrs
-              if i.op == "opaque"),
+    opaque = [i for b in fn.blocks.values() for i in b.instrs
+              if i.op == "opaque"]
+    check("only float maths is left opaque",
+          all(o.raw.split()[2] in ("fmul", "fadd") for o in opaque),
           "an integer instruction was left opaque")
     gstores = [i for b in fn.blocks.values() for i in b.instrs
                if i.op == "store" and i.attrs.get("addrspace") == 1]
     check("16 global stores", len(gstores) == 16, str(len(gstores)))
     check("debug lines present", len(fn.dbg_line) > 0)
-    check("store maps to a source line",
-          fn.line_of(gstores[0]) is not None)
-    check("ops seen", "gep" in ops and "phi" in ops)
+    check("store maps to a source line", fn.line_of(gstores[0]) is not None)
 
 
 def test_slicer() -> None:
     print("slicer")
-    fn = llir.parse_module(GOOD_LL.read_text())["splitk_kernel"]
-    loops = slicer.loop_blocks(fn)
-    check("loops detected", len(loops) >= 1, str(sorted(loops)))
-    kir = slicer.slice_stores(fn, ARGS)
-    check("16 sites sliced", len(kir["sites"]) == 16,
-          str(len(kir["sites"])))
-    check("no refusals", not kir["refusals"],
-          json.dumps(kir["refusals"][:1]))
-    check("all sites write dst",
-          all(s["buffer"] == "dst" for s in kir["sites"]))
+    k = kir_of(GOOD_LL, "splitk_kernel", ARGS)
+    check("no refusals", not k["refusals"], json.dumps(k["refusals"][:1]))
+    check("16 sites", len(k["sites"]) == 16, str(len(k["sites"])))
+    check("control flow kept whole", len(k["blocks"]) == 40,
+          str(len(k["blocks"])))
+    steps = sum(len(b["steps"]) for b in k["blocks"])
+    check("slice is far smaller than the IR", steps < 300, str(steps))
     check("site ids carry the source line",
-          all(":" in s["id"] for s in kir["sites"]))
-    # A pointer argument must never be read as an integer.
-    try:
-        env = slicer.build_env(fn, ARGS)
-        slicer.value(env, "%2", 64)
-        check("pointer as integer refused", False, "no refusal raised")
-    except slicer.Refusal:
-        check("pointer as integer refused", True)
+          all("splitk.hip:" in s for s in k["sites"]))
+    check("every block has a terminator",
+          all(b["term"]["t"] in ("ret", "jmp", "br") for b in k["blocks"]))
+    check("parameters are registers 0..n",
+          [p["reg"] for p in k["params"]] == list(range(9)),
+          str([p["reg"] for p in k["params"]]))
 
+    # Loops are now sliced, not refused.
+    kl = kir_of(FIX / "loop_store.ll", "loop_store", {0: "dst", 1: "n"})
+    check("a store inside a loop is sliced", not kl["refusals"]
+          and len(kl["sites"]) == 1,
+          f"refusals={kl['refusals']} sites={len(kl['sites'])}")
+    check("the loop keeps a phi",
+          any(b["phis"] for b in kl["blocks"]))
 
-def test_refusal_fixture() -> None:
-    print("refusal fixture")
-    ll = (ROOT / "tests/fixtures/loop_store.ll").read_text()
-    fn = llir.parse_module(ll)["loop_store"]
-    kir = slicer.slice_stores(fn, {0: "dst", 1: "n"})
-    check("store in a loop is refused",
-          len(kir["sites"]) == 0 and len(kir["refusals"]) == 1,
-          f"sites={len(kir['sites'])} refusals={len(kir['refusals'])}")
-    if kir["refusals"]:
-        check("refusal names the reason",
-              "loop" in kir["refusals"][0]["reason"],
-              kir["refusals"][0]["reason"])
+    # An address from a load is still refused.
+    kd = kir_of(FIX / "load_addr.ll", "load_addr", {0: "dst", 1: "idx"})
+    check("an address from a load is refused", len(kd["refusals"]) == 1,
+          json.dumps(kd["refusals"]))
+    if kd["refusals"]:
+        check("the refusal names the load",
+              "load" in kd["refusals"][0]["reason"],
+              kd["refusals"][0]["reason"])
 
 
 def test_emitter() -> None:
     print("emitter")
-    sys.path.insert(0, str(ROOT / "frontend"))
-    import emit_lean
-    fn = llir.parse_module(GOOD_LL.read_text())["splitk_kernel"]
-    kir = slicer.slice_stores(fn, ARGS)
+    k = kir_of(GOOD_LL, "splitk_kernel", ARGS)
     case = json.loads(GOOD_CASE.read_text())
-    src = emit_lean.emit(kir, case)
-    check("generated file imports the spec",
-          "import RKV.Spec.Coverage" in src)
-    check("generated file marks itself generated", "GENERATED FILE" in src)
-    check("generated file prints axioms", "#print axioms" in src)
-    check("no unbound argument left", '"k": "arg"' not in src
-          and ".arg" not in src)
-    # An argument missing from the case file must raise, not emit nonsense.
+    src = emit_lean.emit(k, case)
+    check("imports the spec", "import RKV.Spec.Coverage" in src)
+    check("marks itself generated", "GENERATED FILE" in src)
+    check("prints axioms", "#print axioms" in src)
+    check("binds every parameter", src.count("⟨0, ") >= 6)
+    check("names the buffer by index", "buf := 2" in src,
+          "dst is parameter 2")
+
     bad = json.loads(GOOD_CASE.read_text())
     del bad["values"]["ldd"]
     try:
-        emit_lean.emit(kir, bad)
+        emit_lean.emit(k, bad)
         check("missing argument raises", False, "no error")
     except emit_lean.EmitError:
         check("missing argument raises", True)
+
+    bad2 = json.loads(GOOD_CASE.read_text())
+    bad2["spec"]["p0_3"]["buffer"] = "nosuch"
+    try:
+        emit_lean.emit(k, bad2)
+        check("unknown buffer raises", False, "no error")
+    except emit_lean.EmitError:
+        check("unknown buffer raises", True)
+
+    kd = kir_of(FIX / "load_addr.ll", "load_addr", {0: "dst", 1: "idx"})
+    try:
+        emit_lean.emit(kd, json.loads(LOAD_CASE.read_text()))
+        check("a refused kernel is never emitted", False, "no error")
+    except emit_lean.EmitError:
+        check("a refused kernel is never emitted", True)
 
 
 # ------------------------------------------------------------------ Lean
@@ -185,22 +201,35 @@ def test_end_to_end() -> None:
           str(r.get("notes")))
 
     r = run_rkv(LOOP_CASE, "Loop")
-    check("store in a loop is UNDECIDED", r["verdict"] == "UNDECIDED",
+    check("a loop-carried store PASSes", r["verdict"] == "PASS",
           f"{r['verdict']} {r.get('notes')}")
+
+    r = run_rkv(LOOP_BUG_CASE, "LoopBug")
+    check("a buggy loop store FAILs", r["verdict"] == "FAIL",
+          f"{r['verdict']} {r.get('notes')}")
+    check("the loop FAIL is a double write",
+          any("doubleWrite" in n for n in r.get("notes", [])),
+          str(r.get("notes")))
+
+    r = run_rkv(LOAD_CASE, "Load")
+    check("an address from a load is UNDECIDED",
+          r["verdict"] == "UNDECIDED", f"{r['verdict']} {r.get('notes')}")
 
 
 def test_negatives() -> None:
     print("negative cases (Lean)")
     cases = [
-        ("zero split-K stride", {"values.dst_z_stride": 0}, "doubleWrite"),
-        ("one slice instead of two", {"launch.grid": [2, 2, 1]},
+        ("zero split-K stride", GOOD_CASE, {"values.dst_z_stride": 0},
+         "doubleWrite"),
+        ("one slice instead of two", GOOD_CASE, {"launch.grid": [2, 2, 1]},
          "notWritten"),
-        ("region half the real size", {"spec.p0_3.count": 16384},
-         "outOfRegion"),
-        ("wrong leading dimension", {"values.ldd": 64}, None),
+        ("region half the real size", GOOD_CASE,
+         {"spec.p0_3.count": 16384}, "outOfRegion"),
+        ("wrong leading dimension", GOOD_CASE, {"values.ldd": 64}, None),
+        ("too little fuel", LOOP_CASE, {"fuel": 3}, "outOfFuel"),
     ]
-    for i, (name, changes, want) in enumerate(cases):
-        path = mutate(GOOD_CASE, **changes)
+    for i, (name, base, changes, want) in enumerate(cases):
+        path = mutate(base, **changes)
         r = run_rkv(path, f"Neg{i}")
         check(f"{name} -> FAIL", r["verdict"] == "FAIL",
               f"{r['verdict']} {r.get('notes')}")
@@ -218,7 +247,6 @@ def main() -> int:
 
     test_parser()
     test_slicer()
-    test_refusal_fixture()
     test_emitter()
     if not a.fast:
         test_end_to_end()

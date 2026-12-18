@@ -1,0 +1,39 @@
+{
+  "case": "loop-store-double-write",
+  "kernel": "loop_store_bug",
+  "target": "gfx906",
+  "source": "tests/fixtures/loop_store_bug.ll",
+  "ir": "tests/fixtures/loop_store_bug.ll",
+  "args": [
+    "dst",
+    "n"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "n": 8
+  },
+  "buffers": {
+    "dst": {
+      "bytes": 32
+    }
+  },
+  "spec": {
+    "p0_3": {
+      "buffer": "dst",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 8
+    }
+  }
+}

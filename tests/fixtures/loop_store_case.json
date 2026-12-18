@@ -1,14 +1,39 @@
 {
-  "case": "loop-store-must-refuse",
+  "case": "loop-store-covers-once",
   "kernel": "loop_store",
   "target": "gfx906",
   "source": "tests/fixtures/loop_store.ll",
   "ir": "tests/fixtures/loop_store.ll",
-  "args": ["dst", "n"],
-  "launch": { "grid": [1, 1, 1], "block": [1, 1, 1] },
-  "values": { "n": 8 },
-  "buffers": { "dst": { "bytes": 32 } },
+  "args": [
+    "dst",
+    "n"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "n": 8
+  },
+  "buffers": {
+    "dst": {
+      "bytes": 32
+    }
+  },
   "spec": {
-    "p0_3": { "buffer": "dst", "base": 0, "elem_bytes": 4, "count": 8 }
+    "p0_3": {
+      "buffer": "dst",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 8
+    }
   }
 }

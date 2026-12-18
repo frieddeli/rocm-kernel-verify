@@ -26,3 +26,12 @@ Plan, in order:
    FAIL. Flip `tests/fixtures/loop_store` from UNDECIDED to PASS.
 
 Status: step 1 started.
+
+Status: done. All six steps complete.
+
+Result: 44 tests pass. The worked example still PASSes. The loop fixture
+went from UNDECIDED to PASS, and its buggy twin FAILs with a double write.
+The slice is 117 steps and 40 blocks, from 2,161 lines of IR.
+
+New refusal boundary: a load-derived address. Loops, phis and arbitrary
+control flow are no longer refused.

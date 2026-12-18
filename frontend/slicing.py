@@ -1,363 +1,300 @@
-"""Slice global stores out of a parsed AMDGPU function into KIR.
+"""Slice a parsed AMDGPU function into KIR.
 
-For every store to addrspace(1) the slicer produces two expressions:
+KIR keeps the kernel's integer and control skeleton: every instruction that
+feeds a global store address, a store predicate or a branch condition. Nothing
+else can move an address, so everything else is dropped.
 
-  * `addr`  -- the byte offset inside a named buffer;
-  * `pred`  -- the condition under which the store executes.
+Control flow is kept whole. Loops are kept as loops. The Lean interpreter runs
+them, so a loop-carried address needs no closed form.
 
-Both are closed expressions over the launch symbols (`bx`, `by`, `bz`, `tx`)
-and the kernel arguments. If any operand cannot be expressed exactly, the
-slicer raises `Refusal`. A refusal is reported as UNDECIDED. It is never
-reported as a PASS.
+If any needed value cannot be translated exactly, the slicer raises `Refusal`.
+A refusal is reported as UNDECIDED. It is never reported as a PASS.
 
 Derived from the design of facebookresearch/lean_kernel_verify (MIT).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from llir import Function, Instr
 
-from llir import Block, Function, Instr, int_width
+MASK64 = (1 << 64) - 1
 
 
 class Refusal(Exception):
     """The slicer cannot translate this construct exactly."""
 
     def __init__(self, reason: str, where: str = ""):
-        super().__init__(f"{reason}" + (f" at {where}" if where else ""))
+        super().__init__(reason + (f" at {where}" if where else ""))
         self.reason = reason
         self.where = where
 
 
-# ------------------------------------------------------------------ the CFG
+_ID_SYM = {"bx": "bx", "by": "by", "bz": "bz",
+           "tx": "tx", "ty": "ty", "tz": "tz"}
+
+_BIN_OK = {"add", "sub", "mul", "shl", "lshr", "ashr", "and", "or", "xor",
+           "udiv", "sdiv", "urem", "srem", "smin", "smax", "umin", "umax"}
+_CMP_OK = {"eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"}
 
 
-def successors(b: Block) -> list[str]:
-    t = b.term
-    if t is None or t.op == "ret":
-        return []
-    if t.op == "switch":
-        raise Refusal("switch terminator", t.raw)
-    if t.attrs.get("kind") == "jmp":
-        return [str(t.attrs["dest"])]
-    return [str(t.attrs["then"]), str(t.attrs["else"])]
+class Slicer:
+    def __init__(self, fn: Function, arg_names: dict[int, str]):
+        self.fn = fn
+        self.arg_names = arg_names
+        self.param_of = {p.reg: p.idx for p in fn.params}
+        self.ptr_params = {p.reg for p in fn.params if p.ty == "ptr"}
+        self.defs: dict[str, Instr] = {}
+        for b in fn.blocks.values():
+            for ins in b.instrs:
+                if ins.dst:
+                    self.defs[ins.dst] = ins
+        self.order = [l for l in fn.order if l in fn.blocks]
+        self.bidx = {l: i for i, l in enumerate(self.order)}
+        self.needed: set[str] = set()
+        self.reg_index: dict[str, int] = {}
+        self.refusals: list[dict] = []
 
+    # ---------------------------------------------------------- resolution
 
-def _sccs(fn: Function) -> list[set[str]]:
-    """Tarjan, iterative, so a deep CFG cannot overflow the stack."""
-    index: dict[str, int] = {}
-    low: dict[str, int] = {}
-    on: dict[str, bool] = {}
-    stack: list[str] = []
-    out: list[set[str]] = []
-    counter = 0
+    def resolve(self, tok: str, depth: int = 0) -> str:
+        """Follow `bitcast`/`ptrtoint`/`inttoptr` chains to their source."""
+        if depth > 64:
+            raise Refusal("copy chain longer than 64")
+        ins = self.defs.get(tok)
+        if ins is not None and ins.op == "copy":
+            return self.resolve(ins.args[0], depth + 1)
+        return tok
 
-    for root in fn.order:
-        if root in index:
-            continue
-        work: list[tuple[str, int]] = [(root, 0)]
-        while work:
-            v, pi = work[-1]
-            if pi == 0:
-                index[v] = low[v] = counter
-                counter += 1
-                stack.append(v)
-                on[v] = True
-            succs = successors(fn.blocks[v])
-            if pi < len(succs):
-                work[-1] = (v, pi + 1)
-                w = succs[pi]
-                if w not in fn.blocks:
-                    continue
-                if w not in index:
-                    work.append((w, 0))
-                elif on.get(w):
-                    low[v] = min(low[v], index[w])
+    def _literal(self, tok: str) -> int | None:
+        t = tok.strip()
+        if t == "true":
+            return 1
+        if t in ("false", "null", "zeroinitializer"):
+            return 0
+        if t in ("poison", "undef"):
+            raise Refusal(f"operand is {t}")
+        try:
+            return int(t, 0)
+        except ValueError:
+            return None
+
+    # -------------------------------------------------------------- needs
+
+    def mark(self, tok: str) -> None:
+        """Mark a value as needed, and everything it depends on."""
+        stack = [tok]
+        while stack:
+            cur = self.resolve(stack.pop())
+            if cur in self.needed:
+                continue
+            if self._literal(cur) is not None:
+                continue
+            if not cur.startswith("%"):
+                raise Refusal(f"operand {cur!r} is neither register nor literal")
+            if cur in self.param_of:
+                self.needed.add(cur)
+                continue
+            ins = self.defs.get(cur)
+            if ins is None:
+                raise Refusal(f"no definition for {cur}")
+            self._check_supported(ins)
+            self.needed.add(cur)
+            if ins.op == "phi":
+                stack.extend(ins.args)
+            elif ins.op == "gep":
+                stack.append(ins.args[0])
+                stack.append(ins.args[1])
             else:
-                work.pop()
-                if work:
-                    p = work[-1][0]
-                    low[p] = min(low[p], low[v])
-                if low[v] == index[v]:
-                    comp = set()
-                    while True:
-                        w = stack.pop()
-                        on[w] = False
-                        comp.add(w)
-                        if w == v:
-                            break
-                    out.append(comp)
-    return out
+                stack.extend(ins.args)
 
-
-def loop_blocks(fn: Function) -> set[str]:
-    out: set[str] = set()
-    for comp in _sccs(fn):
-        if len(comp) > 1:
-            out |= comp
+    def _check_supported(self, ins: Instr) -> None:
+        if ins.op == "bin":
+            if ins.attrs.get("kind") not in _BIN_OK:
+                raise Refusal(f"binary op `{ins.attrs.get('kind')}`", ins.raw)
+        elif ins.op == "icmp":
+            if ins.attrs.get("pred") not in _CMP_OK:
+                raise Refusal(f"compare `{ins.attrs.get('pred')}`", ins.raw)
+        elif ins.op == "cast":
+            if ins.attrs.get("kind") not in ("zext", "sext", "trunc"):
+                raise Refusal(f"cast `{ins.attrs.get('kind')}`", ins.raw)
+        elif ins.op == "gep":
+            if "index_width" not in ins.attrs:
+                raise Refusal("getelementptr without an index", ins.raw)
+        elif ins.op == "id":
+            if ins.attrs.get("which") not in _ID_SYM:
+                raise Refusal("unknown id intrinsic", ins.raw)
+        elif ins.op in ("select", "phi"):
+            pass
+        elif ins.op == "load":
+            raise Refusal("an address or a condition depends on a memory load",
+                          ins.raw)
         else:
-            (v,) = tuple(comp)
-            if v in successors(fn.blocks[v]):
-                out.add(v)
-    return out
+            raise Refusal(f"unsupported instruction `{ins.op}`", ins.raw)
+
+    # ------------------------------------------------------------ emitting
+
+    def opd(self, tok: str) -> dict:
+        tok = self.resolve(tok)
+        lit = self._literal(tok)
+        if lit is not None:
+            return {"i": lit & MASK64}
+        if tok not in self.reg_index:
+            raise Refusal(f"register {tok} was not marked as needed")
+        return {"r": self.reg_index[tok]}
+
+    def emit_instr(self, ins: Instr) -> dict:
+        dst = self.reg_index[ins.dst]
+        if ins.op == "id":
+            return {"dst": dst, "op": "sym",
+                    "sym": _ID_SYM[ins.attrs["which"]]}
+        if ins.op == "bin":
+            return {"dst": dst, "op": "bin", "kind": ins.attrs["kind"],
+                    "w": int(ins.attrs["width"]),
+                    "a": self.opd(ins.args[0]), "b": self.opd(ins.args[1])}
+        if ins.op == "cast":
+            return {"dst": dst, "op": "cast", "kind": ins.attrs["kind"],
+                    "frm": int(ins.attrs["from"]), "w": int(ins.attrs["to"]),
+                    "a": self.opd(ins.args[0])}
+        if ins.op == "icmp":
+            return {"dst": dst, "op": "icmp", "kind": ins.attrs["pred"],
+                    "w": int(ins.attrs["width"]),
+                    "a": self.opd(ins.args[0]), "b": self.opd(ins.args[1])}
+        if ins.op == "select":
+            return {"dst": dst, "op": "sel", "c": self.opd(ins.args[0]),
+                    "a": self.opd(ins.args[1]), "b": self.opd(ins.args[2])}
+        if ins.op == "gep":
+            return {"dst": dst, "op": "gep",
+                    "base": self.opd(ins.args[0]),
+                    "idx": self.opd(ins.args[1]),
+                    "idxw": int(ins.attrs["index_width"]),
+                    "scale": int(ins.attrs["elem_bytes"]),
+                    "off": int(ins.attrs.get("base_const", 0)) & MASK64}
+        raise Refusal(f"cannot emit `{ins.op}`", ins.raw)
+
+    def emit_phi(self, ins: Instr) -> dict:
+        froms = ins.attrs.get("from", [])
+        if len(froms) != len(ins.args):
+            raise Refusal("phi arms and labels disagree", ins.raw)
+        arms = []
+        for val, lab in zip(ins.args, froms):
+            if lab not in self.bidx:
+                raise Refusal(f"phi names unknown block {lab}", ins.raw)
+            arms.append([self.bidx[lab], self.opd(val)])
+        return {"dst": self.reg_index[ins.dst], "arms": arms}
+
+    def emit_term(self, label: str) -> dict:
+        t = self.fn.blocks[label].term
+        if t is None:
+            raise Refusal(f"block {label} has no terminator")
+        if t.op == "ret":
+            return {"t": "ret"}
+        if t.op == "switch":
+            raise Refusal("switch terminator", t.raw)
+        if t.attrs.get("kind") == "jmp":
+            dest = str(t.attrs["dest"])
+            if dest not in self.bidx:
+                raise Refusal(f"branch to unknown block {dest}", t.raw)
+            return {"t": "jmp", "b": self.bidx[dest]}
+        th, el = str(t.attrs["then"]), str(t.attrs["else"])
+        if th not in self.bidx or el not in self.bidx:
+            raise Refusal("branch to unknown block", t.raw)
+        return {"t": "br", "c": self.opd(t.args[0]),
+                "then": self.bidx[th], "else": self.bidx[el]}
+
+    # ----------------------------------------------------------------- run
+
+    def build(self, addrspace: int = 1) -> dict:
+        fn = self.fn
+        src = fn.source_file.split("/")[-1] if fn.source_file else None
+
+        # 1. Collect the stores we care about, plus every branch condition.
+        stores: list[tuple[str, Instr]] = []
+        for label in self.order:
+            for ins in fn.blocks[label].instrs:
+                if ins.op == "store" and ins.attrs.get("addrspace") == addrspace:
+                    stores.append((label, ins))
+            t = fn.blocks[label].term
+            if t is not None and t.op == "br" and t.attrs.get("kind") == "cond":
+                self.mark(t.args[0])
+            if t is not None and t.op == "switch":
+                raise Refusal("switch terminator", t.raw)
+
+        site_names: list[str] = []
+        site_of: dict[int, int] = {}
+        seen_at: dict[str, int] = {}
+        for label, ins in stores:
+            self.mark(ins.args[1])
+            sline = fn.line_of(ins)
+            if src and sline:
+                key = f"{src}:{sline}"
+                n = seen_at.get(key, 0)
+                seen_at[key] = n + 1
+                name = f"{key}#{n}"
+            else:
+                name = f"ir:{ins.line}"
+            site_of[id(ins)] = len(site_names)
+            site_names.append(name)
+
+        # 2. Give every needed value a register index. Parameters come first,
+        #    so the case file can bind them by position.
+        for p in fn.params:
+            self.reg_index[p.reg] = len(self.reg_index)
+        for label in self.order:
+            for ins in fn.blocks[label].instrs:
+                if ins.dst and ins.dst in self.needed \
+                        and ins.dst not in self.reg_index:
+                    self.reg_index[ins.dst] = len(self.reg_index)
+
+        # 3. Emit the blocks, keeping control flow whole.
+        blocks = []
+        for label in self.order:
+            blk = fn.blocks[label]
+            phis, steps = [], []
+            for ins in blk.instrs:
+                if ins.op == "phi":
+                    if ins.dst in self.needed:
+                        phis.append(self.emit_phi(ins))
+                    continue
+                if ins.op == "store" \
+                        and ins.attrs.get("addrspace") == addrspace:
+                    steps.append({"op": "store", "site": site_of[id(ins)],
+                                  "ptr": self.opd(ins.args[1]),
+                                  "bytes": int(ins.attrs["bytes"])})
+                    continue
+                if ins.dst and ins.dst in self.needed:
+                    steps.append(self.emit_instr(ins))
+            blocks.append({"phis": phis, "steps": steps,
+                           "term": self.emit_term(label)})
+
+        params = [{"index": p.idx,
+                   "name": self.arg_names.get(p.idx, f"arg{p.idx}"),
+                   "reg": self.reg_index[p.reg],
+                   "is_ptr": p.ty == "ptr"} for p in fn.params]
+
+        return {
+            "kir_version": "0.2",
+            "kernel": fn.name,
+            "source_file": src,
+            "nregs": len(self.reg_index),
+            "entry": self.bidx[fn.entry],
+            "params": params,
+            "blocks": blocks,
+            "sites": site_names,
+            "refusals": self.refusals,
+        }
 
 
-def post_dominators(fn: Function) -> dict[str, set[str]]:
-    """Iterative post-dominator sets. Exit blocks are those that return."""
-    labels = [b for b in fn.order if b in fn.blocks]
-    exits = [b for b in labels if not successors(fn.blocks[b])]
-    if not exits:
-        raise Refusal("function has no return block")
-    allset = set(labels)
-    pdom = {b: set(allset) for b in labels}
-    for e in exits:
-        pdom[e] = {e}
-    changed = True
-    while changed:
-        changed = False
-        for b in reversed(labels):
-            if b in exits:
-                continue
-            succs = [s for s in successors(fn.blocks[b]) if s in fn.blocks]
-            if not succs:
-                continue
-            new = set(allset)
-            for s in succs:
-                new &= pdom[s]
-            new.add(b)
-            if new != pdom[b]:
-                pdom[b] = new
-                changed = True
-    return pdom
-
-
-def control_deps(fn: Function, target: str,
-                 pdom: dict[str, set[str]]) -> list[tuple[str, bool]]:
-    """Branches that `target` is control dependent on.
-
-    Returns (block_label, taken_branch_is_then) pairs. The conjunction of those
-    branch conditions is the path predicate of `target`.
-    """
-    deps: list[tuple[str, bool]] = []
-    for p, blk in fn.blocks.items():
-        t = blk.term
-        if t is None or t.op != "br" or t.attrs.get("kind") != "cond":
-            continue
-        then_l, else_l = str(t.attrs["then"]), str(t.attrs["else"])
-        for succ, is_then in ((then_l, True), (else_l, False)):
-            if succ not in fn.blocks:
-                continue
-            # target post-dominates succ, but not p itself
-            if target in pdom[succ] and target not in pdom[p]:
-                deps.append((p, is_then))
-    return deps
-
-
-# ------------------------------------------------------- expression building
-
-def E(kind: str, **kw) -> dict:
-    d = {"k": kind}
-    d.update(kw)
-    return d
-
-
-def const(width: int, value: int) -> dict:
-    return E("const", w=width, v=int(value))
-
-
-_ID_SYM = {"bx", "by", "bz", "tx", "ty", "tz"}
-
-
-@dataclass
-class Env:
-    fn: Function
-    defs: dict[str, Instr]
-    param_of: dict[str, int]
-    loops: set[str]
-    arg_names: dict[int, str]
-    ptr_params: set[str]
-
-    def arg_sym(self, reg: str, width: int) -> dict:
-        idx = self.param_of[reg]
-        name = self.arg_names.get(idx, f"arg{idx}")
-        return E("arg", name=name, w=width)
-
-
-def build_env(fn: Function, arg_names: dict[int, str]) -> Env:
-    defs: dict[str, Instr] = {}
-    for b in fn.blocks.values():
-        for ins in b.instrs:
-            if ins.dst:
-                defs[ins.dst] = ins
-    return Env(fn=fn, defs=defs,
-               param_of={p.reg: p.idx for p in fn.params},
-               loops=loop_blocks(fn), arg_names=arg_names,
-               ptr_params={p.reg for p in fn.params if p.ty == "ptr"})
-
-
-def _literal(tok: str, width: int) -> dict | None:
-    t = tok.strip()
-    if t in ("true",):
-        return const(1, 1)
-    if t in ("false",):
-        return const(1, 0)
-    if t in ("null",):
-        return const(width, 0)
-    if t in ("poison", "undef"):
-        raise Refusal(f"operand is {t}")
+def build_kir(fn: Function, arg_names: dict[int, str],
+              addrspace: int = 1) -> dict:
+    """Slice `fn` into KIR, or record why it cannot be sliced."""
+    s = Slicer(fn, arg_names)
     try:
-        return const(width, int(t, 0))
-    except ValueError:
-        return None
-
-
-def value(env: Env, tok: str, width: int, depth: int = 0) -> dict:
-    """Translate one SSA operand into a KIR expression."""
-    if depth > 256:
-        raise Refusal("expression nested deeper than 256")
-    lit = _literal(tok, width)
-    if lit is not None:
-        return lit
-    if not tok.startswith("%"):
-        raise Refusal(f"operand {tok!r} is not a register or a literal")
-    if tok in env.param_of:
-        if tok in env.ptr_params:
-            raise Refusal(
-                f"pointer argument {tok} is used as an integer")
-        return env.arg_sym(tok, width)
-    ins = env.defs.get(tok)
-    if ins is None:
-        raise Refusal(f"no definition for {tok}")
-    if ins.block in env.loops:
-        raise Refusal(f"value is computed inside a loop ({ins.op})", ins.raw)
-
-    op = ins.op
-    if op == "id":
-        return E("sym", name=ins.attrs["which"], w=32)
-    if op == "copy":
-        return value(env, ins.args[0], width, depth + 1)
-    if op == "bin":
-        w = int(ins.attrs.get("width") or width)
-        return E("bin", op=ins.attrs["kind"], w=w,
-                 a=value(env, ins.args[0], w, depth + 1),
-                 b=value(env, ins.args[1], w, depth + 1))
-    if op == "cast":
-        return E("cast", op=ins.attrs["kind"],
-                 frm=int(ins.attrs["from"]), w=int(ins.attrs["to"]),
-                 a=value(env, ins.args[0], int(ins.attrs["from"]), depth + 1))
-    if op == "icmp":
-        w = int(ins.attrs["width"])
-        pred = str(ins.attrs["pred"])
-        if pred == "samesign":  # `icmp samesign ult` keeps the real predicate
-            raise Refusal("icmp samesign without a predicate", ins.raw)
-        return E("icmp", op=pred, w=w,
-                 a=value(env, ins.args[0], w, depth + 1),
-                 b=value(env, ins.args[1], w, depth + 1))
-    if op == "select":
-        w = int(ins.attrs.get("width") or width)
-        return E("select", w=w,
-                 c=value(env, ins.args[0], 1, depth + 1),
-                 a=value(env, ins.args[1], w, depth + 1),
-                 b=value(env, ins.args[2], w, depth + 1))
-    if op == "phi":
-        raise Refusal("address or predicate depends on a phi node", ins.raw)
-    if op == "load":
-        raise Refusal("address or predicate depends on a memory load", ins.raw)
-    if op == "gep":
-        raise Refusal("pointer used as an integer", ins.raw)
-    raise Refusal(f"unsupported instruction `{op}`", ins.raw)
-
-
-def address(env: Env, tok: str, depth: int = 0) -> tuple[str, dict]:
-    """Resolve a pointer to (buffer name, byte-offset expression)."""
-    if depth > 64:
-        raise Refusal("pointer chain longer than 64")
-    if tok in env.param_of:
-        idx = env.param_of[tok]
-        return env.arg_names.get(idx, f"arg{idx}"), const(64, 0)
-    ins = env.defs.get(tok)
-    if ins is None:
-        raise Refusal(f"no definition for pointer {tok}")
-    if ins.op == "copy":
-        return address(env, ins.args[0], depth + 1)
-    if ins.op != "gep":
-        raise Refusal(f"pointer comes from `{ins.op}`", ins.raw)
-    if ins.block in env.loops:
-        raise Refusal("pointer is computed inside a loop", ins.raw)
-
-    base, off = address(env, ins.args[0], depth + 1)
-    iw = int(ins.attrs["index_width"])
-    idx = value(env, ins.args[1], iw)
-    if iw != 64:
-        idx = E("cast", op="sext", frm=iw, w=64, a=idx)
-    scale = int(ins.attrs["elem_bytes"])
-    term = E("bin", op="mul", w=64, a=idx, b=const(64, scale))
-    off = E("bin", op="add", w=64, a=off, b=term)
-    if "base_const" in ins.attrs:
-        off = E("bin", op="add", w=64, a=off,
-                b=const(64, int(ins.attrs["base_const"])))
-    return base, off
-
-
-def predicate(env: Env, blk: str, pdom: dict[str, set[str]]) -> dict:
-    deps = control_deps(env.fn, blk, pdom)
-    out: dict | None = None
-    for p, is_then in deps:
-        if p in env.loops:
-            raise Refusal(f"store is guarded by a branch inside a loop ({p})")
-        t = env.fn.blocks[p].term
-        cond = value(env, t.args[0], 1)
-        if not is_then:
-            cond = E("not1", a=cond)
-        out = cond if out is None else E("and1", a=out, b=cond)
-    return out if out is not None else const(1, 1)
-
-
-# ------------------------------------------------------------------- public
-
-
-def slice_stores(fn: Function, arg_names: dict[int, str],
-                 addrspace: int = 1) -> dict:
-    """Return the KIR for every store to `addrspace` in `fn`."""
-    env = build_env(fn, arg_names)
-    pdom = post_dominators(fn)
-    sites, refusals = [], []
-    src = fn.source_file.split("/")[-1] if fn.source_file else None
-    seen_at: dict[str, int] = {}
-    for label in fn.order:
-        blk = fn.blocks.get(label)
-        if blk is None:
-            continue
-        for ins in blk.instrs:
-            if ins.op != "store" or ins.attrs.get("addrspace") != addrspace:
-                continue
-            try:
-                if label in env.loops:
-                    raise Refusal("store is inside a loop", ins.raw)
-                buf, off = address(env, ins.args[1])
-                sline = fn.line_of(ins)
-                if src and sline:
-                    key = f"{src}:{sline}"
-                    n = seen_at.get(key, 0)
-                    seen_at[key] = n + 1
-                    sid = f"{key}#{n}"
-                else:
-                    sid = f"ir:{ins.line}"
-                sites.append({
-                    "id": sid,
-                    "src_file": src,
-                    "src_line": sline,
-                    "ir_line": ins.line,
-                    "bytes": int(ins.attrs["bytes"]),
-                    "buffer": buf,
-                    "addr": off,
-                    "pred": predicate(env, label, pdom),
-                })
-            except Refusal as r:
-                sline = fn.line_of(ins)
-                refusals.append({"id": (f"{src}:{sline}" if src and sline
-                                        else f"ir:{ins.line}"),
-                                 "src_file": src, "src_line": sline,
-                                 "ir_line": ins.line,
-                                 "reason": r.reason, "where": r.where})
-    return {"sites": sites, "refusals": refusals}
+        return s.build(addrspace)
+    except Refusal as r:
+        return {
+            "kir_version": "0.2",
+            "kernel": fn.name,
+            "source_file": fn.source_file,
+            "nregs": 0, "entry": 0, "params": [], "blocks": [], "sites": [],
+            "refusals": [{"reason": r.reason, "where": r.where}],
+        }

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.0 — unreleased
+
+Loops work. The frontend no longer describes an address; the Lean layer
+computes it.
+
+### Changed
+- **KIR is now blocks, not expressions** (`kir_version` 0.2). The frontend
+  emits the kernel's integer and control skeleton, and `lean/RKV/Kir.lean`
+  interprets it once per work item. Control flow is kept whole.
+- `lean/RKV/Expr.lean` became `lean/RKV/Ops.lean`, the primitive exact-width
+  operations. The expression tree and its evaluator are gone.
+- A case file may set `fuel`, the number of blocks one work item may run.
+  Default 100000.
+
+### Added
+- Stores inside loops verify. `tests/fixtures/loop_store` went from
+  UNDECIDED to PASS, and a buggy twin FAILs with a double write.
+- `Finding.runtime`, for a work item the interpreter could not finish:
+  out of fuel, pointer arithmetic, a store through an integer.
+- Fixtures for the new refusal boundary: an address that comes from a load.
+- 44 tests, up from 34.
+
+### Removed
+- The refusals for loops, for `phi`-dependent addresses, and for
+  `phi`-dependent predicates. They are no longer needed.
+- Post-dominator and control-dependence analysis in the frontend. The
+  interpreter follows the real branches instead.
+
 ## 0.1.0 — unreleased
 
 First release.
