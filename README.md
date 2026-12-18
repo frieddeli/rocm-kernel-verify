@@ -25,8 +25,23 @@ slice that overlaps its neighbour.
 lies wholly inside the buffer it addresses. The arithmetic is exact in 64
 bits, so an address that wraps is caught rather than hidden.
 
-A case file may ask for either spec or both. Each gets its own verdict, and
-one may be proved while the other is refused.
+**P0-2, barriers agree across a workgroup.** Every work item of a workgroup
+reaches the same barriers, in the same order. If one work item skips a
+barrier that another waits at, the workgroup hangs, and the dispatch hangs
+with it.
+
+A case file may ask for any of the three, or all of them. Each gets its own
+verdict, and one may be proved while another is refused.
+
+The `examples/barrier-bug` kernel shows why that matters. It differs from
+`examples/barrier` by one line. It **passes P0-3 and P0-1**, because its
+addresses are correct. It fails P0-2:
+
+```
+p0_2  FAIL   barrierCountDiffers wg=(0,0,0) wi=(0,0,0) ran 3, wi=(1,0,0) ran 2
+```
+
+Two specs cannot see that bug. The third names it in one line.
 
 ## What it does not prove
 
@@ -164,6 +179,7 @@ See `examples/splitk/case.json`. The fields are:
 | `buffers` | the size in bytes of each pointer argument; required by `p0_1` |
 | `spec.p0_3` | the buffer, base byte, element size and element count that must be covered |
 | `spec.p0_1` | ask for the bounds spec; it reads sizes from `buffers` |
+| `spec.p0_2` | ask for the barrier spec; it needs nothing else |
 | `fuel` | optional; how many blocks one work item may run. Default 100000. |
 
 Argument values are bound as constants before Lean sees them, so a case file
@@ -226,7 +242,7 @@ case files must each `FAIL` with the right finding.
 
 ## Status and roadmap
 
-Version 0.3. Two specs, two worked examples, one target family.
+Version 0.4. Three specs, four worked examples, one target family.
 
 Next, in order:
 

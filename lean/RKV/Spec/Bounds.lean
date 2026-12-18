@@ -57,7 +57,9 @@ def boundsBriefOf : Option BoundsFinding → String
 def checkEvent (k : Kernel) (sizes : BufSizes) (c : Ctx) (e : Event) :
     Except BoundsFinding Unit :=
   let name := siteName k e.site
-  if e.buf ≥ sizes.size then
+  if e.kind == .barrier then
+    .ok ()
+  else if e.buf ≥ sizes.size then
     .error (.unsizedBuffer name c e.buf)
   else
     let size := sizes[e.buf]!

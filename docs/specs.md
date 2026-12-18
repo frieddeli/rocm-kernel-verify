@@ -66,9 +66,36 @@ silently returns the wrong data. Those are the expensive bugs.
 block P0-3, which never looks at a load. It blocks P0-1 only, and P0-1 then
 reports UNDECIDED while P0-3 still reports its own verdict.
 
+## P0-2: barriers agree across a workgroup
+
+**Claim.** For the launch and the argument values of the case file, every
+work item of every workgroup reaches the same barriers, in the same order.
+
+**Why it matters.** `s_barrier` is a workgroup-wide rendezvous. If one work
+item skips a barrier that another waits at, the workgroup hangs. The whole
+dispatch then hangs, and the usual symptom is a watchdog reset with no useful
+message.
+
+**Findings.**
+
+| Finding | Meaning |
+|---|---|
+| `countDiffers wg a na b nb` | two work items ran a different number of barriers |
+| `orderDiffers wg a b i sa sb` | same count, but barrier `i` was at a different site |
+| `runtime c e` | the interpreter could not finish this work item |
+
+**What it replaces.** This is the AMD form of LKV's P0-2 (role trip-count
+agreement) and P0-6 (named barriers convergent). AMD has one workgroup
+barrier, not named barriers and producer roles, so one spec answers both
+questions.
+
+**Scope.** The spec compares the barrier trace of each work item against the
+first work item of its workgroup. It says nothing about barriers across
+workgroups, because there is no such rendezvous.
+
 ## Specs not yet implemented
 
-### P0-2: trip-count agreement between roles
+### P0-2 (the LKV form): trip-count agreement between roles
 
 Needs basic blocks and events in KIR, not just sliced expressions. This is the
 hang and wait-cycle spec.

@@ -1,0 +1,59 @@
+{
+  "case": "barrier-agrees",
+  "kernel": "barrier_kernel",
+  "target": "gfx906",
+  "source": "examples/barrier/barrier_ok.hip",
+  "ir": "examples/barrier/barrier_ok.gfx906.ll",
+  "toolchain": {
+    "compiler": "hipcc",
+    "flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx906",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S",
+      "-emit-llvm"
+    ],
+    "verified_with": [
+      "ROCm 7.2.26015"
+    ]
+  },
+  "args": [
+    "dst",
+    "rounds"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      256,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "rounds": 2
+  },
+  "buffers": {
+    "dst": {
+      "bytes": 1024
+    }
+  },
+  "spec": {
+    "p0_3": {
+      "buffer": "dst",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 256
+    },
+    "p0_1": {},
+    "p0_2": {
+      "note": "all 256 work items run the same 2 barriers"
+    }
+  }
+}

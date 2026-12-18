@@ -274,6 +274,12 @@ class Slicer:
             site_of[id(ins)] = len(site_names)
             site_names.append(name_of(ins, ""))
 
+        for label in self.order:
+            for ins in fn.blocks[label].instrs:
+                if ins.op == "barrier":
+                    site_of[id(ins)] = len(site_names)
+                    site_names.append(name_of(ins, "B"))
+
         for label, ins in loads:
             if not ins.args:
                 self.load_refusals.append(
@@ -315,6 +321,10 @@ class Slicer:
                                   "ptr": self.opd(ins.args[1]),
                                   "bytes": int(ins.attrs["bytes"])})
                     continue
+                if ins.op == "barrier":
+                    steps.append({"op": "barrier",
+                                  "site": site_of[id(ins)]})
+                    continue
                 if ins.op == "load" and id(ins) in self.kept_loads:
                     steps.append({"op": "load", "site": site_of[id(ins)],
                                   "ptr": self.opd(ins.args[0]),
@@ -343,6 +353,8 @@ class Slicer:
             "load_refusals": self.load_refusals,
             "n_stores": len(stores),
             "n_loads": len(self.kept_loads),
+            "n_barriers": sum(1 for b in fn.blocks.values()
+                              for i in b.instrs if i.op == "barrier"),
         }
 
 
@@ -360,4 +372,5 @@ def build_kir(fn: Function, arg_names: dict[int, str],
             "nregs": 0, "entry": 0, "params": [], "blocks": [], "sites": [],
             "refusals": [{"reason": r.reason, "where": r.where}],
             "load_refusals": [], "n_stores": 0, "n_loads": 0,
+            "n_barriers": 0,
         }

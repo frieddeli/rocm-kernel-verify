@@ -49,3 +49,13 @@ jobs:
             echo "the buggy example did not FAIL"
             exit 1
           fi
+
+      - name: Barrier example must PASS
+        run: python3 rkv.py check --case examples/barrier/case.json
+
+      - name: Divergent barrier example must FAIL
+        run: |
+          if python3 rkv.py check --case examples/barrier-bug/case.json; then
+            echo "the divergent barrier example did not FAIL"
+            exit 1
+          fi

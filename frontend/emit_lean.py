@@ -45,6 +45,8 @@ def _step(s: dict) -> str:
     if op == "load":
         return (f".load {int(s['site'])} {_opd(s['ptr'])} "
                 f"{int(s['bytes'])}")
+    if op == "barrier":
+        return f".barrier {int(s['site'])}"
     dst = int(s["dst"])
     if op == "sym":
         sym = _SYM.get(s["sym"])
@@ -149,7 +151,8 @@ def emit(kir: dict, case: dict, module: str = "Case",
     asked = list(specs) if specs is not None else list(case["spec"])
     want3 = "p0_3" in asked
     want1 = "p0_1" in asked
-    if not (want3 or want1):
+    want2 = "p0_2" in asked
+    if not (want3 or want1 or want2):
         raise EmitError("the case file requests no spec")
     if want1 and kir.get("load_refusals"):
         raise EmitError(
@@ -180,6 +183,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
         "-/",
         "import RKV.Spec.Coverage",
         "import RKV.Spec.Bounds",
+        "import RKV.Spec.Barrier",
         "",
         f"namespace RKV.{module}",
         "",
@@ -237,6 +241,13 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "bounds kernel launch bufSizes fuel",
             "",
         ]
+    if want2:
+        lines += [
+            "/-- Spec P0-2: the first finding, or `none` when it holds. -/",
+            "def verdict2 : Option BarrierFinding := "
+            "barriers kernel launch fuel",
+            "",
+        ]
 
     # Every `#eval` runs before any theorem, so a failing proof still leaves
     # the counterexamples of the other specs in the output.
@@ -245,6 +256,9 @@ def emit(kir: dict, case: dict, module: str = "Case",
     if want1:
         lines.append(
             '#eval IO.println ("RKV p0_1 " ++ boundsBriefOf verdict1)')
+    if want2:
+        lines.append(
+            '#eval IO.println ("RKV p0_2 " ++ barrierBriefOf verdict2)')
     lines.append("")
 
     if want3:
@@ -263,9 +277,19 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "  native_decide",
             "",
         ]
+    if want2:
+        lines += [
+            "/-- Every workgroup's work items agree on their barriers. -/",
+            "theorem p0_2_barriers_agree :",
+            "    barriersAgree kernel launch fuel = true := by",
+            "  native_decide",
+            "",
+        ]
     if want3:
         lines.append("#print axioms p0_3_coverage_exactly_once")
     if want1:
         lines.append("#print axioms p0_1_accesses_in_bounds")
+    if want2:
+        lines.append("#print axioms p0_2_barriers_agree")
     lines += ["", f"end RKV.{module}", ""]
     return "\n".join(lines)

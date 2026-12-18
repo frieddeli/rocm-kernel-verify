@@ -52,3 +52,19 @@ Two bugs fixed on the way:
    work. Corrected; the credit stays in `NOTICE`.
 
 56 tests pass. Still to build: P0-2, the s_waitcnt spec, the host adapter.
+
+## 0.4.0 — spec P0-2, barriers agree across a workgroup
+
+A divergent `s_barrier` hangs the workgroup and the dispatch. That is the
+worst failure mode on this hardware, and it leaves no useful message, so it
+earned the next spec.
+
+The pair of examples is the point of the release. `barrier-bug` differs from
+`barrier` by one line. It passes P0-3 and P0-1, because every address is
+correct. It fails P0-2, and the finding reads: work item 0 ran 3 barriers,
+work item 1 ran 2.
+
+One parser gap fixed on the way: `zext nneg i32 %3 to i64`. The flag sits
+between the opcode and the type, and the cast pattern did not allow for it.
+
+62 tests pass. Still to build: the s_waitcnt spec, the host adapter.

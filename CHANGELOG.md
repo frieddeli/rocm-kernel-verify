@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 — unreleased
+
+A third spec. This one catches a hang.
+
+### Added
+- **Spec P0-2, barriers agree across a workgroup**
+  (`lean/RKV/Spec/Barrier.lean`). Every work item of a workgroup must reach
+  the same barriers, in the same order. A divergent barrier hangs the
+  workgroup, and the dispatch with it. This is the AMD form of LKV's P0-2 and
+  P0-6 together.
+- The interpreter records `s_barrier` as an event. `Event.isStore` became
+  `Event.kind`, one of `store`, `load` or `barrier`.
+- Two worked examples, both from hipcc: `examples/barrier` passes all three
+  specs, and `examples/barrier-bug` differs by one line. The buggy one
+  **passes P0-3 and P0-1** and fails P0-2. Two specs cannot see that bug.
+- 62 tests, up from 56.
+
+### Fixed
+- The parser rejected a cast that carries a flag, such as
+  `zext nneg i32 %3 to i64`. Casts now tolerate flags, and six more LLVM
+  attributes are recognised as noise.
+
 ## 0.3.0 — unreleased
 
 A second spec, and a verdict for each.

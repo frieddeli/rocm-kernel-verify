@@ -127,6 +127,7 @@ _NOISE = {
     "align", "tail", "musttail", "notail", "contract", "fast", "nnan",
     "ninf", "nsz", "arcp", "afn", "reassoc", "local_unnamed_addr", "poison",
     "immarg", "returned", "signext", "zeroext", "range", "captures",
+    "nneg", "nofpclass", "noalias_addrspace", "initializes", "dead_on_unwind",
 }
 
 
@@ -346,12 +347,13 @@ def _parse_instr(text: str, lineno: int, block: str) -> Instr:
         return instr
 
     if head in _CAST:
-        # `zext i32 %14 to i64`
-        mm = re.match(r"^\w+\s+(\S+)\s+(\S+)\s+to\s+(\S+)$", body)
-        if not mm:
+        # `zext i32 %14 to i64`, possibly with flags: `zext nneg i32 %3 to i64`
+        rest = _drop_noise(toks[1:])
+        if len(rest) != 4 or rest[2] != "to":
             instr.op = "opaque"
+            instr.attrs["why"] = "cast shape not understood"
             return instr
-        src_ty, val, dst_ty = mm.group(1), mm.group(2), mm.group(3)
+        src_ty, val, dst_ty = rest[0], rest[1], rest[3]
         if head in ("bitcast", "ptrtoint", "inttoptr"):
             instr.op = "copy"
             instr.args = [_operand(val)]

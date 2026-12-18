@@ -36,9 +36,9 @@ import slicing as slicer  # noqa: E402
 LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
 MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
-           "RKV/Spec/Bounds.lean"]
+           "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean"]
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -150,10 +150,12 @@ _NATIVE_AXIOM = re.compile(
 SPEC_THEOREM = {
     "p0_3": "p0_3_coverage_exactly_once",
     "p0_1": "p0_1_accesses_in_bounds",
+    "p0_2": "p0_2_barriers_agree",
 }
 SPEC_TITLE = {
     "p0_3": "P0-3 output coverage exactly once",
     "p0_1": "P0-1 global accesses in bounds",
+    "p0_2": "P0-2 barriers agree across a workgroup",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -207,7 +209,7 @@ def _classify(r: subprocess.CompletedProcess,
 def cmd_check(args) -> int:
     case_path = pathlib.Path(args.case)
     case = load_case(case_path)
-    wanted = [k for k in ("p0_3", "p0_1") if k in case["spec"]]
+    wanted = [k for k in ("p0_3", "p0_1", "p0_2") if k in case["spec"]]
     if not wanted:
         print(f"{ERROR}: the case file requests no known spec")
         return 1

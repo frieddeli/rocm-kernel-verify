@@ -32,6 +32,8 @@ LOOP_CASE = FIX / "loop_store_case.json"
 LOOP_BUG_CASE = FIX / "loop_store_bug_case.json"
 LOAD_CASE = FIX / "load_addr_case.json"
 SPLIT_CASE = FIX / "load_from_load_case.json"
+BARRIER_CASE = ROOT / "examples/barrier/case.json"
+BARRIER_BUG_CASE = ROOT / "examples/barrier-bug/case.json"
 ARGS = {0: "A", 1: "B", 2: "dst", 3: "M", 4: "N", 5: "K", 6: "ldd",
         7: "kt_per", 8: "dst_z_stride"}
 
@@ -125,7 +127,7 @@ def test_slicer() -> None:
     check("slice is far smaller than the IR", steps < 300, str(steps))
     check("site ids carry the source line",
           all("splitk.hip:" in s for s in k["sites"]))
-    check("18 sites in all", len(k["sites"]) == 18, str(len(k["sites"])))
+    check("20 sites in all", len(k["sites"]) == 20, str(len(k["sites"])))
     check("every block has a terminator",
           all(b["term"]["t"] in ("ret", "jmp", "br") for b in k["blocks"]))
     check("parameters are registers 0..n",
@@ -151,8 +153,12 @@ def test_slicer() -> None:
 
     # Global loads are recorded, LDS loads are not.
     check("global loads are recorded", k["n_loads"] == 2, str(k["n_loads"]))
-    check("stores and loads both get sites",
-          len(k["sites"]) == k["n_stores"] + k["n_loads"])
+    check("barriers are recorded", k["n_barriers"] == 2,
+          str(k["n_barriers"]))
+    check("stores, loads and barriers all get sites",
+          len(k["sites"]) == k["n_stores"] + k["n_loads"] + k["n_barriers"],
+          f"{len(k['sites'])} != {k['n_stores']}+{k['n_loads']}"
+          f"+{k['n_barriers']}")
 
     # A refused load address must not poison the store slice.
     ks = kir_of(FIX / "load_from_load.ll", "load_from_load",
@@ -265,6 +271,27 @@ def test_bounds() -> None:
           r["verdict"] == "UNDECIDED", r["verdict"])
 
 
+def test_barriers() -> None:
+    print("spec P0-2 (Lean)")
+    r = run_rkv(BARRIER_CASE, "Ba0")
+    check("agreeing barriers pass all three specs",
+          sv(r, "p0_3") == "PASS" and sv(r, "p0_1") == "PASS"
+          and sv(r, "p0_2") == "PASS",
+          f"{sv(r,'p0_3')}/{sv(r,'p0_1')}/{sv(r,'p0_2')}")
+
+    r = run_rkv(BARRIER_BUG_CASE, "Ba1")
+    check("divergent barriers FAIL P0-2", sv(r, "p0_2") == "FAIL",
+          f"{sv(r,'p0_2')} {r.get('notes')}")
+    check("the finding counts the barriers per work item",
+          any("barrierCountDiffers" in n for n in r.get("notes", [])),
+          str(r.get("notes")))
+    # The whole point: the other two specs cannot see this bug.
+    check("coverage still passes on the divergent kernel",
+          sv(r, "p0_3") == "PASS", sv(r, "p0_3"))
+    check("bounds still passes on the divergent kernel",
+          sv(r, "p0_1") == "PASS", sv(r, "p0_1"))
+
+
 def test_negatives() -> None:
     print("negative cases (Lean)")
     cases = [
@@ -300,6 +327,7 @@ def main() -> int:
     if not a.fast:
         test_end_to_end()
         test_bounds()
+        test_barriers()
         test_negatives()
 
     print()

@@ -75,6 +75,9 @@
     },
     "p0_1": {
       "note": "every global load and store lies inside its buffer"
+    },
+    "p0_2": {
+      "note": "every work item of a workgroup runs the same barriers"
     }
   }
 }

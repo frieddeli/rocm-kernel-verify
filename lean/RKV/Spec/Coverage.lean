@@ -79,7 +79,7 @@ def takeEvents (k : Kernel) (r : Region) (c : Ctx)
     (seen : Array Bool) (ev : Array Event) :
     Except Finding (Array Bool) :=
   ev.foldlM (init := seen) fun seen e =>
-    if !e.isStore || e.buf != r.buf then
+    if e.kind != .store || e.buf != r.buf then
       .ok seen
     else if e.bytes != r.elemBytes then
       .error (.widthMismatch (siteName k e.site) c e.bytes)
@@ -144,7 +144,7 @@ def storeCount (k : Kernel) (l : Launch) (r : Region) (fuel : Nat) : Nat :=
                 match run k c fuel with
                 | .error _ => pure ()
                 | .ok ev => for e in ev do
-                    if e.isStore && e.buf == r.buf then n := n + 1
+                    if e.kind == .store && e.buf == r.buf then n := n + 1
     return n
 
 end RKV

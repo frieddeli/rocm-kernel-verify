@@ -39,9 +39,11 @@ inductive Op where
   deriving Repr, Inhabited
 
 inductive Step where
-  | assign (dst : Nat) (op : Op)
-  | store  (site : Nat) (ptr : Opd) (bytes : Nat)
-  | load   (site : Nat) (ptr : Opd) (bytes : Nat)
+  | assign  (dst : Nat) (op : Op)
+  | store   (site : Nat) (ptr : Opd) (bytes : Nat)
+  | load    (site : Nat) (ptr : Opd) (bytes : Nat)
+  /-- `s_barrier`: a workgroup-wide rendezvous. -/
+  | barrier (site : Nat)
   deriving Repr, Inhabited
 
 structure Phi where
@@ -72,13 +74,17 @@ structure Kernel where
   sites  : Array String
   deriving Repr, Inhabited
 
-/-- One global access that actually ran. -/
+inductive EvKind where
+  | store | load | barrier
+  deriving Repr, Inhabited, DecidableEq
+
+/-- One observable action that actually ran. -/
 structure Event where
-  site    : Nat
-  buf     : Nat
-  off     : BitVec 64
-  bytes   : Nat
-  isStore : Bool
+  kind  : EvKind
+  site  : Nat
+  buf   : Nat
+  off   : BitVec 64
+  bytes : Nat
   deriving Repr, Inhabited, DecidableEq
 
 inductive Err where
@@ -152,12 +158,14 @@ def runStep (c : Ctx) (blk : Nat) (st : St) : Step → Except Err St
       let p := rd st.regs ptr
       if p.buf == 0 then .error (.storeToInteger site)
       else .ok { st with
-                 ev := st.ev.push ⟨site, p.buf - 1, p.v, bytes, true⟩ }
+                 ev := st.ev.push ⟨.store, site, p.buf - 1, p.v, bytes⟩ }
   | .load site ptr bytes =>
       let p := rd st.regs ptr
       if p.buf == 0 then .error (.storeToInteger site)
       else .ok { st with
-                 ev := st.ev.push ⟨site, p.buf - 1, p.v, bytes, false⟩ }
+                 ev := st.ev.push ⟨.load, site, p.buf - 1, p.v, bytes⟩ }
+  | .barrier site =>
+      .ok { st with ev := st.ev.push ⟨.barrier, site, 0, 0, 0⟩ }
 
 /-- Run one block. Returns the next state, or the events when the kernel
     returned. -/
