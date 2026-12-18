@@ -302,6 +302,7 @@ wrong PASS.
 | [docs/specs.md](docs/specs.md) | all five specs, what each proves, and what a PASS does not mean |
 | [docs/kir.md](docs/kir.md) | KIR, the contract the LLVM IR frontend emits |
 | [docs/wir.md](docs/wir.md) | WIR, the contract the ISA frontend emits |
+| [docs/probes/README.md](docs/probes/README.md) | questions asked of a feature before building it, and the answers |
 | [host/README.md](host/README.md) | capturing a launch from a running application |
 | [lean/RKV/WirProofs.lean](lean/RKV/WirProofs.lean) | the theorems proved in the Lean kernel, with no extra axioms |
 | [examples/waitcnt-bug/README.md](examples/waitcnt-bug/README.md) | why P0-5 reads the assembly and not the IR |
@@ -522,9 +523,32 @@ Not done, in order:
    A **launch family** narrows this without closing it: a case file may name
    a set of launches, and the verdict then covers every member of that set.
    That is bounded enumeration, not quantification, and the report says so
-   in those words. Proving a spec for every `n` needs a symbolic argument
-   per kernel rather than a decision per launch, which would change what the
-   tool is. See "Launch families" in `docs/specs.md`.
+   in those words. See "Launch families" in `docs/specs.md`.
+
+   A probe tested the obvious way to close it, and the result is why this
+   entry still stands. Interval analysis over the KIR needs no per-kernel
+   reasoning and answers the range question in one pass, and it does bound
+   sixteen of the split-K kernel's eighteen accesses. It still cannot be
+   used, because on that kernel it is wrong in the one direction that
+   matters:
+
+   | | Highest byte reached | 131072-byte buffer |
+   |---|---|---|
+   | What the kernel does | 130292 | fits |
+   | What intervals conclude | 131840 | 768 bytes over |
+
+   The sixteen stores are a 4x4 tile, so each thread writes at its own base
+   offset plus 0 to 1548 bytes. Intervals add the largest base to the
+   largest tile offset, and no thread attains both: a thread near the top of
+   its base range is by construction near the bottom of its tile. The
+   analysis therefore reports an address outside the buffer for a kernel
+   that is correct, which is the one answer this tool must never give.
+
+   That is the non-relational limit, measured rather than asserted. Closing
+   it needs a domain that keeps the relationship between a base and an
+   offset, or the per-kernel symbolic argument this entry started with. The
+   two accesses that do not bound at all are the loop-carried matrix loads.
+   See `docs/probes/` for the probe and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.
    P0-6 decides the integer case both ways: it compares what two lanes
    store, passes them when equal and fails them when they differ, and it

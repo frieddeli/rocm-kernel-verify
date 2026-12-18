@@ -110,6 +110,35 @@ jobs:
             exit 1
           fi
 
+      - name: The kept probe must still give the figures its write-up quotes
+        run: |
+          set -e
+          python3 rkv.py extract --case examples/splitk/case.json \
+            -o /tmp/probe.kir.json
+          python3 docs/probes/range_probe.py /tmp/probe.kir.json \
+            --grid 2,2,2 --block 256,1,1 \
+            --arg M=128 --arg N=128 --arg K=256 \
+            --arg ldd=128 --arg kt_per=4 --arg dst_z_stride=16384 \
+            > /tmp/probe.out
+          cat /tmp/probe.out
+          python3 - <<'PY'
+          import pathlib
+          out = pathlib.Path("/tmp/probe.out").read_text()
+          # The probe's write-up argues a feature is not worth building. If
+          # the probe stops reproducing, the argument stops holding.
+          assert "18 store/load sites, 16 bounded" in out, out
+          assert "131840" in out, out
+          doc = pathlib.Path("docs/probes/README.md").read_text()
+          readme = pathlib.Path("README.md").read_text()
+          # 131840 is what intervals conclude; 130292 is what the kernel
+          # reaches; 131072 is the buffer. The argument needs all three.
+          for fig in ("131840", "130292", "131072"):
+              assert fig in doc, fig
+          for fig in ("131840", "130292"):
+              assert fig in readme, fig
+          print("the probe reproduces, and both documents quote it")
+          PY
+
       - name: A wait on expcnt alone must be refused, not read as a no-op
         run: |
           set -e

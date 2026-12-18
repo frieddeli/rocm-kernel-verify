@@ -911,6 +911,60 @@ def test_families_measured() -> None:
               isa.family_of(unknown) is None, f"{unknown} was accepted")
 
 
+def test_probe() -> None:
+    print("the kept probe still gives the figures its write-up quotes")
+    # A probe is evidence, so its numbers are checked like any other claim.
+    # The write-up argues a feature is not worth building; if the probe
+    # stops reproducing, the argument stops holding.
+    probe = ROOT / "docs/probes/range_probe.py"
+    check("the probe is kept", probe.exists(), str(probe))
+    doc = (ROOT / "docs/probes/README.md").read_text()
+    main_doc = (ROOT / "README.md").read_text()
+
+    # The two figures the argument turns on: what the kernel reaches, and
+    # what intervals conclude. Both documents must quote the same pair.
+    for fig in ("131840", "130292", "131072"):
+        check(f"the probe write-up quotes {fig}", fig in doc, fig)
+    for fig in ("131840", "130292"):
+        check(f"the roadmap quotes {fig}", fig in main_doc, fig)
+
+    # The write-up must say which way the error goes. An over-approximation
+    # that reported a correct kernel as safe would be a different and much
+    # worse problem than the one described.
+    check("the write-up says the error is an over-approximation",
+          "past the end" in doc or "over" in doc, "")
+
+    # Extract the KIR fresh rather than keeping a snapshot. It takes about a
+    # tenth of a second, and a snapshot would let the probe keep agreeing
+    # with a KIR the tool no longer produces.
+    with tempfile.TemporaryDirectory() as tmp:
+        kir = pathlib.Path(tmp) / "splitk.kir.json"
+        made = subprocess.run(
+            [sys.executable, "-I", "rkv.py", "extract",
+             "--case", "examples/splitk/case.json", "-o", str(kir)],
+            capture_output=True, text=True, cwd=ROOT)
+        check("the KIR extracts", made.returncode == 0, made.stderr[-200:])
+        if made.returncode != 0:
+            return
+        _probe_run(probe, kir)
+
+
+def _probe_run(probe: pathlib.Path, kir: pathlib.Path) -> None:
+    out = subprocess.run(
+        [sys.executable, "-I", str(probe), str(kir),
+         "--grid", "2,2,2", "--block", "256,1,1",
+         "--arg", "M=128", "--arg", "N=128", "--arg", "K=256",
+         "--arg", "ldd=128", "--arg", "kt_per=4",
+         "--arg", "dst_z_stride=16384"],
+        capture_output=True, text=True, cwd=ROOT)
+    check("the probe runs", out.returncode == 0, out.stderr[-200:])
+    check("the probe still reaches 131840",
+          "131840" in out.stdout, out.stdout[-300:])
+    check("the probe still bounds 16 of 18",
+          "18 store/load sites, 16 bounded" in out.stdout,
+          out.stdout[:200])
+
+
 def test_expcnt() -> None:
     print("expcnt is refused, not read as a wait for nothing")
     # expcnt orders a write's DATA register against reuse. That is not the
@@ -1621,6 +1675,7 @@ def main() -> int:
     test_tool_faults()
     test_family_rules()
     test_isa()
+    test_probe()
     test_expcnt()
     test_families_measured()
     if not a.fast:

@@ -24,6 +24,28 @@ registers overwritten — emitted no `expcnt` wait on gfx906, gfx1030, gfx1100
 or gfx1200. The suite asserts no checked-in ISA has one either, so the
 refusal covers a case that does not arise here rather than a common one.
 
+### Added, a probe directory, and the measured reason item 1 stays open
+- `docs/probes/range_probe.py` runs interval analysis over a KIR the tool
+  produced, to test the obvious way to close the whole-range roadmap item.
+- `docs/probes/README.md` states the question, the answer, and the three
+  wrong readings it took to get there.
+
+The answer is that interval analysis bounds sixteen of the split-K kernel's
+eighteen accesses and still cannot be used. The kernel's highest byte is
+130292 and the `dst` buffer is 131072. Intervals conclude 131840, which is
+768 bytes past the end, so the analysis would call a correct kernel out of
+bounds.
+
+The sixteen stores are a 4x4 tile, so each thread writes at its own base
+offset plus 0 to 1548 bytes. Intervals add the largest base to the largest
+tile offset, and no thread attains both: a thread near the top of its base
+range is by construction near the bottom of its tile. That correlation is
+what a non-relational domain drops.
+
+So the roadmap entry is confirmed rather than overturned, now with a number.
+The suite and CI re-run the probe and check that both documents still quote
+the figures the argument turns on.
+
 ### Added, the target family rule is measured, not assumed
 - A target's wait-counter family is decided from its prefix, so a chip
   nobody compiled would still be given a model. The same fence kernel was
@@ -43,8 +65,8 @@ an unknown target, including gfx8 and anything at gfx13 or beyond, still
 refuses rather than being read with the wrong counter model.
 
 ### Counts
-- 391 tests, up from 355.
-- CI is 27 steps, up from 26.
+- 402 tests, up from 355.
+- CI is 28 steps, up from 26.
 
 ## 0.9.0 — 2026-12-19
 
