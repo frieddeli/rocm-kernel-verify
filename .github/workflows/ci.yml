@@ -109,3 +109,6 @@ jobs:
             echo "the same instructions passed under both targets"
             exit 1
           fi
+
+      - name: Hand-written theorems must add no axioms
+        run: python3 rkv.py audit

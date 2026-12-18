@@ -445,6 +445,31 @@ def test_negatives() -> None:
                   str(r.get("notes")))
 
 
+def test_capture_isa() -> None:
+    print("capture with an ISA")
+    out = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    r = rkv("capture", "--trace", str(TRACE), "--ir", str(GOOD_LL),
+            "--isa", str(ROOT / "examples/splitk/splitk.gfx906.s"),
+            "--out", str(out))
+    check("capture --isa succeeds", r.returncode == 0,
+          (r.stdout + r.stderr)[-300:])
+    c = json.loads(out.read_text())
+    check("the case names the ISA file", "isa" in c, str(sorted(c)))
+    check("and asks for the wait spec", "p0_5" in c["spec"],
+          str(sorted(c["spec"])))
+    # P0-3 still needs a region a launch cannot state, so it stays a stub.
+    check("P0-3 is still left to a person", "p0_3" not in c["spec"],
+          str(sorted(c["spec"])))
+
+    # Without the flag the case is unchanged, so an old workflow still works.
+    out2 = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    rkv("capture", "--trace", str(TRACE), "--ir", str(GOOD_LL),
+        "--out", str(out2))
+    c2 = json.loads(out2.read_text())
+    check("without --isa nothing is added", "isa" not in c2
+          and "p0_5" not in c2["spec"], str(sorted(c2["spec"])))
+
+
 def test_isa() -> None:
     print("ISA frontend")
     text = BARRIER_ISA.read_text()
@@ -665,6 +690,44 @@ def test_waitcnt() -> None:
               sv(r, "p0_5") != "PASS", sv(r, "p0_5"))
 
 
+def test_audit() -> None:
+    print("hand-written theorems (Lean)")
+    r = rkv("audit")
+    check("the audit passes", r.returncode == 0,
+          (r.stdout + r.stderr)[-400:])
+    out = r.stdout + r.stderr
+    check("it reports every Class A theorem",
+          out.count("PASS") >= 8, out[-300:])
+    check("no theorem names native_decide",
+          "native_decide" not in out, out[-300:])
+    check("no theorem names sorryAx", "sorryAx" not in out, out[-300:])
+
+    # The gate has to be able to fail, or it proves nothing. Add a theorem
+    # that leans on `native_decide`, check the audit rejects it, and put the
+    # files back.
+    proofs = ROOT / "lean/RKV/WirProofs.lean"
+    tool = ROOT / "rkv.py"
+    keep_p, keep_t = proofs.read_text(), tool.read_text()
+    try:
+        proofs.write_text(keep_p.replace(
+            "end RKV",
+            "theorem audit_probe : cap = 64 := by native_decide\n\nend RKV"))
+        tool.write_text(keep_t.replace(
+            '    "RKV.bumpReg_wf",\n]',
+            '    "RKV.bumpReg_wf",\n    "RKV.audit_probe",\n]'))
+        bad = rkv("audit")
+        check("the audit fails on a native_decide theorem",
+              bad.returncode != 0, (bad.stdout + bad.stderr)[-300:])
+        check("and names the axiom it found",
+              "native_decide" in bad.stdout + bad.stderr,
+              (bad.stdout + bad.stderr)[-300:])
+    finally:
+        proofs.write_text(keep_p)
+        tool.write_text(keep_t)
+    check("the files are back as they were",
+          proofs.read_text() == keep_p and tool.read_text() == keep_t)
+
+
 def test_targets() -> None:
     print("second target, gfx1100 (Lean)")
     r = run_rkv(RDNA_CASE, "T0")
@@ -702,6 +765,7 @@ def main() -> int:
     test_slicer()
     test_emitter()
     test_capture()
+    test_capture_isa()
     test_isa()
     if not a.fast:
         test_end_to_end()
@@ -711,6 +775,7 @@ def main() -> int:
         test_negatives()
         test_waitcnt()
         test_targets()
+        test_audit()
 
     print()
     if failures:

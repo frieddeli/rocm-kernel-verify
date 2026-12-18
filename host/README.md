@@ -31,6 +31,10 @@ The case file comes out with `p0_1`, `p0_2` and `p0_4` already asked for. It
 cannot fill in `p0_3`, because no launch states which region the kernel is
 supposed to cover. That one is left as `spec_todo_p0_3` for you to complete.
 
+Add `--isa kernel.gfx906.s` and it asks for `p0_5` as well. That spec reads
+the assembly and takes nothing from the launch, so a captured case can
+always carry it.
+
 Then check it as usual:
 
     python3 rkv.py check --case case.json

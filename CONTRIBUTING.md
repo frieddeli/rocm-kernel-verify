@@ -43,6 +43,21 @@ Extend `frontend/llir.py` to parse the instruction, then
 If the instruction can appear in an address but cannot be modelled exactly,
 add it to the refusal list in `README.md` instead.
 
+## Proving something by hand
+
+`lean/RKV/WirProofs.lean` holds the theorems that carry no axiom beyond
+Lean's own three. Add to it when a spec's correctness rests on a property
+that is currently only a comment, and list the theorem in `CLASS_A` in
+`rkv.py` so `rkv.py audit` checks it.
+
+Two rules:
+
+- No `native_decide` and no `sorry` in that file. The audit fails on either,
+  and that is the whole point of keeping the file separate.
+- State the property about a named function. If the step you want to talk
+  about is inline in a larger definition, pull it out first, as `bumpReg`
+  and `waitReg` were pulled out of `bump` and `applyWait`.
+
 ## Adding ISA support
 
 Extend `frontend/isa.py`. An opcode needs three answers: which registers it

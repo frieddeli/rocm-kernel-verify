@@ -108,17 +108,22 @@ def mergeReg (a b : RegState) : RegState :=
 def mergeState (a b : State) : State :=
   Array.zipWith mergeReg a b
 
-/-- One memory operation is issued. Every register already pending on the
-    same counter moves one step further back in the queue. -/
+/-- What one issued memory operation does to one register: a register
+    already pending on the same counter moves one step further back in the
+    queue. A register that is not pending is untouched. -/
+def bumpReg (c : Counter) (cls : LgkmClass) (r0 : RegState) : RegState :=
+  let r := if (c == .vm || c == .both) && r0.pv != clear
+           then { r0 with pv := Nat.min (r0.pv + 1) cap } else r0
+  if (c == .lgkm || c == .both) && r.pl != clear then
+    { r with pl := Nat.min (r.pl + 1) cap,
+             mix := r.mix || r.cls != cls }
+  else r
+
+/-- One memory operation is issued. -/
 def bump (st : State) (c : Counter) (cls : LgkmClass) : State :=
-  if c == .vs then st else
-  st.map fun r =>
-    let r := if (c == .vm || c == .both) && r.pv != clear
-             then { r with pv := Nat.min (r.pv + 1) cap } else r
-    if (c == .lgkm || c == .both) && r.pl != clear then
-      { r with pl := Nat.min (r.pl + 1) cap,
-               mix := r.mix || r.cls != cls }
-    else r
+  -- A store sits in its own counter on gfx10 and gfx11, and nothing waits
+  -- on it, so it must not move anything along `vmcnt`.
+  if c == .vs then st else st.map (bumpReg c cls)
 
 /-- The registers a memory operation will write become pending. -/
 def markDefs (st : State) (c : Counter) (cls : LgkmClass)
@@ -155,19 +160,21 @@ def defHazard (c : Counter) (cls : LgkmClass) (r : RegState) : Bool :=
 
     `s_waitcnt_vscnt` reaches here with both counters absent, so it clears
     nothing, which is right: no register is ever filled by a store. -/
+def waitReg (vm lgkm : Option Nat) (r0 : RegState) : RegState :=
+  let r := match vm with
+    | some n => if r0.pv != clear && r0.pv ≥ n then { r0 with pv := clear }
+                else r0
+    | none => r0
+  match lgkm with
+  | some n =>
+      -- A non-zero wait orders only operations of one class. With a mixed
+      -- queue, nothing short of `lgkmcnt(0)` is known to have landed.
+      if r.pl != clear && r.pl ≥ n && (n == 0 || !r.mix) then
+        { r with pl := clear, cls := .none, mix := false }
+      else r
+  | none => r
+
 def applyWait (st : State) (vm lgkm : Option Nat) : State :=
-  st.map fun r0 =>
-    let r := match vm with
-      | some n => if r0.pv != clear && r0.pv ≥ n then { r0 with pv := clear }
-                  else r0
-      | none => r0
-    match lgkm with
-    | some n =>
-        -- A non-zero wait orders only operations of one class. With a mixed
-        -- queue, nothing short of `lgkmcnt(0)` is known to have landed.
-        if r.pl != clear && r.pl ≥ n && (n == 0 || !r.mix) then
-          { r with pl := clear, cls := .none, mix := false }
-        else r
-    | none => r
+  st.map (waitReg vm lgkm)
 
 end RKV

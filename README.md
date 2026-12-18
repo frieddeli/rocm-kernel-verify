@@ -122,6 +122,38 @@ This is a real cost, not a formality. Per-input evaluation at realistic sizes
 is not possible in the Lean kernel alone. Every report names the native axiom
 it depends on, so the weaker trust base stays visible.
 
+### What is proved in the kernel instead
+
+Not everything leans on that. The properties the wait analysis rests on are
+proved by hand, in `lean/RKV/WirProofs.lean`, and depend on nothing but
+Lean's own three axioms:
+
+```bash
+python3 rkv.py audit
+```
+
+```
+  RKV.cap_lt_clear      PASS   none
+  RKV.mergeReg_wf       PASS   Classical.choice, Quot.sound, propext
+  RKV.mergeReg_isClear  PASS   Classical.choice, Quot.sound, propext
+  ...
+PASS: 8 hand-written theorems, no axiom beyond Lean's own
+```
+
+The one that matters most is `mergeReg_isClear`: a register the merge calls
+clear was clear on **both** incoming paths. P0-5 reports a use as covered
+when it is covered on every path into it, and that reading is only correct
+because of this. Were the merge to call a register clear that one path
+leaves pending, a use on that path would pass without a wait.
+
+The others say a wait can only clear a register and never make one pending,
+that issuing an operation leaves an unrelated register alone, and that a
+count stays inside the lattice so the merge lemma still applies afterwards.
+
+`rkv.py audit` fails if any of them picks up `native_decide` or `sorryAx`,
+and CI runs it. The suite also checks that the gate can fail, by adding a
+`native_decide` theorem and confirming the audit rejects it.
+
 ## Requirements
 
 - Lean 4.37.1. Install with [elan](https://github.com/leanprover/elan). The
@@ -243,6 +275,9 @@ wrong PASS.
 | [docs/kir.md](docs/kir.md) | KIR, the contract the LLVM IR frontend emits |
 | [docs/wir.md](docs/wir.md) | WIR, the contract the ISA frontend emits |
 | [host/README.md](host/README.md) | capturing a launch from a running application |
+| [lean/RKV/WirProofs.lean](lean/RKV/WirProofs.lean) | the theorems proved in the Lean kernel, with no extra axioms |
+| [examples/waitcnt-bug/README.md](examples/waitcnt-bug/README.md) | why P0-5 reads the assembly and not the IR |
+| [examples/splitk-rdna/README.md](examples/splitk-rdna/README.md) | what changes on a second target |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | adding a spec, and the refusal discipline |
 
 ## Writing a case file
@@ -263,6 +298,10 @@ See `examples/splitk/case.json`. The fields are:
 | `spec.p0_2` | ask for the barrier spec; it needs nothing else |
 | `spec.p0_4` | ask for the race spec; takes `wave_size` (64 on gfx906, 32 on RDNA) and `max_epochs` |
 | `spec.p0_5` | ask for the wait spec; reads `isa`, and takes `fuel` for the fixpoint |
+| `fuel` | optional; how many blocks one work item may run. Default 100000. |
+
+Argument values are bound as constants before Lean sees them, so a case file
+is a concrete launch, not a family of launches.
 
 `p0_5` uses none of `launch`, `values` or `buffers`. It answers for every
 launch, so a case file may ask for it alone, and then `ir`, `args`,
@@ -294,13 +333,17 @@ The captured case asks for P0-1, P0-2 and P0-4. It cannot ask for P0-3,
 because no launch says which region the kernel should cover; that one is
 left for you to fill in. See [host/README.md](host/README.md).
 
-Checked end to end on the split-K example: the captured launch, values and
-buffer sizes match the hand-written case exactly, and all four specs PASS on
-it.
-| `fuel` | optional; how many blocks one work item may run. Default 100000. |
+Pass `--isa` as well and the case asks for P0-5 too, since that spec reads
+the assembly and takes nothing from the launch:
 
-Argument values are bound as constants before Lean sees them, so a case file
-is a concrete launch, not a family of launches.
+```bash
+python3 rkv.py capture --trace trace.jsonl \
+    --ir kernel.gfx906.ll --isa kernel.gfx906.s --out case.json
+```
+
+Checked end to end on the split-K example: the captured launch, values and
+buffer sizes match the hand-written case exactly, and all four specs the
+captured case asks for PASS on it.
 
 ## Regenerating the IR and the ISA
 
@@ -394,7 +437,10 @@ Refused, and therefore `UNDECIDED`:
 - a kernel label the file does not hold.
 
 `expcnt` is not modelled. It orders a source register against reuse, which
-is a different hazard from the one P0-5 asks about.
+is a different hazard from the one P0-5 asks about. It is left out on
+purpose: no compiled kernel tried here emits an `expcnt` wait, so there is
+no correct output to check a model against, and a guess here is a wrong
+verdict.
 
 P0-5 models two wait-counter families: gfx9, where a store counts in
 `vmcnt`, and gfx10, covering RDNA1 to RDNA3, where it counts in a separate
@@ -433,9 +479,10 @@ Not done, in order:
    unit, because its lanes run in lockstep. A kernel that passes data between
    lanes still has to stop the compiler reordering the accesses, and this
    tool does not check that.
-3. `expcnt`. P0-5 models `vmcnt` and `lgkmcnt`. The third counter orders a
-   source register against reuse, a write-after-read hazard this spec does
-   not ask about.
+3. `expcnt`. P0-5 models `vmcnt`, `lgkmcnt` and the gfx10 store counter.
+   The remaining counter orders a source register against reuse. No kernel
+   compiled here emits a wait on it, so there is nothing to validate a model
+   against; see `docs/specs.md`.
 4. `hipModuleLaunchKernel` and `hipGraphLaunch` captures. Only
    `hipLaunchKernel` is recorded today.
 5. gfx12 and later. All five specs are checked on gfx906 and gfx1100, with

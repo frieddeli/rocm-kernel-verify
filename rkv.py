@@ -5,6 +5,7 @@ Commands:
   build      compile the Lean library in lean/RKV
   extract    slice an .ll file into KIR JSON
   emit       turn KIR plus a case file into one Lean file
+  audit      check that the hand-written theorems add no axioms
   signature  print a kernel's argument shape, read from its IR
   capture    turn a captured trace into a draft case file
   check      do all of the above, run Lean, and print a verdict
@@ -45,7 +46,21 @@ BUILD_DIR = LEAN_DIR / ".build"
 MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
            "RKV/Spec/Race.lean", "RKV/Wir.lean",
-           "RKV/Spec/Waitcnt.lean"]
+           "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
+
+# Theorems proved by hand, in the Lean kernel. They must depend on nothing
+# but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
+# audit` checks that, because the difference is the whole trust argument.
+CLASS_A = [
+    "RKV.cap_lt_clear",
+    "RKV.mergeReg_wf",
+    "RKV.mergeReg_isClear",
+    "RKV.mergeReg_pending",
+    "RKV.waitReg_isClear",
+    "RKV.waitReg_wf",
+    "RKV.bumpReg_isClear",
+    "RKV.bumpReg_wf",
+]
 
 VERSION = "0.7.0"
 
@@ -396,6 +411,70 @@ def cmd_check(args) -> int:
     return _finish(report, args)
 
 
+def cmd_audit(args) -> int:
+    """Print the axioms each hand-written theorem depends on.
+
+    Every verdict this tool gives is decided by `native_decide`, which trusts
+    a compiler chain outside Lean. The theorems in `RKV/WirProofs.lean` are
+    the other kind: they establish the properties the wait analysis rests on,
+    and they are proved in the Lean kernel. This command fails if any of them
+    has picked up `native_decide` or `sorryAx`.
+    """
+    if cmd_build(args) != 0:
+        print(f"{ERROR}: the Lean library did not build", file=sys.stderr)
+        return 1
+    lines = ["import RKV.WirProofs"]
+    lines += [f"#print axioms {t}" for t in CLASS_A]
+    body = "\n".join(lines) + "\n"
+    gen = BUILD_DIR / "Audit.lean"
+    gen.write_text(body)
+    try:
+        r = _run_lean(gen.resolve(), None, LEAN_DIR, args.timeout)
+    except subprocess.TimeoutExpired:
+        print(f"{ERROR}: lean timed out after {args.timeout}s",
+              file=sys.stderr)
+        return 1
+    out = r.stdout + r.stderr
+    axioms = {m.group(1): [a.strip() for a in
+                           m.group(2).replace("\n", " ").split(",")
+                           if a.strip()]
+              for m in _AX.finditer(out)}
+    failed, broken = 0, 0
+    rows = []
+    for t in CLASS_A:
+        # `_AX` captures a theorem's last name component, not its full path.
+        ax = axioms.get(t.split(".")[-1])
+        if ax is None:
+            # `#print axioms` says nothing of a theorem that needs none.
+            if f"'{t}' does not depend on any axioms" in out:
+                rows.append((t, PASS, "none"))
+                continue
+            rows.append((t, ERROR, "no `#print axioms` line"))
+            broken += 1
+            continue
+        extra = [a for a in ax if a not in _STANDARD_AXIOMS]
+        if extra:
+            rows.append((t, FAIL, ", ".join(extra)))
+            failed += 1
+        else:
+            rows.append((t, PASS, ", ".join(sorted(ax))))
+    width = max(len(t) for t, _, _ in rows)
+    for t, verdict, note in rows:
+        print(f"  {t:{width}}  {verdict:5}  {note}")
+    print()
+    if broken:
+        print(f"{ERROR}: {broken} theorem(s) printed no axiom line; the "
+              f"audit could not read them")
+        return 1
+    if failed:
+        print(f"{FAIL}: {failed} hand-written theorem(s) depend on more "
+              f"than Lean's own axioms")
+        return 1
+    print(f"{PASS}: {len(rows)} hand-written theorems, no axiom beyond "
+          f"Lean's own")
+    return 0
+
+
 def _finish(report: dict, args) -> int:
     if args.json:
         print(json.dumps(report, indent=2))
@@ -563,6 +642,15 @@ def cmd_capture(args) -> int:
     }
     if notes:
         case["capture_notes"] = notes
+    if args.isa:
+        # P0-5 reads the assembly and uses nothing from the launch, so a
+        # captured case can always ask for it.
+        case["isa"] = args.isa
+        case["spec"]["p0_5"] = {
+            "fuel": 200,
+            "note": "no register is read before a wait covers the load "
+                    "that fills it, on any path"}
+
     # P0-3 needs the output region, and no launch states it. Leave a stub
     # rather than guess, which is what the whole tool does elsewhere.
     case["spec_todo_p0_3"] = {
@@ -593,6 +681,10 @@ def main(argv: list[str] | None = None) -> int:
 
     b = sub.add_parser("build", help="compile lean/RKV")
     b.set_defaults(func=cmd_build)
+
+    a = sub.add_parser("audit",
+                       help="check the hand-written theorems add no axioms")
+    a.set_defaults(func=cmd_audit)
 
     e = sub.add_parser("extract", help="slice an .ll into KIR JSON")
     e.add_argument("--case", required=True)
@@ -625,6 +717,9 @@ def main(argv: list[str] | None = None) -> int:
                         "more than one")
     p.add_argument("--launch", type=int, default=0,
                    help="which matching launch, counting from 0")
+    p.add_argument("--isa",
+                   help="the kernel's .s file; adds spec p0_5, which needs "
+                        "nothing from the launch")
     p.add_argument("--names", default=None,
                    help="comma-separated argument names")
     p.add_argument("--target", default="gfx906")

@@ -255,9 +255,39 @@ reuse, which is a write-after-read hazard rather than the read-after-write
 one this spec asks about. A kernel that gets `expcnt` wrong is not caught
 here.
 
+This is a deliberate exclusion, not an oversight. A model needs compiler
+output to validate against, and there is none: a copy loop with high
+register pressure, LDS writes and register reuse, compiled for gfx906 and
+gfx1100, emits **no `expcnt` wait at all**. Neither does any example in this
+repository. The counter matters for exports, which a compute kernel does not
+use, and for hand-written assembly. With nothing correct to check a model
+against, a model here would be a guess, and a guess in this spec is a wrong
+verdict in one direction or the other.
+
 **What a PASS means.** For this assembly, no path reads a register before a
 wait covers it. It says nothing about the four questions the IR specs ask,
 and nothing about assembly this compiler did not produce.
+
+### What is proved by hand
+
+The analysis itself is decided per kernel by `native_decide`. The properties
+it rests on are not: they are proved in the Lean kernel, in
+`lean/RKV/WirProofs.lean`, and `rkv.py audit` checks that they add no axiom
+beyond Lean's own three.
+
+| Theorem | What it rules out |
+|---|---|
+| `mergeReg_isClear` | a merge calling a register clear that one path leaves pending |
+| `mergeReg_pending` | the same fact stated the other way round |
+| `mergeReg_wf` | a merged count outside the lattice, which would void the above |
+| `waitReg_isClear` | a wait making a register pending |
+| `waitReg_wf` | a waited count outside the lattice |
+| `bumpReg_isClear` | an issued operation disturbing an unrelated register |
+| `bumpReg_wf` | a bumped count running past `clear` by counting |
+
+`mergeReg_isClear` is the load-bearing one. "Covered on every path" is the
+whole reading of the analysis, and it is correct only if the merge keeps a
+register pending whenever either path has it pending.
 
 ### Fuel
 

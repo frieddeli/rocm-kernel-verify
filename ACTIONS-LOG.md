@@ -179,3 +179,60 @@ The model is deliberately strict in three places, each recorded in
 `docs/specs.md`: writing a pending register counts as a use, a non-zero
 `lgkmcnt` wait covers nothing while mixed classes are outstanding, and a
 merge takes the stricter path.
+
+## 0.7.0 — a second checked target
+
+The README said the project targets gfx906 and gfx1100. Nothing in the
+repository was gfx1100, so half of that was a claim rather than a checked
+fact. `examples/splitk-rdna` makes it a fact: the same source at
+`--offload-arch=gfx1100`, with all five specs PASSing and CI checking it.
+
+Supporting it meant P0-5 needed a second wait-counter family, because which
+counter a store sits in depends on the target. I guessed gfx11 might have
+dropped `vscnt`, then compiled one kernel with a fence between two stores
+for four targets and read what came out:
+
+| Target | Store wait |
+|---|---|
+| gfx906 | `s_waitcnt vmcnt(0)` |
+| gfx1030 | `s_waitcnt_vscnt null, 0x0` |
+| gfx1100 | `s_waitcnt_vscnt null, 0x0` |
+| gfx1200 | neither |
+
+The guess was wrong, and the compile said so before it reached the model.
+gfx12 renames and splits the counters again, so it is refused.
+
+`tests/fixtures/store_counter_gfx9.s` and `store_counter_gfx10.s` hold the
+same four instructions under two target headers and must disagree: gfx9
+shares `vmcnt` with the store, so `vmcnt(1)` retires the load and the read
+is safe; gfx11 puts the store in `vscnt`, so the load is alone in `vmcnt`
+and `vmcnt(1)` lets it stay in flight. One sequence, one verdict each way.
+
+A bug this turned up: the parse loop reused the name `target` for a branch
+target, which overwrote the kernel's target before it reached the report.
+The family was still chosen correctly, since that happens before the loop,
+but every WIR recorded a label where its target belonged.
+
+## 0.7.0 — proofs in the Lean kernel
+
+Every verdict here is decided by `native_decide`. The argument that the
+analysis is sound lived in a comment: the merge keeps a register pending
+whenever either incoming path has it pending, so "covered on every path" is
+the right reading. `lean/RKV/WirProofs.lean` turns that comment into eight
+theorems, proved in the Lean kernel, depending on nothing but Lean's own
+three axioms.
+
+None of them decides a kernel's verdict. They are the reason a verdict means
+what the documentation says it means.
+
+`rkv.py audit` prints each theorem's axioms and fails if any has picked up
+`native_decide` or `sorryAx`. The suite checks the gate can fail: it appends
+such a theorem, confirms the audit rejects it and names the axiom, then puts
+both files back and checks they match byte for byte. A gate that cannot fail
+proves nothing.
+
+Writing the proofs needed two things from the code. `bump` and `applyWait`
+had their per-register steps inline, so there was nothing to state a theorem
+about; those are now `bumpReg` and `waitReg`, with behaviour unchanged. And
+`omega` does not know `Nat.min`, so the merge lemma goes through
+`simp only [Nat.min_def]` first, after `rw` failed to match the pattern.
