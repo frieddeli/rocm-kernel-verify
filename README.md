@@ -30,10 +30,24 @@ reaches the same barriers, in the same order. If one work item skips a
 barrier that another waits at, the workgroup hangs, and the dispatch hangs
 with it.
 
-A case file may ask for any of the three, or all of them. Each gets its own
+**P0-4, LDS accesses are ordered by a barrier.** No two wavefronts touch the
+same LDS byte between the same pair of barriers with a write among them. This
+is the race that makes a tiled kernel read the previous tile: it still runs,
+and it still gives a plausible answer.
+
+A case file may ask for any of the four, or all of them. Each gets its own
 verdict, and one may be proved while another is refused.
 
-The `examples/barrier-bug` kernel shows why that matters. It differs from
+`examples/splitk-race` is the same GEMM as `examples/splitk` with the
+trailing `__syncthreads()` deleted. It **passes P0-3, P0-1 and P0-2**. It
+fails P0-4:
+
+```
+p0_4  FAIL   ldsRace wg=(0,0,0) site=splitk_race.hip:66 wi=(64,0,0)
+             wave=1 other=wave0 epoch=1 lds=9 byte=2048 theOtherAccessWrote
+```
+
+The `examples/barrier-bug` kernel shows the same point for barriers. It differs from
 `examples/barrier` by one line. It **passes P0-3 and P0-1**, because its
 addresses are correct. It fails P0-2:
 
@@ -180,6 +194,7 @@ See `examples/splitk/case.json`. The fields are:
 | `spec.p0_3` | the buffer, base byte, element size and element count that must be covered |
 | `spec.p0_1` | ask for the bounds spec; it reads sizes from `buffers` |
 | `spec.p0_2` | ask for the barrier spec; it needs nothing else |
+| `spec.p0_4` | ask for the race spec; takes `wave_size` (64 on gfx906, 32 on RDNA) and `max_epochs` |
 | `fuel` | optional; how many blocks one work item may run. Default 100000. |
 
 Argument values are bound as constants before Lean sees them, so a case file
@@ -242,7 +257,7 @@ case files must each `FAIL` with the right finding.
 
 ## Status and roadmap
 
-Version 0.4. Three specs, four worked examples, one target family.
+Version 0.5. Four specs, five worked examples, one target family.
 
 Next, in order:
 

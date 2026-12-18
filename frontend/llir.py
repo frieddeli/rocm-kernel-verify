@@ -60,6 +60,8 @@ class Function:
     # Debug metadata, empty when the IR was built without line tables.
     dbg_line: dict[int, int] = field(default_factory=dict)
     source_file: str | None = None
+    # LDS (`addrspace(3)`) globals, by symbol, with their size in bytes.
+    lds: dict[str, int] = field(default_factory=dict)
 
     @property
     def entry(self) -> str:
@@ -239,7 +241,33 @@ def _ty_bytes(ty: str) -> int:
     m = re.match(r"^\[\s*(\d+)\s*x\s*(.+?)\s*\]$", ty)
     if m:
         return int(m.group(1)) * _ty_bytes(m.group(2))
+    # A vector, such as `<16 x float>`. The compiler emits these for a
+    # widened LDS access, so they have to be understood exactly.
+    m = re.match(r"^<\s*(\d+)\s*x\s*(.+?)\s*>$", ty)
+    if m:
+        return int(m.group(1)) * _ty_bytes(m.group(2))
     raise ParseError(f"unknown type width: {ty!r}")
+
+
+def _lead_type(text: str) -> str:
+    """The type at the start of `text`, keeping `[N x T]` and `<N x T>` whole.
+
+    A plain `split()` would cut `<16 x float>` at the first space and report
+    the width as `<16`, which is how a vector access came to be refused.
+    """
+    t = text.strip()
+    if t[:1] in ("<", "["):
+        close = ">" if t[0] == "<" else "]"
+        depth = 0
+        for i, ch in enumerate(t):
+            if ch == t[0]:
+                depth += 1
+            elif ch == close:
+                depth -= 1
+                if depth == 0:
+                    return t[:i + 1]
+        return t
+    return t.split()[0] if t.split() else t
 
 
 _BIN = {
@@ -421,8 +449,9 @@ def _parse_instr(text: str, lineno: int, block: str) -> Instr:
         vt = parts[0].split()
         pt = parts[1].split()
         instr.op = "store"
-        instr.attrs["value_ty"] = vt[0]
-        instr.attrs["bytes"] = _ty_bytes(vt[0])
+        vty = _lead_type(parts[0])
+        instr.attrs["value_ty"] = vty
+        instr.attrs["bytes"] = _ty_bytes(vty)
         mm = re.search(r"addrspace\((\d+)\)", parts[1])
         instr.attrs["addrspace"] = int(mm.group(1)) if mm else 0
         instr.args = [_operand(vt[-1]), _operand(pt[-1])]
@@ -432,7 +461,7 @@ def _parse_instr(text: str, lineno: int, block: str) -> Instr:
         parts = split_top(body[len("load"):].strip())
         instr.op = "load"
         if parts:
-            instr.attrs["value_ty"] = parts[0].split()[0]
+            instr.attrs["value_ty"] = _lead_type(parts[0])
         if len(parts) > 1:
             mm = re.search(r"addrspace\((\d+)\)", parts[1])
             instr.attrs["addrspace"] = int(mm.group(1)) if mm else 0
@@ -469,33 +498,92 @@ def _parse_instr(text: str, lineno: int, block: str) -> Instr:
 
 
 _DILOC = re.compile(
-    r"^!(\d+)\s*=\s*!DILocation\(\s*line:\s*(\d+)")
-_DIFILE = re.compile(r'^!\d+\s*=\s*!DIFile\(filename:\s*"([^"]*)"')
+    r"^!(\d+)\s*=\s*!DILocation\(\s*line:\s*(\d+)"
+    r"(?:.*?\bscope:\s*!(\d+))?")
 
 
 def _parse_debug(text: str) -> tuple[dict[int, int], str | None]:
-    """Read `!N = !DILocation(line: L, ...)` and the first DIFile name."""
-    lines_by_id: dict[int, int] = {}
+    """Map each `!DILocation` id to a line in the kernel's own source file.
+
+    A location that came from an inlined header carries that header's line
+    number, which would point at the wrong place. Each location is therefore
+    resolved to its own file, and only the kernel's own lines are kept.
+    """
+    files: dict[int, str] = {}
+    scope_file: dict[int, int] = {}
+    locs: list[tuple[int, int, int]] = []       # id, line, scope id
     fname: str | None = None
-    for s in text.splitlines():
-        s = s.strip()
-        if not s.startswith("!"):
+
+    for s_ in text.splitlines():
+        s_ = s_.strip()
+        if not s_.startswith("!"):
             continue
-        m = _DILOC.match(s)
-        if m:
-            lines_by_id[int(m.group(1))] = int(m.group(2))
+        mf = _DIFILE_ID.match(s_)
+        if mf:
+            fid, name = int(mf.group(1)), mf.group(2)
+            files[fid] = name
+            if fname is None:
+                fname = name
             continue
-        if fname is None:
-            mf = _DIFILE.match(s)
-            if mf:
-                fname = mf.group(1)
+        ms = _DISCOPE.match(s_)
+        if ms:
+            scope_file[int(ms.group(1))] = int(ms.group(2))
+            continue
+        ml = _DILOC.match(s_)
+        if ml:
+            scope = ml.group(3)
+            locs.append((int(ml.group(1)), int(ml.group(2)),
+                         int(scope) if scope else -1))
+
+    lines_by_id: dict[int, int] = {}
+    for lid, line, scope in locs:
+        fid = scope_file.get(scope)
+        if fid is None:
+            # No resolvable scope. Keep the line only when the module has
+            # one file, where it cannot be attributed to the wrong one.
+            if len(files) == 1:
+                lines_by_id[lid] = line
+            continue
+        if files.get(fid) == fname:
+            lines_by_id[lid] = line
     return lines_by_id, fname
+
+
+_DIFILE_ID = re.compile(r'^!(\d+)\s*=\s*!DIFile\(filename:\s*"([^"]*)"')
+# DISubprogram, DILexicalBlock and DILexicalBlockFile all name their file.
+_DISCOPE = re.compile(
+    r"^!(\d+)\s*=\s*(?:distinct\s+)?!DI(?:Subprogram|LexicalBlock"
+    r"|LexicalBlockFile)\(.*?\bfile:\s*!(\d+)")
+
+_LDS_GLOBAL = re.compile(
+    r"^(@[\w.$\-]+)\s*=\s.*?addrspace\(3\)\s+global\s+"
+    r"(\[[^\]]+\]|[\w.]+)")
+
+
+def _parse_lds(text: str) -> dict[str, int]:
+    """LDS globals, by symbol, with their size in bytes.
+
+    The compiler knows the size, so a case file never has to state it.
+    """
+    out: dict[str, int] = {}
+    for line in text.splitlines():
+        m = _LDS_GLOBAL.match(line.strip())
+        if not m:
+            continue
+        try:
+            out[m.group(1)] = _ty_bytes(m.group(2))
+        except ParseError:
+            # An LDS global whose width is not understood. Leave it out; a
+            # kernel that touches it is refused rather than guessed at.
+            continue
+    return out
 
 
 def parse_module(text: str) -> dict[str, Function]:
     """Parse every `define`d function body in an .ll file."""
     funcs: dict[str, Function] = {}
     dbg_line, src_file = _parse_debug(text)
+    lds = _parse_lds(text)
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -537,7 +625,7 @@ def parse_module(text: str) -> dict[str, Function]:
         _fix_entry_label(blocks, order)
         funcs[name] = Function(name=name, params=params, blocks=blocks,
                                order=order, dbg_line=dbg_line,
-                               source_file=src_file)
+                               source_file=src_file, lds=lds)
         i += 1
     return funcs
 

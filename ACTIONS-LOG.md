@@ -68,3 +68,33 @@ One parser gap fixed on the way: `zext nneg i32 %3 to i64`. The flag sits
 between the opcode and the type, and the cast pattern did not allow for it.
 
 62 tests pass. Still to build: the s_waitcnt spec, the host adapter.
+
+## 0.5.0 — spec P0-4, LDS accesses are ordered by a barrier
+
+The frontend now reads `addrspace(3)`. LDS globals become extra buffers,
+numbered after the kernel parameters and sized from the IR, so the existing
+address machinery carries them without change. Spec P0-1 covers LDS for free.
+
+The race check gives every access an epoch, which is the number of barriers
+the work item ran before it. Two wavefronts that touch one LDS byte in one
+epoch, with a write among them, race. Wavefront granularity, not work item:
+lanes of one wavefront run in lockstep, and kernels rely on that.
+
+`examples/splitk-race` is the release. It is the same GEMM with the trailing
+`__syncthreads()` deleted. It passes P0-3, P0-1 and P0-2. It fails P0-4.
+
+Three bugs found on the way:
+
+1. Line numbers pointed at the wrong file. A `!DILocation` inlined from a
+   ROCm header carries that header's line, and the frontend printed it
+   against the kernel's own file. One finding read `splitk_race.hip:679` for
+   an 82-line file. Each location is now resolved to its own file.
+2. A vector LDS access, `load <16 x float>`, was cut at the first space, so
+   the width read as `<16` and the kernel was refused. The buggy split-K
+   example vectorizes its LDS loads, so this showed up as a whole example
+   going UNDECIDED.
+3. An LDS access whose width could not be read raised a hard refusal instead
+   of a soft one, which took down all four specs rather than the race spec.
+
+All four specs PASS on the real 2161-line split-K GEMM, in about two minutes.
+Still to build: the host adapter.

@@ -78,6 +78,11 @@
     },
     "p0_2": {
       "note": "every work item of a workgroup runs the same barriers"
+    },
+    "p0_4": {
+      "wave_size": 64,
+      "max_epochs": 16,
+      "note": "no two wavefronts touch one LDS byte in one epoch with a write among them"
     }
   }
 }

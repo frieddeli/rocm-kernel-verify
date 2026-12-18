@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+A fourth spec, and the frontend now reads LDS.
+
+### Added
+- **Spec P0-4, LDS accesses are ordered by a barrier**
+  (`lean/RKV/Spec/Race.lean`). No two wavefronts may touch one LDS byte
+  between one pair of barriers with a write among them. Wavefront
+  granularity, because lanes run in lockstep.
+- The frontend reads `addrspace(3)`. LDS globals become extra buffers,
+  numbered after the kernel parameters, sized from the IR. Spec P0-1 now
+  covers LDS as well.
+- `examples/splitk-race`: the split-K GEMM with the trailing
+  `__syncthreads()` deleted. It passes P0-3, P0-1 and P0-2, and fails P0-4.
+- A fixture pair that shares LDS across two wavefronts, with and without a
+  barrier, so both directions are tested in seconds.
+- All four specs PASS on the real 2161-line split-K GEMM, in about two
+  minutes.
+
+### Fixed
+- **Line numbers pointed at the wrong file.** A `!DILocation` inlined from a
+  ROCm header carries that header's line, and the frontend printed it against
+  the kernel's own file. One finding read `splitk_race.hip:679` for an
+  82-line file. Each location is now resolved to its own file, and a foreign
+  line is dropped.
+- At -O2 the compiler drops the line table on about half the LDS accesses.
+  Those sites now fall back to the last line in the same block, marked `~`.
+
 ## 0.4.0 — unreleased
 
 A third spec. This one catches a hang.

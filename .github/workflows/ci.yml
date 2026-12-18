@@ -59,3 +59,10 @@ jobs:
             echo "the divergent barrier example did not FAIL"
             exit 1
           fi
+
+      - name: Racing split-K example must FAIL
+        run: |
+          if python3 rkv.py check --case examples/splitk-race/case.json; then
+            echo "the racing split-K example did not FAIL"
+            exit 1
+          fi

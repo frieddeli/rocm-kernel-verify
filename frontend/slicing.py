@@ -15,6 +15,8 @@ Derived from the design of facebookresearch/lean_kernel_verify (MIT).
 
 from __future__ import annotations
 
+import re
+
 from llir import Function, Instr
 
 MASK64 = (1 << 64) - 1
@@ -35,10 +37,23 @@ _ID_SYM = {"bx": "bx", "by": "by", "bz": "bz",
 _LOAD_TY_BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "float": 4,
                   "double": 8, "half": 2, "ptr": 8}
 
+_VECTOR_TY = re.compile(r"^<\s*(\d+)\s*x\s*(.+?)\s*>$")
+
+
+def _vector_bytes(ty: str) -> int | None:
+    """Width of a vector type, such as `<16 x float>`, else None."""
+    m = _VECTOR_TY.match(ty.strip())
+    if m is None:
+        return None
+    elem = _LOAD_TY_BYTES.get(m.group(2).strip())
+    return None if elem is None else int(m.group(1)) * elem
+
 
 def _ty_bytes_of(ins: Instr) -> int:
     ty = str(ins.attrs.get("value_ty", ""))
     b = _LOAD_TY_BYTES.get(ty)
+    if b is None:
+        b = _vector_bytes(ty)
     if b is None:
         raise Refusal(f"load of unknown width `{ty}`", ins.raw)
     return b
@@ -55,6 +70,16 @@ class Slicer:
         self.arg_names = arg_names
         self.param_of = {p.reg: p.idx for p in fn.params}
         self.ptr_params = {p.reg for p in fn.params if p.ty == "ptr"}
+        # LDS (`addrspace(3)`) globals become extra buffers, numbered after
+        # the kernel parameters. The compiler states their size, so a case
+        # file never has to.
+        self.lds_sizes: dict[str, int] = dict(fn.lds)
+        self.lds_buf: dict[str, int] = {}
+        self.lds_base = len(fn.params)
+        # LDS accesses that could not be sliced. These disable the race spec
+        # only: a missed access could hide a race, so it must not report PASS.
+        self.lds_refusals: list[dict] = []
+        self.kept_lds: set[int] = set()
         self.defs: dict[str, Instr] = {}
         for b in fn.blocks.values():
             for ins in b.instrs:
@@ -119,6 +144,13 @@ class Slicer:
                 continue
             if self._literal(cur) is not None:
                 continue
+            if cur in self.lds_sizes:
+                if cur not in self.lds_buf:
+                    self.lds_buf[cur] = self.lds_base + len(self.lds_buf)
+                self.needed.add(cur)
+                continue
+            if cur.startswith("@"):
+                raise Refusal(f"global {cur} is not an LDS buffer")
             if not cur.startswith("%"):
                 raise Refusal(f"operand {cur!r} is neither register nor literal")
             if cur in self.param_of:
@@ -260,10 +292,27 @@ class Slicer:
         site_of: dict[int, int] = {}
         seen_at: dict[str, int] = {}
 
+        # At -O2 the compiler drops the line table on about half of the LDS
+        # accesses. Fall back to the last line seen in the same block, and
+        # mark it with `~`, which reads as "at or just after this line".
+        approx: dict[int, int] = {}
+        for label in self.order:
+            last: int | None = None
+            for ins in fn.blocks[label].instrs:
+                ln = fn.line_of(ins)
+                if ln is not None:
+                    last = ln
+                elif last is not None:
+                    approx[id(ins)] = last
+
         def name_of(ins: Instr, tag: str) -> str:
             sline = fn.line_of(ins)
+            near = False
+            if sline is None:
+                sline = approx.get(id(ins))
+                near = sline is not None
             if src and sline:
-                key = f"{src}:{sline}"
+                key = f"{src}:{sline}" + ("~" if near else "")
                 n = seen_at.get(key, 0)
                 seen_at[key] = n + 1
                 return f"{key}#{n}"
@@ -280,6 +329,15 @@ class Slicer:
                     site_of[id(ins)] = len(site_names)
                     site_names.append(name_of(ins, "B"))
 
+        # LDS accesses, for the race spec. A refusal here blocks that spec
+        # only, because no other spec looks at LDS.
+        lds_acc: list[tuple[str, Instr]] = []
+        for label in self.order:
+            for ins in fn.blocks[label].instrs:
+                if ins.op in ("store", "load") \
+                        and ins.attrs.get("addrspace") == 3:
+                    lds_acc.append((label, ins))
+
         for label, ins in loads:
             if not ins.args:
                 self.load_refusals.append(
@@ -295,10 +353,39 @@ class Slicer:
             site_of[id(ins)] = len(site_names)
             site_names.append(name_of(ins, "L"))
 
+        for label, ins in lds_acc:
+            arg = ins.args[1] if ins.op == "store" else (
+                ins.args[0] if ins.args else None)
+            if arg is None:
+                self.lds_refusals.append(
+                    {"reason": "LDS access without an address",
+                     "where": ins.raw})
+                continue
+            try:
+                self.mark(arg)
+                # Work the width out now, inside the guard, so an access
+                # this tool cannot read blocks the race spec alone.
+                if ins.op == "store":
+                    int(ins.attrs["bytes"])
+                else:
+                    _ty_bytes_of(ins)
+            except (Refusal, KeyError, ValueError) as r:
+                reason = r.reason if isinstance(r, Refusal) else \
+                    f"LDS access of unknown width: {r}"
+                where = (r.where if isinstance(r, Refusal) else None) \
+                    or ins.raw
+                self.lds_refusals.append({"reason": reason, "where": where})
+                continue
+            self.kept_lds.add(id(ins))
+            site_of[id(ins)] = len(site_names)
+            site_names.append(name_of(ins, "S"))
+
         # 2. Give every needed value a register index. Parameters come first,
-        #    so the case file can bind them by position.
+        #    so the case file can bind them by position. LDS buffers follow.
         for p in fn.params:
             self.reg_index[p.reg] = len(self.reg_index)
+        for sym in self.lds_buf:
+            self.reg_index[sym] = len(self.reg_index)
         for label in self.order:
             for ins in fn.blocks[label].instrs:
                 if ins.dst and ins.dst in self.needed \
@@ -324,6 +411,18 @@ class Slicer:
                 if ins.op == "barrier":
                     steps.append({"op": "barrier",
                                   "site": site_of[id(ins)]})
+                    continue
+                if ins.op in ("store", "load") \
+                        and ins.attrs.get("addrspace") == 3:
+                    if id(ins) in self.kept_lds:
+                        is_st = ins.op == "store"
+                        steps.append({
+                            "op": "ldsStore" if is_st else "ldsLoad",
+                            "site": site_of[id(ins)],
+                            "ptr": self.opd(ins.args[1] if is_st
+                                            else ins.args[0]),
+                            "bytes": int(ins.attrs["bytes"]) if is_st
+                            else _ty_bytes_of(ins)})
                     continue
                 if ins.op == "load" and id(ins) in self.kept_loads:
                     steps.append({"op": "load", "site": site_of[id(ins)],
@@ -355,6 +454,11 @@ class Slicer:
             "n_loads": len(self.kept_loads),
             "n_barriers": sum(1 for b in fn.blocks.values()
                               for i in b.instrs if i.op == "barrier"),
+            "lds": [{"sym": sym, "reg": self.reg_index[sym], "buf": buf,
+                     "bytes": self.lds_sizes[sym]}
+                    for sym, buf in self.lds_buf.items()],
+            "n_lds": len(self.kept_lds),
+            "lds_refusals": self.lds_refusals,
         }
 
 
@@ -372,5 +476,5 @@ def build_kir(fn: Function, arg_names: dict[int, str],
             "nregs": 0, "entry": 0, "params": [], "blocks": [], "sites": [],
             "refusals": [{"reason": r.reason, "where": r.where}],
             "load_refusals": [], "n_stores": 0, "n_loads": 0,
-            "n_barriers": 0,
+            "n_barriers": 0, "lds": [], "n_lds": 0, "lds_refusals": [],
         }

@@ -36,9 +36,10 @@ import slicing as slicer  # noqa: E402
 LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
 MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
-           "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean"]
+           "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
+           "RKV/Spec/Race.lean"]
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -151,11 +152,13 @@ SPEC_THEOREM = {
     "p0_3": "p0_3_coverage_exactly_once",
     "p0_1": "p0_1_accesses_in_bounds",
     "p0_2": "p0_2_barriers_agree",
+    "p0_4": "p0_4_lds_race_free",
 }
 SPEC_TITLE = {
     "p0_3": "P0-3 output coverage exactly once",
     "p0_1": "P0-1 global accesses in bounds",
     "p0_2": "P0-2 barriers agree across a workgroup",
+    "p0_4": "P0-4 LDS accesses are ordered by a barrier",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -209,7 +212,8 @@ def _classify(r: subprocess.CompletedProcess,
 def cmd_check(args) -> int:
     case_path = pathlib.Path(args.case)
     case = load_case(case_path)
-    wanted = [k for k in ("p0_3", "p0_1", "p0_2") if k in case["spec"]]
+    wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4")
+              if k in case["spec"]]
     if not wanted:
         print(f"{ERROR}: the case file requests no known spec")
         return 1
@@ -242,6 +246,13 @@ def cmd_check(args) -> int:
     # A refused load address blocks the bounds spec only. The coverage spec
     # never looks at a load, so it still runs.
     blocked: dict[str, dict] = {}
+    if "p0_4" in wanted and kir.get("lds_refusals"):
+        blocked["p0_4"] = {
+            "verdict": UNDECIDED, "title": SPEC_TITLE["p0_4"],
+            "notes": [f"the slicer refused "
+                      f"{len(kir['lds_refusals'])} LDS address(es): "
+                      f"{kir['lds_refusals'][0]['reason']}"]}
+        wanted = [w for w in wanted if w != "p0_4"]
     if "p0_1" in wanted and kir.get("load_refusals"):
         blocked["p0_1"] = {
             "verdict": UNDECIDED, "title": SPEC_TITLE["p0_1"],
@@ -346,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--json", action="store_true")
     c.add_argument("-v", "--verbose", action="store_true")
     c.set_defaults(func=cmd_check)
+
 
     args = ap.parse_args(argv)
     try:

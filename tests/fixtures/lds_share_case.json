@@ -1,0 +1,47 @@
+{
+  "case": "lds-shared-with-a-barrier",
+  "kernel": "lds_share",
+  "target": "gfx906",
+  "source": "tests/fixtures/lds_share.ll",
+  "ir": "tests/fixtures/lds_share.ll",
+  "args": [
+    "dst",
+    "src"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      128,
+      1,
+      1
+    ]
+  },
+  "values": {},
+  "buffers": {
+    "dst": {
+      "bytes": 512
+    },
+    "src": {
+      "bytes": 512
+    }
+  },
+  "spec": {
+    "p0_3": {
+      "buffer": "dst",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 128
+    },
+    "p0_1": {},
+    "p0_2": {},
+    "p0_4": {
+      "wave_size": 64,
+      "max_epochs": 4,
+      "note": "the barrier orders the two wavefronts"
+    }
+  }
+}

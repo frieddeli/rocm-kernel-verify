@@ -43,7 +43,9 @@ inductive Step where
   | store   (site : Nat) (ptr : Opd) (bytes : Nat)
   | load    (site : Nat) (ptr : Opd) (bytes : Nat)
   /-- `s_barrier`: a workgroup-wide rendezvous. -/
-  | barrier (site : Nat)
+  | barrier  (site : Nat)
+  | ldsStore (site : Nat) (ptr : Opd) (bytes : Nat)
+  | ldsLoad  (site : Nat) (ptr : Opd) (bytes : Nat)
   deriving Repr, Inhabited
 
 structure Phi where
@@ -75,8 +77,18 @@ structure Kernel where
   deriving Repr, Inhabited
 
 inductive EvKind where
-  | store | load | barrier
+  | store | load | barrier | ldsStore | ldsLoad
   deriving Repr, Inhabited, DecidableEq
+
+/-- An LDS access, of either direction. -/
+@[inline] def EvKind.isLds : EvKind → Bool
+  | .ldsStore | .ldsLoad => true
+  | _ => false
+
+/-- An access that writes, in either memory space. -/
+@[inline] def EvKind.writes : EvKind → Bool
+  | .store | .ldsStore => true
+  | _ => false
 
 /-- One observable action that actually ran. -/
 structure Event where
@@ -166,6 +178,16 @@ def runStep (c : Ctx) (blk : Nat) (st : St) : Step → Except Err St
                  ev := st.ev.push ⟨.load, site, p.buf - 1, p.v, bytes⟩ }
   | .barrier site =>
       .ok { st with ev := st.ev.push ⟨.barrier, site, 0, 0, 0⟩ }
+  | .ldsStore site ptr bytes =>
+      let p := rd st.regs ptr
+      if p.buf == 0 then .error (.storeToInteger site)
+      else .ok { st with
+                 ev := st.ev.push ⟨.ldsStore, site, p.buf - 1, p.v, bytes⟩ }
+  | .ldsLoad site ptr bytes =>
+      let p := rd st.regs ptr
+      if p.buf == 0 then .error (.storeToInteger site)
+      else .ok { st with
+                 ev := st.ev.push ⟨.ldsLoad, site, p.buf - 1, p.v, bytes⟩ }
 
 /-- Run one block. Returns the next state, or the events when the kernel
     returned. -/

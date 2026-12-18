@@ -47,6 +47,9 @@ def _step(s: dict) -> str:
                 f"{int(s['bytes'])}")
     if op == "barrier":
         return f".barrier {int(s['site'])}"
+    if op in ("ldsStore", "ldsLoad"):
+        return (f".{op} {int(s['site'])} {_opd(s['ptr'])} "
+                f"{int(s['bytes'])}")
     dst = int(s["dst"])
     if op == "sym":
         sym = _SYM.get(s["sym"])
@@ -105,6 +108,8 @@ def _block(b: dict) -> list[str]:
 def _init(kir: dict, case: dict) -> str:
     values = case["values"]
     out = []
+    for g in kir.get("lds", []):
+        out.append(f"({int(g['reg'])}, ⟨{int(g['buf']) + 1}, 0⟩)")
     for p in kir["params"]:
         if p["is_ptr"]:
             out.append(f"({int(p['reg'])}, ⟨{int(p['index']) + 1}, 0⟩)")
@@ -126,6 +131,25 @@ def _buffer_index(kir: dict, name: str) -> int:
     raise EmitError(f"the kernel has no argument named {name!r}")
 
 
+# gfx906 and gfx90a run 64 lanes to a wavefront. RDNA defaults to 32.
+_DEFAULT_WAVE = 64
+
+
+def _lds_starts(kir: dict, case: dict) -> str:
+    """Where each buffer starts in one flat LDS byte space."""
+    n = len(kir["params"]) + len(kir.get("lds", []))
+    starts = [0] * n
+    at = 0
+    for g in kir.get("lds", []):
+        starts[int(g["buf"])] = at
+        at += int(g["bytes"])
+    return ", ".join(str(x) for x in starts)
+
+
+def _lds_total(kir: dict) -> int:
+    return sum(int(g["bytes"]) for g in kir.get("lds", [])) or 1
+
+
 def _buf_sizes(kir: dict, case: dict) -> str:
     """Buffer size in bytes, indexed by kernel parameter position."""
     buffers = case.get("buffers", {})
@@ -140,6 +164,9 @@ def _buf_sizes(kir: dict, case: dict) -> str:
                 f"spec p0_1 needs a size for buffer {p['name']!r}; "
                 f"add it under \"buffers\" in the case file")
         out.append(str(int(b["bytes"])))
+    # LDS buffers follow the parameters, and the compiler states their size.
+    for g in kir.get("lds", []):
+        out.append(str(int(g["bytes"])))
     return ", ".join(out)
 
 
@@ -152,7 +179,11 @@ def emit(kir: dict, case: dict, module: str = "Case",
     want3 = "p0_3" in asked
     want1 = "p0_1" in asked
     want2 = "p0_2" in asked
-    if not (want3 or want1 or want2):
+    want4 = "p0_4" in asked
+    if want4 and kir.get("lds_refusals"):
+        raise EmitError(
+            "cannot emit spec p0_4: the slicer refused an LDS address")
+    if not (want3 or want1 or want2 or want4):
         raise EmitError("the case file requests no spec")
     if want1 and kir.get("load_refusals"):
         raise EmitError(
@@ -184,6 +215,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
         "import RKV.Spec.Coverage",
         "import RKV.Spec.Bounds",
         "import RKV.Spec.Barrier",
+        "import RKV.Spec.Race",
         "",
         f"namespace RKV.{module}",
         "",
@@ -248,6 +280,31 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "barriers kernel launch fuel",
             "",
         ]
+    if want4:
+        spec4 = case["spec"]["p0_4"] or {}
+        wave = int(spec4.get("wave_size", _DEFAULT_WAVE))
+        epochs = int(spec4.get("max_epochs", 16))
+        if wave <= 0:
+            raise EmitError("wave_size must be positive")
+        lines += [
+            "/-- Lanes of one wavefront run in lockstep, so they are one "
+            "unit. -/",
+            f"def waveSize : Nat := {wave}",
+            "",
+            "/-- Room for this many barriers per work item, plus one. -/",
+            f"def maxEpochs : Nat := {epochs}",
+            "",
+            "/-- Where each LDS buffer sits in one flat byte space. -/",
+            "def ldsMap : LdsMap :=",
+            f"  {{ starts := #[{_lds_starts(kir, case)}]",
+            "  , sizes  := bufSizes",
+            f"  , total  := {_lds_total(kir)} }}",
+            "",
+            "/-- Spec P0-4: the first finding, or `none` when it holds. -/",
+            "def verdict4 : Option RaceFinding :=",
+            "  races kernel launch ldsMap waveSize maxEpochs fuel",
+            "",
+        ]
 
     # Every `#eval` runs before any theorem, so a failing proof still leaves
     # the counterexamples of the other specs in the output.
@@ -259,6 +316,9 @@ def emit(kir: dict, case: dict, module: str = "Case",
     if want2:
         lines.append(
             '#eval IO.println ("RKV p0_2 " ++ barrierBriefOf verdict2)')
+    if want4:
+        lines.append(
+            '#eval IO.println ("RKV p0_4 " ++ raceBriefOf verdict4)')
     lines.append("")
 
     if want3:
@@ -285,11 +345,23 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "  native_decide",
             "",
         ]
+    if want4:
+        lines += [
+            "/-- No two wavefronts touch one LDS byte in one epoch with a "
+            "write among them. -/",
+            "theorem p0_4_lds_race_free :",
+            "    ldsRaceFree kernel launch ldsMap waveSize maxEpochs fuel "
+            "= true := by",
+            "  native_decide",
+            "",
+        ]
     if want3:
         lines.append("#print axioms p0_3_coverage_exactly_once")
     if want1:
         lines.append("#print axioms p0_1_accesses_in_bounds")
     if want2:
         lines.append("#print axioms p0_2_barriers_agree")
+    if want4:
+        lines.append("#print axioms p0_4_lds_race_free")
     lines += ["", f"end RKV.{module}", ""]
     return "\n".join(lines)

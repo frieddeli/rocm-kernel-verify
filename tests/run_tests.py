@@ -34,6 +34,9 @@ LOAD_CASE = FIX / "load_addr_case.json"
 SPLIT_CASE = FIX / "load_from_load_case.json"
 BARRIER_CASE = ROOT / "examples/barrier/case.json"
 BARRIER_BUG_CASE = ROOT / "examples/barrier-bug/case.json"
+LDS_SHARE_CASE = FIX / "lds_share_case.json"
+LDS_RACE_CASE = FIX / "lds_race_case.json"
+SPLITK_RACE_CASE = ROOT / "examples/splitk-race/case.json"
 ARGS = {0: "A", 1: "B", 2: "dst", 3: "M", 4: "N", 5: "K", 6: "ldd",
         7: "kt_per", 8: "dst_z_stride"}
 
@@ -79,6 +82,10 @@ def mutate(base: pathlib.Path, **changes) -> pathlib.Path:
             node = node[p]
         node[parts[-1]] = value
     c["case"] = "mutated-" + "-".join(changes)
+    # The race spec costs about two minutes on this kernel. Drop it unless
+    # this mutation is itself about the race spec, so the suite stays usable.
+    if not any(d.startswith("spec.p0_4") for d in changes):
+        c["spec"].pop("p0_4", None)
     out = pathlib.Path(tempfile.mkdtemp()) / "case.json"
     out.write_text(json.dumps(c))
     return out
@@ -124,10 +131,14 @@ def test_slicer() -> None:
     check("control flow kept whole", len(k["blocks"]) == 40,
           str(len(k["blocks"])))
     steps = sum(len(b["steps"]) for b in k["blocks"])
-    check("slice is far smaller than the IR", steps < 300, str(steps))
-    check("site ids carry the source line",
-          all("splitk.hip:" in s for s in k["sites"]))
-    check("20 sites in all", len(k["sites"]) == 20, str(len(k["sites"])))
+    check("slice is far smaller than the IR", steps < 1000, str(steps))
+    named = [x for x in k["sites"] if "splitk.hip:" in x]
+    check("every site id names a line",
+          all("splitk.hip:" in x or x.startswith("ir:") for x in k["sites"]))
+    check("nearly every site id names a source line",
+          len(named) >= len(k["sites"]) - 4,
+          f"{len(named)} of {len(k['sites'])}")
+    check("278 sites in all", len(k["sites"]) == 278, str(len(k["sites"])))
     check("every block has a terminator",
           all(b["term"]["t"] in ("ret", "jmp", "br") for b in k["blocks"]))
     check("parameters are registers 0..n",
@@ -155,10 +166,16 @@ def test_slicer() -> None:
     check("global loads are recorded", k["n_loads"] == 2, str(k["n_loads"]))
     check("barriers are recorded", k["n_barriers"] == 2,
           str(k["n_barriers"]))
-    check("stores, loads and barriers all get sites",
-          len(k["sites"]) == k["n_stores"] + k["n_loads"] + k["n_barriers"],
+    check("LDS buffers are found and sized",
+          [g["bytes"] for g in k["lds"]] == [8192, 8192], json.dumps(k["lds"]))
+    check("LDS accesses are recorded", k["n_lds"] == 258, str(k["n_lds"]))
+    check("no LDS address was refused", not k["lds_refusals"],
+          json.dumps(k["lds_refusals"]))
+    check("every access and barrier gets a site",
+          len(k["sites"]) == k["n_stores"] + k["n_loads"] + k["n_barriers"]
+          + k["n_lds"],
           f"{len(k['sites'])} != {k['n_stores']}+{k['n_loads']}"
-          f"+{k['n_barriers']}")
+          f"+{k['n_barriers']}+{k['n_lds']}")
 
     # A refused load address must not poison the store slice.
     ks = kir_of(FIX / "load_from_load.ll", "load_from_load",
@@ -292,6 +309,30 @@ def test_barriers() -> None:
           sv(r, "p0_1") == "PASS", sv(r, "p0_1"))
 
 
+def test_races() -> None:
+    print("spec P0-4 (Lean)")
+    r = run_rkv(LDS_SHARE_CASE, "R0")
+    check("LDS shared across wavefronts with a barrier passes P0-4",
+          sv(r, "p0_4") == "PASS", f"{sv(r,'p0_4')} {r.get('notes')}")
+
+    r = run_rkv(LDS_RACE_CASE, "R1")
+    check("the same kernel without the barrier FAILs P0-4",
+          sv(r, "p0_4") == "FAIL", f"{sv(r,'p0_4')} {r.get('notes')}")
+    check("the finding names the two wavefronts and the byte",
+          any("ldsRace" in n and "wave=" in n and "byte=" in n
+              for n in r.get("notes", [])), str(r.get("notes")))
+    # The other three specs cannot see a race.
+    check("coverage still passes on the racing kernel",
+          sv(r, "p0_3") == "PASS", sv(r, "p0_3"))
+    check("barriers still agree on the racing kernel",
+          sv(r, "p0_2") == "PASS", sv(r, "p0_2"))
+
+    # One whole wavefront, so every access is intra-wave and none can race.
+    r = run_rkv(mutate(LDS_RACE_CASE, **{"spec.p0_4.wave_size": 128}), "R2")
+    check("one wavefront cannot race itself", sv(r, "p0_4") == "PASS",
+          f"{sv(r,'p0_4')} {r.get('notes')}")
+
+
 def test_negatives() -> None:
     print("negative cases (Lean)")
     cases = [
@@ -328,6 +369,7 @@ def main() -> int:
         test_end_to_end()
         test_bounds()
         test_barriers()
+        test_races()
         test_negatives()
 
     print()

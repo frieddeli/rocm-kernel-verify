@@ -93,6 +93,46 @@ questions.
 first work item of its workgroup. It says nothing about barriers across
 workgroups, because there is no such rendezvous.
 
+## P0-4: LDS accesses are ordered by a barrier
+
+**Claim.** For the launch and the argument values of the case file, no two
+wavefronts touch the same LDS byte between the same pair of barriers with a
+write among them.
+
+**The check.** Give every access an epoch: the number of barriers the work
+item ran before it. Two accesses to one LDS byte, in one epoch, from two
+different wavefronts, race when at least one of them writes.
+
+**Inputs.** A launch geometry, a `wave_size`, and `max_epochs`, which is how
+many barriers one work item may run. The LDS sizes come from the IR, because
+the compiler states them; a case file never has to.
+
+**Findings.**
+
+| Finding | Meaning |
+|---|---|
+| `race wg site c wave other epoch buf off isWrite` | two wavefronts, one byte, one epoch, one write |
+| `outsideLds site c buf off bytes` | the access left the LDS the compiler declared |
+| `tooManyEpochs c epochs` | the kernel ran more barriers than `max_epochs` allows |
+| `runtime c e` | the interpreter could not finish this work item |
+
+**Why wavefronts and not work items.** Lanes of one wavefront run in
+lockstep, so a write by one lane is visible to the others at the next
+instruction, with no barrier. Kernels rely on that. Counting at wavefront
+granularity therefore matches the hardware, and it does not bury a correct
+kernel in findings.
+
+**The limit that comes with it.** This spec says nothing about two lanes of
+one wavefront. The hardware orders those accesses, but the compiler still has
+to be told not to reorder them itself, with
+`__builtin_amdgcn_wave_barrier()` or a volatile access. Set `wave_size` to 1
+to check at work-item granularity instead, and expect findings on code that
+is correct on real hardware.
+
+**Cost.** The spec runs every work item of every workgroup and touches every
+byte of every LDS access. On the 128x128x256 split-K example, that is about
+two minutes.
+
 ## Specs not yet implemented
 
 ### P0-2 (the LKV form): trip-count agreement between roles
