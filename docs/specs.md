@@ -139,30 +139,138 @@ kernel whose barriers diverge, says less than it appears to.
 byte of every LDS access. On the 128x128x256 split-K example, that is about
 two minutes.
 
-## Specs considered and not built
+## P0-5: every use is covered by an `s_waitcnt`
 
-### `s_waitcnt` ordering: why it is not a spec here
+**Claim.** No register is read before a wait covers the memory operation
+that fills it, on any path through the kernel.
 
-An earlier plan listed an `s_waitcnt` spec to replace LKV's mbarrier specs.
-It was dropped, for a reason worth stating.
+**Inputs.** The kernel's **ISA**, not its LLVM IR. Nothing else: no launch,
+no argument values, no buffer sizes.
 
-`s_waitcnt` is not in the LLVM IR. The backend inserts it, in the
-`SIInsertWaitcnts` pass, long after the point this tool reads. At
-`--cuda-device-only -S -emit-llvm` there is nothing to check. A spec would
-either have to read ISA, which means trusting a second toolchain stage, or
-guess, which this tool does not do.
+**Findings.**
 
-The question `s_waitcnt` answers on real hardware is whether data is waited
-for before it is reused. At IR level that same question is the one P0-4 asks:
-is an LDS write ordered against another wavefront's read. So P0-4 covers the
-ground, at the level where the evidence actually exists.
+| Finding | Meaning |
+|---|---|
+| `uncoveredUse site reg counters` | `reg` is read while a load may still be in flight to it |
+| `notSettled rounds` | the fixpoint did not settle in `fuel` rounds; `UNDECIDED`, never `FAIL` |
+| `badBlock n` | a block names a successor the graph does not hold |
 
-P0-2 covers the rest of LKV's hang specs: a divergent barrier, which is what
-LKV's role trip-count spec (P0-2) and named-barrier spec (P0-6) are both
-about on hardware that has roles and named barriers. AMD has neither, and it
-has one workgroup barrier, so one spec answers both.
+### Why this spec reads a different file
 
-### Dropped from LKV
+`s_waitcnt` is **not in the LLVM IR**. The backend inserts it, in the
+`SIInsertWaitcnts` pass, long after the point the other four specs read. At
+`--cuda-device-only -S -emit-llvm` there is nothing to check.
 
-`P1-1` (TMEM reuse) and `P1-3` (async-proxy fences) have no AMD counterpart.
-There is no TMEM and no async proxy.
+So this spec reads the assembly the same compiler emits one stage later,
+from the same command with `-emit-llvm` dropped. The case file names it in
+its `isa` field. `examples/waitcnt-bug` shows why this is not optional: a
+kernel whose LLVM IR is byte for byte correct, and whose assembly reads a
+register one operation too early. The four IR specs all pass it. P0-5 fails
+it.
+
+### This is the only spec that is not per-input
+
+The other four answer a question about one launch with one set of argument
+values. This one is a property of the code: it holds for every launch, every
+work item and every argument, because the wait counters do not depend on
+data. It is the strongest result the tool produces, and the cheapest: about
+two seconds on the split-K kernel, against two minutes for P0-4.
+
+### The model
+
+A memory operation issues and completes later. Nothing stalls the
+instruction that reads its destination; `s_waitcnt` is the only thing that
+makes the wait happen. Read too early and the kernel gets whatever was in
+the register before, with no fault and no warning.
+
+`s_waitcnt vmcnt(N)` blocks until at most N vector-memory operations are
+outstanding. They retire in the order they were issued, so every operation
+but the newest N has landed. A register filled by a load is therefore safe
+once a wait names a count no larger than the number of operations issued
+after that load. The analysis tracks exactly that number per register, and
+the same for `lgkmcnt`.
+
+Three points where the model is deliberately strict:
+
+- **Writing a pending register counts as a use.** Overwriting a register
+  that an outstanding load will later land in loses the write. It needs the
+  same wait, so every register an instruction names is treated as read.
+- **Mixed `lgkmcnt` classes make a non-zero wait say nothing.** LDS and
+  scalar-memory operations may return out of order with respect to each
+  other, so only `lgkmcnt(0)` orders them. If an operation of a different
+  class was issued after a pending load, nothing short of `lgkmcnt(0)`
+  clears it.
+- **A merge takes the stricter path.** A register is covered only if it is
+  covered on every path that reaches the use, so a wait on one arm of a
+  branch does not excuse the other.
+- **Two queues writing one register need a wait.** A load landing where
+  another load is still on its way, from the other counter or from a
+  different `lgkm` class, leaves either result behind. Two loads in the
+  *same* queue are fine, because they retire in order.
+
+`flat_*` operations count on both counters, and need both waited.
+
+### gfx9 only
+
+The model is gfx9's: two counters, with stores counted in `vmcnt`. On gfx10
+and later a store counts in a separate `vscnt` instead. Reading such a file
+with this model would count stores into `vmcnt`, which makes every wait look
+as though it covered more than it did, and that turns a missing wait into a
+PASS.
+
+So the frontend reads the `.amdgcn_target` directive and refuses anything
+that is not gfx9, and refuses a file that states no target at all. The
+result is `UNDECIDED`. A wrong PASS is the one answer this tool must never
+give.
+
+**Not modelled: `expcnt`.** That counter orders a *source* register against
+reuse, which is a write-after-read hazard rather than the read-after-write
+one this spec asks about. A kernel that gets `expcnt` wrong is not caught
+here.
+
+**What a PASS means.** For this assembly, no path reads a register before a
+wait covers it. It says nothing about the four questions the IR specs ask,
+and nothing about assembly this compiler did not produce.
+
+### Fuel
+
+The analysis iterates the block graph until nothing changes. `spec.p0_5.fuel`
+caps the rounds, and defaults to 200. A kernel whose hazard crosses a back
+edge needs at least two, because the pending state has to travel the back
+edge before the use at the top of the body looks wrong.
+
+Running out of rounds is `UNDECIDED`, never `FAIL`. The graph and the
+lattice are both finite, so a fixpoint that does not settle needs more
+rounds; it does not mean the kernel is wrong. `tests/fixtures/loop_carried.s`
+is the case: one round reports `UNDECIDED`, two report the hazard.
+
+### Where the hazard is real
+
+`SIInsertWaitcnts` gets wait counts right, so a compiled kernel normally
+passes. The spec earns its keep in three places:
+
+- hand-written assembly;
+- inline `asm` in HIP, where the programmer owns the wait;
+- a compiler or backend patch under test.
+
+Point `isa` at any `.s` file for the named kernel. The tool does not care
+where it came from.
+
+## How the specs map onto LKV's
+
+LKV targets NVIDIA. Seven of its specs become four here: two collapse into
+one, because AMD has one workgroup barrier and no warp roles, and two have
+no AMD counterpart at all. P0-4 is new.
+
+| LKV | Here | Why |
+|---|---|---|
+| P0-3 output coverage | P0-3, unchanged | the question is the same on any GPU |
+| P0-1 bounds | P0-1, unchanged | the same |
+| P0-2 role trip counts | P0-2 | AMD has no warp roles |
+| P0-6 named barriers | P0-2 | AMD has one workgroup barrier, so one spec answers both |
+| mbarrier ordering | P0-5 | AMD orders memory with wait counters, not mbarrier |
+| P1-1 TMEM reuse | none | there is no TMEM |
+| P1-3 async-proxy fences | none | there is no async proxy |
+
+P0-4 has no LKV counterpart. LDS races between wavefronts are an AMD
+question, and on this hardware they are a common one.

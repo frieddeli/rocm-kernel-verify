@@ -1,5 +1,82 @@
 # Changelog
 
+## 0.7.0 — unreleased
+
+Spec P0-5, the last item on the roadmap. The tool now reads the ISA as well
+as the LLVM IR.
+
+### Added
+- **Spec P0-5, "every use is covered by an `s_waitcnt`".** No register is
+  read before a wait covers the memory operation that fills it, on any path
+  through the kernel. A load read too early returns whatever was in the
+  register before, with no fault and no warning.
+- `frontend/isa.py`, a strict gfx9 assembly parser, and WIR, the contract it
+  emits. `docs/wir.md` records the contract.
+- `lean/RKV/Wir.lean`, the wait-counter model, and
+  `lean/RKV/Spec/Waitcnt.lean`, a forward fixpoint over the control-flow
+  graph. A register counts as covered only when it is covered on every path
+  that reaches the use.
+- `examples/waitcnt-bug`, whose HIP source and LLVM IR are byte for byte the
+  same as `examples/barrier`. One line of its assembly differs:
+  `lgkmcnt(0)` weakened to `lgkmcnt(1)`. All four IR specs pass it. P0-5
+  fails it, naming the register and the counter. The example states plainly
+  that the assembly is hand-edited, and why.
+- An `isa` field in the case file, and the assembly for three examples.
+- 134 tests, up from 83.
+
+### Fixed
+- `check --json` was not parseable when the Lean library had to build first.
+  `cmd_build` printed its progress to stdout, ahead of the report. Progress
+  now goes to stderr, and stdout carries the result alone. Found by writing
+  the CI step that reads the report back.
+
+### Why this spec reads a different file
+`s_waitcnt` is not in the LLVM IR. The backend inserts it, in
+`SIInsertWaitcnts`, long after the point the other four specs read. The
+0.5.0 notes said this ruled the spec out. That was wrong: it rules out one
+input, not the spec. The instruction is in the assembly the same compiler
+emits one stage later, from the same command with `-emit-llvm` dropped.
+`docs/specs.md` previously carried a section arguing the spec could not
+exist. It now carries the spec.
+
+### Note on what P0-5 proves
+It is the only spec here that is not per-input. The other four answer a
+question about one launch with one set of argument values. This one is a
+property of the code: it holds for every launch, every work item and every
+argument, because wait counters do not depend on data. It is also the
+cheapest, at about two seconds on the split-K kernel against two minutes for
+P0-4.
+
+### Soundness
+Two gaps were found by attacking the model rather than the examples, and
+both are closed:
+- A load landing in a register that another load, on the *other* counter,
+  is still on its way to. The two retire independently, so the register may
+  hold either result. The first model dropped the pending state silently,
+  which would have been a PASS. It is now a finding.
+- A non-gfx9 ISA. On gfx10 and later a store counts in `vscnt`, not
+  `vmcnt`. Counting stores into `vmcnt` makes every wait look as though it
+  covered more than it did, so a missing wait would have read as a PASS.
+  The frontend now reads `.amdgcn_target` and refuses anything but gfx9, and
+  refuses a file that states no target.
+
+### Changed
+- A fixpoint that runs out of rounds is `UNDECIDED`, not `FAIL`. The graph
+  and the lattice are both finite, so not settling means the budget was too
+  small, never that the kernel is wrong. Blaming the kernel for the tool's
+  budget would be the wrong answer.
+- A case file that asks for `p0_5` alone no longer needs `ir`, `args`,
+  `launch` or `values`. The spec answers for every launch, so demanding one
+  was wrong.
+
+### Known limits
+- `expcnt` is not modelled. It orders a source register against reuse, a
+  write-after-read hazard, which is not the hazard this spec asks about.
+- A non-zero `lgkmcnt` wait is treated as covering nothing when operations of
+  mixed classes are outstanding, because those may return out of order. This
+  is the conservative reading, and it matches the obligation the compiler
+  itself has.
+
 ## 0.6.0 — unreleased
 
 A case file can now be captured from a running application.

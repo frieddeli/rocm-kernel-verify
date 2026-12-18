@@ -5,6 +5,7 @@ lean/.build/
 
 # Generated per-case Lean files
 **/Case.lean
+**/Wait.lean
 **/*.generated.lean
 
 # Python

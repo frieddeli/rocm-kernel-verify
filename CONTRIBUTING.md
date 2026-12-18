@@ -27,7 +27,11 @@ the work, not waste.
 1. Write the Lean spec in `lean/RKV/Spec/`, with a `Finding` case per way it
    can be violated.
 2. Extend KIR only if the spec needs more than the current sites. Keep the
-   change additive and bump `kir_version`.
+   change additive and bump `kir_version`. If the question cannot be answered
+   from the LLVM IR at all, say so in the spec document and read the stage
+   that does hold the evidence, as P0-5 reads the ISA through
+   `frontend/isa.py` and WIR. Do not answer a question the input cannot
+   support.
 3. Add one worked example that passes and one that fails, each with a real
    `.ll` file from a real compiler.
 4. Document the spec in `docs/specs.md`, including what a PASS does not mean.
@@ -38,6 +42,15 @@ Extend `frontend/llir.py` to parse the instruction, then
 `frontend/slicing.py` to translate it. Add a fixture under `tests/fixtures/`.
 If the instruction can appear in an address but cannot be modelled exactly,
 add it to the refusal list in `README.md` instead.
+
+## Adding ISA support
+
+Extend `frontend/isa.py`. An opcode needs three answers: which registers it
+names, whether it is a memory operation and on which counter, and, for an
+`s_waitcnt`, the counts. Add the opcode to `classify` if it touches a
+counter. An opcode the parser cannot read exactly must raise `IsaRefusal`,
+which becomes `UNDECIDED`. It must never be ignored, because an ignored
+memory operation makes a wait look sufficient when it is not.
 
 ## Versions
 

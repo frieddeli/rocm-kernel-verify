@@ -131,3 +131,51 @@ match the hand-written split-K case exactly, and all four specs PASS on the
 captured case in 2m17s.
 
 The roadmap is now built: four specs and the host adapter.
+
+## 0.7.0 — the s_waitcnt spec
+
+The 0.5.0 notes dropped this spec and `docs/specs.md` carried a section
+arguing it could not exist. The argument was that `s_waitcnt` is not in the
+LLVM IR, which is true. The conclusion was wrong: that rules out one input,
+not the spec. The same compiler emits the instruction one stage later, in
+the assembly, from the same command with `-emit-llvm` dropped.
+
+Order of work:
+
+1. Compiled the three example kernels to gfx906 assembly on the cluster.
+   The split-K kernel came back with `lgkmcnt(1)` through `lgkmcnt(6)`, 64
+   `ds_read_b128` each writing four registers, and `ds_` and `s_load_`
+   operations sharing one counter. That set the shape of the model.
+2. Wrote `frontend/isa.py` and the WIR contract. First run refused every
+   kernel: the directive test ran before the label test, so every `.LBB0_*:`
+   label was swallowed as a directive and every branch pointed at a label
+   the graph did not hold.
+3. Wrote `lean/RKV/Wir.lean`, the counter model, and
+   `lean/RKV/Spec/Waitcnt.lean`, a forward fixpoint over the block graph.
+4. Proved it on the barrier kernel, then on the real 1635-line split-K
+   assembly: 42 blocks, 82 registers, 90 memory operations, 49 waits, PASS
+   in 2.2 seconds. No false positive on real compiler output with non-zero
+   waits, which is what validates the in-order retirement model and the
+   mixed-class rule.
+5. Checked that the spec has teeth, two ways. Deleting one `s_waitcnt`
+   fails. Weakening `lgkmcnt(0)` to `lgkmcnt(1)` also fails, at the same
+   register. The second is the off-by-one a person writing waits by hand
+   would make.
+6. Built `examples/waitcnt-bug` from the second of those. Its HIP source and
+   LLVM IR are byte for byte the correct kernel's. All four IR specs pass
+   it; P0-5 fails it. That is the clearest statement of why the spec needed
+   a different input.
+
+Two things the work turned up:
+
+- A large WIR literal exceeds the elaborator's default recursion depth. The
+  generated file now sets `maxRecDepth`.
+- `check --json` was not parseable when the Lean library had to build
+  first, because `cmd_build` printed progress to stdout ahead of the
+  report. Found while writing the CI step that reads the report back.
+  Progress now goes to stderr.
+
+The model is deliberately strict in three places, each recorded in
+`docs/specs.md`: writing a pending register counts as a use, a non-zero
+`lgkmcnt` wait covers nothing while mixed classes are outstanding, and a
+merge takes the stricter path.

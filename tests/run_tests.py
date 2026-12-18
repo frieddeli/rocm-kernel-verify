@@ -22,6 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "frontend"))
 
 import emit_lean  # noqa: E402
+import isa  # noqa: E402
 import llir  # noqa: E402
 import slicing  # noqa: E402
 
@@ -38,6 +39,14 @@ BARRIER_BUG_CASE = ROOT / "examples/barrier-bug/case.json"
 LDS_SHARE_CASE = FIX / "lds_share_case.json"
 LDS_RACE_CASE = FIX / "lds_race_case.json"
 SPLITK_RACE_CASE = ROOT / "examples/splitk-race/case.json"
+WAIT_BUG_CASE = ROOT / "examples/waitcnt-bug/case.json"
+BARRIER_ISA = ROOT / "examples/barrier/barrier_ok.gfx906.s"
+SPLITK_ISA = ROOT / "examples/splitk/splitk.gfx906.s"
+WAIT_BUG_ISA = ROOT / "examples/waitcnt-bug/barrier_ok.gfx906.s"
+XC_CASE = FIX / "cross_counter_case.json"
+XC_OK_CASE = FIX / "cross_counter_ok_case.json"
+LC_CASE = FIX / "loop_carried_case.json"
+LC_OK_CASE = FIX / "loop_carried_ok_case.json"
 TRACE = FIX / "capture_trace.jsonl"
 ARGS = {0: "A", 1: "B", 2: "dst", 3: "M", 4: "N", 5: "K", 6: "ldd",
         7: "kt_per", 8: "dst_z_stride"}
@@ -88,6 +97,10 @@ def mutate(base: pathlib.Path, **changes) -> pathlib.Path:
     # this mutation is itself about the race spec, so the suite stays usable.
     if not any(d.startswith("spec.p0_4") for d in changes):
         c["spec"].pop("p0_4", None)
+    # The wait spec needs its own Lean run and answers a question no
+    # mutation of a launch can change. Drop it the same way.
+    if not any(d.startswith("spec.p0_5") or d == "isa" for d in changes):
+        c["spec"].pop("p0_5", None)
     out = pathlib.Path(tempfile.mkdtemp()) / "case.json"
     out.write_text(json.dumps(c))
     return out
@@ -428,6 +441,180 @@ def test_negatives() -> None:
                   str(r.get("notes")))
 
 
+def test_isa() -> None:
+    print("ISA frontend")
+    text = BARRIER_ISA.read_text()
+    w = isa.wir_from_text(text, "barrier_kernel")
+    check("the barrier ISA parses with no refusal", not w["refusals"],
+          str(w["refusals"][:1]))
+    check("every s_waitcnt is kept",
+          w["n_wait"] == text.count("s_waitcnt"),
+          f"{w['n_wait']} of {text.count('s_waitcnt')}")
+    check("the graph has a block", len(w["blocks"]) > 1,
+          str(len(w["blocks"])))
+
+    # Successors and predecessors must agree, or the fixpoint is wrong.
+    pairs = {(i, t) for i, b in enumerate(w["blocks"]) for t in b["succs"]}
+    back = {(pp, i) for i, b in enumerate(w["blocks"]) for pp in b["preds"]}
+    check("preds are the reverse of succs", pairs == back,
+          f"{pairs ^ back}")
+
+    big = isa.wir_from_text(SPLITK_ISA.read_text(), "splitk_kernel")
+    check("the split-K ISA parses with no refusal", not big["refusals"],
+          str(big["refusals"][:1]))
+    check("split-K keeps its non-zero waits", big["n_wait"] == 49,
+          str(big["n_wait"]))
+    check("split-K sees its memory operations", big["n_mem"] == 90,
+          str(big["n_mem"]))
+    check("nearly every site names a source line",
+          sum(1 for x in big["sites"] if x.startswith("splitk.hip:"))
+          > len(big["sites"]) * 0.6,
+          f"{sum(1 for x in big['sites'] if x.startswith('splitk.hip:'))}"
+          f" of {len(big['sites'])}")
+
+    # Register operands.
+    check("a register range expands",
+          isa.regs_of("v[8:11]") == ["v8", "v9", "v10", "v11"],
+          str(isa.regs_of("v[8:11]")))
+    check("a single register parses", isa.regs_of("s0") == ["s0"])
+    check("`off` is not a register", isa.regs_of("off") == [])
+    check("`vcc` is left out", isa.regs_of("vcc") == [])
+    check("a VOP3 modifier is stripped", isa.regs_of("-v3") == ["v3"])
+    check("an operand modifier is dropped",
+          isa.regs_of("v0 offset:16") == ["v0"],
+          str(isa.regs_of("v0 offset:16")))
+
+    # Opcode classes.
+    check("ds_read is lgkm and returns a value",
+          isa.classify("ds_read_b128") == (isa.LGKM, isa.DS, True))
+    check("ds_write is lgkm and returns nothing",
+          isa.classify("ds_write_b32") == (isa.LGKM, isa.DS, False))
+    check("global_load is vmcnt",
+          isa.classify("global_load_dword") == (isa.VM, None, True))
+    check("s_load is lgkm, scalar class",
+          isa.classify("s_load_dwordx4") == (isa.LGKM, isa.SMEM, True))
+    check("flat counts on both counters",
+          isa.classify("flat_load_dword")[0] == isa.FLAT)
+    check("a plain ALU opcode touches no counter",
+          isa.classify("v_fmac_f32") == (None, None, False))
+
+    # The counter model is gfx9's. On gfx10 a store counts in vscnt, so
+    # reading such a file with this model would make a wait look as though
+    # it covered more than it did. That must be refused, never passed.
+    rdna = BARRIER_ISA.read_text().replace("gfx906", "gfx1100")
+    r = isa.wir_from_text(rdna, "barrier_kernel")
+    check("a non-gfx9 target is refused", bool(r["refusals"]), str(r)[:200])
+    check("the refusal names vscnt",
+          "vscnt" in r["refusals"][0]["reason"], r["refusals"][0]["reason"])
+    check("a file with no target directive is refused",
+          bool(isa.wir_from_text("k:\n\ts_endpgm\n", "k")["refusals"]))
+    check("the real example states its target",
+          isa.wir_from_text(BARRIER_ISA.read_text(),
+                            "barrier_kernel")["target"] == "gfx906")
+
+    # A kernel the parser cannot read must be refused, never passed.
+    bad = isa.wir_from_text("bad_kernel:\n\ts_branch .Lnowhere\n",
+                            "bad_kernel")
+    check("a branch to an unknown label is refused",
+          bool(bad["refusals"]), str(bad))
+    check("a missing kernel is refused",
+          bool(isa.wir_from_text("foo:\n", "no_such")["refusals"]))
+
+
+def test_waitcnt() -> None:
+    print("spec P0-5 (Lean)")
+    r = run_rkv(BARRIER_CASE, "W0")
+    check("the barrier kernel's waits cover its uses",
+          sv(r, "p0_5") == "PASS", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    r = run_rkv(WAIT_BUG_CASE, "W1")
+    check("a wait that is one short FAILs P0-5",
+          sv(r, "p0_5") == "FAIL", f"{sv(r,'p0_5')} {r.get('notes')}")
+    check("the finding names the register and the counter",
+          any("uncoveredUse" in n and "reg=v1" in n and "lgkmcnt" in n
+              for n in r.get("notes", [])), str(r.get("notes")))
+    # The bug is in the assembly only, so the IR specs cannot see it. That
+    # is the whole reason this spec reads a different file.
+    for spec in ("p0_3", "p0_1", "p0_2", "p0_4"):
+        check(f"{spec} still passes on the weakened wait",
+              sv(r, spec) == "PASS", f"{spec} {sv(r, spec)}")
+    check("the overall verdict is FAIL", r["verdict"] == "FAIL",
+          r["verdict"])
+
+    r = run_rkv(GOOD_CASE, "W2")
+    check("the split-K kernel's waits cover its uses",
+          sv(r, "p0_5") == "PASS", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    # Without an ISA file there is no s_waitcnt to read. That is UNDECIDED,
+    # never a PASS.
+    c = json.loads(BARRIER_CASE.read_text())
+    c.pop("isa")
+    c["case"] = "no-isa"
+    c["spec"] = {"p0_5": {}}
+    p = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    p.write_text(json.dumps(c))
+    r = run_rkv(p, "W3")
+    check("a case with no ISA file is UNDECIDED",
+          sv(r, "p0_5") == "UNDECIDED", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    r = run_rkv(mutate(BARRIER_CASE, isa="examples/barrier/nope.s"), "W4")
+    check("a missing ISA file is an ERROR",
+          sv(r, "p0_5") == "ERROR", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    # Two loads on different counters landing in one register. They retire
+    # independently, so the register may hold either result.
+    r = run_rkv(XC_CASE, "W5")
+    check("two counters writing one register FAILs P0-5",
+          sv(r, "p0_5") == "FAIL", f"{sv(r,'p0_5')} {r.get('notes')}")
+    check("the finding names the register and vmcnt",
+          any("reg=v5" in n and "vmcnt" in n for n in r.get("notes", [])),
+          str(r.get("notes")))
+    r = run_rkv(XC_OK_CASE, "W6")
+    check("the same kernel with the missing wait passes",
+          sv(r, "p0_5") == "PASS", f"{sv(r,'p0_5')} {r.get('notes')}")
+    # Both of those case files hold no launch at all. P0-5 answers for every
+    # launch, so it must not demand one.
+    check("a case with no launch still runs P0-5",
+          "ir" not in json.loads(XC_CASE.read_text()))
+
+    # A non-gfx9 ISA must be UNDECIDED through the whole tool, not just in
+    # the frontend.
+    rdna = pathlib.Path(tempfile.mkdtemp()) / "rdna.s"
+    rdna.write_text(BARRIER_ISA.read_text().replace("gfx906", "gfx1100"))
+    c = json.loads(XC_CASE.read_text())
+    c["kernel"] = "barrier_kernel"
+    c["isa"] = str(rdna)
+    path = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    path.write_text(json.dumps(c))
+    r = run_rkv(path, "W7")
+    check("a non-gfx9 ISA is UNDECIDED, never PASS",
+          sv(r, "p0_5") == "UNDECIDED", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    # A load at the bottom of a loop body and its use at the top. The
+    # hazard exists only from the second iteration, so it appears only once
+    # the pending state has crossed the back edge. A per-block scan would
+    # pass both of these. This is the test that the fixpoint does real work.
+    r = run_rkv(LC_CASE, "W8")
+    check("a loop-carried hazard FAILs P0-5",
+          sv(r, "p0_5") == "FAIL", f"{sv(r,'p0_5')} {r.get('notes')}")
+    check("the finding names the use at the top of the body",
+          any("loop_carried.hip:6" in n and "reg=v1" in n
+              for n in r.get("notes", [])), str(r.get("notes")))
+    r = run_rkv(LC_OK_CASE, "W9")
+    check("the same loop with the wait passes",
+          sv(r, "p0_5") == "PASS", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    # Too few rounds must say so, never report the kernel as sound. The
+    # loop above needs two; one is not enough.
+    for fuel, want in ((0, "UNDECIDED"), (1, "UNDECIDED"), (2, "FAIL")):
+        r = run_rkv(mutate(LC_CASE, **{"spec.p0_5.fuel": fuel}),
+                    f"Wf{fuel}")
+        check(f"fuel {fuel} gives {want}", sv(r, "p0_5") == want,
+              f"{sv(r,'p0_5')} {r.get('notes')}")
+        check(f"fuel {fuel} never gives a false PASS",
+              sv(r, "p0_5") != "PASS", sv(r, "p0_5"))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fast", action="store_true",
@@ -438,12 +625,14 @@ def main() -> int:
     test_slicer()
     test_emitter()
     test_capture()
+    test_isa()
     if not a.fast:
         test_end_to_end()
         test_bounds()
         test_barriers()
         test_races()
         test_negatives()
+        test_waitcnt()
 
     print()
     if failures:

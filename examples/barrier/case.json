@@ -4,6 +4,7 @@
   "target": "gfx906",
   "source": "examples/barrier/barrier_ok.hip",
   "ir": "examples/barrier/barrier_ok.gfx906.ll",
+  "isa": "examples/barrier/barrier_ok.gfx906.s",
   "toolchain": {
     "compiler": "hipcc",
     "flags": [
@@ -15,6 +16,15 @@
       "-gline-tables-only",
       "-S",
       "-emit-llvm"
+    ],
+    "isa_flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx906",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S"
     ],
     "verified_with": [
       "ROCm 7.2.26015"
@@ -59,6 +69,10 @@
       "wave_size": 64,
       "max_epochs": 16,
       "note": "no two wavefronts touch one LDS byte in one epoch with a write among them"
+    },
+    "p0_5": {
+      "fuel": 200,
+      "note": "no register is read before a wait covers the load that fills it, on any path; this holds for every launch"
     }
   }
 }

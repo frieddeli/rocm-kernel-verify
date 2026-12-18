@@ -1,0 +1,79 @@
+{
+  "case": "waitcnt-bug-weakened-wait",
+  "kernel": "barrier_kernel",
+  "target": "gfx906",
+  "source": "examples/waitcnt-bug/barrier_ok.hip",
+  "ir": "examples/waitcnt-bug/barrier_ok.gfx906.ll",
+  "isa": "examples/waitcnt-bug/barrier_ok.gfx906.s",
+  "toolchain": {
+    "compiler": "hipcc",
+    "flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx906",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S",
+      "-emit-llvm"
+    ],
+    "isa_flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx906",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S"
+    ],
+    "verified_with": [
+      "ROCm 7.2.26015"
+    ],
+    "note": "the ISA is hand-edited after the compiler ran; see README.md in this directory"
+  },
+  "args": [
+    "dst",
+    "rounds"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      256,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "rounds": 2
+  },
+  "buffers": {
+    "dst": {
+      "bytes": 1024
+    }
+  },
+  "spec": {
+    "p0_3": {
+      "buffer": "dst",
+      "base": 0,
+      "elem_bytes": 4,
+      "count": 256
+    },
+    "p0_1": {},
+    "p0_2": {
+      "note": "all 256 work items run the same 2 barriers"
+    },
+    "p0_4": {
+      "wave_size": 64,
+      "max_epochs": 16,
+      "note": "no two wavefronts touch one LDS byte in one epoch with a write among them"
+    },
+    "p0_5": {
+      "fuel": 200,
+      "note": "one s_waitcnt was weakened by hand, so a ds_read result is read one operation too early"
+    }
+  }
+}

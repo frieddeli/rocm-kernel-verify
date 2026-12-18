@@ -35,7 +35,17 @@ same LDS byte between the same pair of barriers with a write among them. This
 is the race that makes a tiled kernel read the previous tile: it still runs,
 and it still gives a plausible answer.
 
-A case file may ask for any of the four, or all of them. Each gets its own
+**P0-5, every use is covered by an `s_waitcnt`.** No register is read before
+a wait covers the memory operation that fills it, on any path. A load that
+is read too early returns whatever was in the register before, with no fault
+and no warning.
+
+This one reads the kernel's **assembly**, not its LLVM IR, because
+`s_waitcnt` is not in the IR: the backend inserts it later. It is also the
+only spec here that is not per-input. It holds for every launch, every work
+item and every argument, because wait counters do not depend on data.
+
+A case file may ask for any of the five, or all of them. Each gets its own
 verdict, and one may be proved while another is refused. Ask for P0-2
 whenever you ask for P0-4: an epoch is a count of barriers, so the two specs
 only line up when the barriers agree.
@@ -52,9 +62,19 @@ p0_4  FAIL   ldsRace wg=(0,0,0) site=splitk_race.hip:53~ir536#0 wi=(64,0,0)
 Line 53 is where the kernel writes the `Bs` tile. Work item 64, in wavefront
 1, writes a byte that wavefront 0 is still reading from the tile before it.
 
+`examples/waitcnt-bug` makes the point for the fifth spec, and shows why it
+had to read a different file. Its HIP source and its LLVM IR are byte for
+byte the same as the correct kernel. One line of its assembly differs:
+`lgkmcnt(0)` weakened to `lgkmcnt(1)`. All four IR specs pass. P0-5 fails:
+
+```
+p0_5  FAIL   uncoveredUse site=barrier_ok.hip:15#2 reg=v1
+             waiting on lgkmcnt
+```
+
 The `examples/barrier-bug` kernel shows the same point for barriers. It
-differs from `examples/barrier` by one line. It **passes P0-3 and P0-1**, because its
-addresses are correct. It fails P0-2:
+differs from `examples/barrier` by one line. It **passes P0-3 and P0-1**,
+because its addresses are correct. It fails P0-2:
 
 ```
 p0_2  FAIL   barrierCountDiffers wg=(0,0,0) wi=(0,0,0) ran 3, wi=(1,0,0) ran 2
@@ -67,10 +87,13 @@ Two specs cannot see that bug. The third names it in one line.
 - Numerics. Floating-point accuracy is out of scope.
 - Performance.
 - Race freedom and deadlock freedom.
-- Anything below LLVM IR. The instruction selector and the assembler are not
-  checked.
-- Any shape but the one in the case file. A verdict covers the launch and the
-  argument values you give it. It is not a proof for all shapes.
+- Anything below the assembly. P0-1 to P0-4 read the LLVM IR, so the
+  instruction selector is not checked by them. P0-5 reads the assembly, so it
+  sees one stage further down, but the assembler and the hardware are below
+  both.
+- Any shape but the one in the case file, for P0-1 to P0-4. A verdict covers
+  the launch and the argument values you give it. P0-5 is the exception: it
+  holds for every launch.
 
 ## Verdicts
 
@@ -117,7 +140,7 @@ case     : splitk-128x128x256-s2
 kernel   : splitk_kernel  (gfx906)
 spec     : P0-3 output coverage exactly once, P0-1 global accesses in bounds,
            P0-2 barriers agree across a workgroup, P0-4 LDS accesses are
-           ordered by a barrier
+           ordered by a barrier, P0-5 every use is covered by an s_waitcnt
 sites    : 278   blocks: 40
 verdict  : PASS
   p0_3  PASS      P0-3 output coverage exactly once
@@ -130,6 +153,9 @@ verdict  : PASS
         - trust base: native_decide (...)
         - eval cross-check: ok
   p0_4  PASS      P0-4 LDS accesses are ordered by a barrier
+        - trust base: native_decide (...)
+        - eval cross-check: ok
+  p0_5  PASS      P0-5 every use is covered by an s_waitcnt
         - trust base: native_decide (...)
         - eval cross-check: ok
 ```
@@ -153,6 +179,7 @@ verdict  : FAIL
   p0_1  PASS      P0-1 global accesses in bounds
   p0_2  PASS      P0-2 barriers agree across a workgroup
   p0_4  PASS      P0-4 LDS accesses are ordered by a barrier
+  p0_5  PASS      P0-5 every use is covered by an s_waitcnt
 ```
 
 Read that as: the store at `splitk_bug.hip:77` writes element 128 of `dst`
@@ -170,19 +197,26 @@ const int c = col0 + tx + n;   // bug: forgot to scale by TN
 
 ```
   kernel.hip
-      |  hipcc --cuda-device-only -O2 -gline-tables-only -S -emit-llvm
-      v
-  kernel.gfx906.ll
-      |  frontend/llir.py        parse the IR
-      |  frontend/slicing.py     keep the integer and control skeleton (KIR)
-      |  frontend/emit_lean.py   write it out as Lean data
-      v
-  Case.lean
-      |  lean/RKV/Ops.lean           exact-width operations
-      |  lean/RKV/Kir.lean           interpret KIR for one work item
-      |  lean/RKV/Spec/Coverage.lean spec P0-3 over the store events
-      v
-  verdict
+      |
+      +-- hipcc ... -S -emit-llvm        +-- hipcc ... -S
+      v                                  v
+  kernel.gfx906.ll                   kernel.gfx906.s
+      |  frontend/llir.py                |  frontend/isa.py
+      |    parse the IR                  |    parse the assembly,
+      |  frontend/slicing.py             |    keep the registers, the
+      |    keep the integer and          |    memory operations and
+      |    control skeleton (KIR)        |    every s_waitcnt (WIR)
+      |  frontend/emit_lean.py           |  frontend/emit_lean.py
+      v                                  v
+  Case.lean                          Wait.lean
+      |  RKV/Ops.lean   exact widths     |  RKV/Wir.lean
+      |  RKV/Kir.lean   one work item    |    the counter model
+      |  RKV/Spec/Coverage.lean  P0-3    |  RKV/Spec/Waitcnt.lean
+      |  RKV/Spec/Bounds.lean    P0-1    |    P0-5, a fixpoint over
+      |  RKV/Spec/Barrier.lean   P0-2    |    the control-flow graph
+      |  RKV/Spec/Race.lean      P0-4    |
+      v                                  v
+      +----------------> verdict <-------+
 ```
 
 The slicer keeps every instruction that feeds a global store address, a store
@@ -200,6 +234,16 @@ loop-carried address needs no closed form. `fuel` bounds how many blocks one
 work item may run, so a runaway loop ends in a `runtime` finding, never in a
 wrong PASS.
 
+## Documentation
+
+| File | What it covers |
+|---|---|
+| [docs/specs.md](docs/specs.md) | all five specs, what each proves, and what a PASS does not mean |
+| [docs/kir.md](docs/kir.md) | KIR, the contract the LLVM IR frontend emits |
+| [docs/wir.md](docs/wir.md) | WIR, the contract the ISA frontend emits |
+| [host/README.md](host/README.md) | capturing a launch from a running application |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | adding a spec, and the refusal discipline |
+
 ## Writing a case file
 
 See `examples/splitk/case.json`. The fields are:
@@ -208,6 +252,7 @@ See `examples/splitk/case.json`. The fields are:
 |---|---|
 | `kernel` | the mangled or `extern "C"` name in the IR |
 | `ir` | path to the `.ll` file |
+| `isa` | path to the `.s` file; required by `p0_5` only |
 | `args` | argument names, in the order the kernel declares them |
 | `launch.grid`, `launch.block` | the launch geometry |
 | `values` | the value of each non-pointer argument |
@@ -216,6 +261,13 @@ See `examples/splitk/case.json`. The fields are:
 | `spec.p0_1` | ask for the bounds spec; it reads sizes from `buffers` |
 | `spec.p0_2` | ask for the barrier spec; it needs nothing else |
 | `spec.p0_4` | ask for the race spec; takes `wave_size` (64 on gfx906, 32 on RDNA) and `max_epochs` |
+| `spec.p0_5` | ask for the wait spec; reads `isa`, and takes `fuel` for the fixpoint |
+
+`p0_5` uses none of `launch`, `values` or `buffers`. It answers for every
+launch, so a case file may ask for it alone, and then `ir`, `args`,
+`launch` and `values` may all be left out. See
+`tests/fixtures/cross_counter_case.json` for the shortest case file the tool
+accepts.
 
 ## Capturing a launch instead of writing one
 
@@ -249,15 +301,24 @@ it.
 Argument values are bound as constants before Lean sees them, so a case file
 is a concrete launch, not a family of launches.
 
-## Regenerating the IR
+## Regenerating the IR and the ISA
 
-Any machine with ROCm can produce the IR. No GPU is needed to compile.
+Any machine with ROCm can produce both. No GPU is needed to compile.
 
 ```bash
+# the LLVM IR, for P0-1 to P0-4
 hipcc -x hip --offload-arch=gfx906 --cuda-device-only \
       -O2 -gline-tables-only -S -emit-llvm \
       examples/splitk/splitk.hip -o examples/splitk/splitk.gfx906.ll
+
+# the assembly, for P0-5: the same command without -emit-llvm
+hipcc -x hip --offload-arch=gfx906 --cuda-device-only \
+      -O2 -gline-tables-only -S \
+      examples/splitk/splitk.hip -o examples/splitk/splitk.gfx906.s
 ```
+
+The two come from one source and one set of flags. `s_waitcnt` appears only
+in the second, which is why P0-5 reads it.
 
 `-gline-tables-only` keeps the `-O2` code identical and adds the line tables
 that put a source line on each finding. Without it the report falls back to IR
@@ -267,7 +328,9 @@ ROCm 7.2.26015 and ROCm 7.14.60850 produce byte-identical IR for this
 kernel, apart from the `__hip_cuid_*` symbol. That symbol is a per-compilation
 identifier, not kernel code. Verified with the command above.
 
-## What the frontend accepts
+## What the frontends accept
+
+### The LLVM IR frontend, for P0-1 to P0-4
 
 Supported: `add sub mul shl lshr ashr and or xor udiv sdiv urem srem`,
 `zext sext trunc`, `icmp`, `select`, `getelementptr` with one index,
@@ -304,38 +367,72 @@ Caught at run time, and therefore `FAIL`, not a refusal:
 - a work item that runs out of `fuel`.
 
 Floating-point instructions are left unmodelled on purpose. They feed stored
-values, never addresses, so they cannot affect this spec.
+values, never addresses, so they cannot affect these specs.
+
+### The ISA frontend, for P0-5
+
+It reads every instruction, but keeps only three things about each: the
+registers it names, whether it is a memory operation and on which counter,
+and the counts of each `s_waitcnt`. It does not model arithmetic at all,
+because a wait counter does not depend on a value.
+
+Register ranges expand: `v[8:11]` is four registers, each waited separately.
+`vcc`, `exec` and `m0` are left out, because no memory operation writes them.
+
+Refused, and therefore `UNDECIDED`:
+
+- a branch it cannot follow: `s_setpc`, `s_swappc`, `s_call`, `s_rfe`;
+- a branch to a label the file does not hold;
+- a register range it cannot read;
+- an `s_waitcnt` that names no counter;
+- a kernel label the file does not hold.
+
+`expcnt` is not modelled. It orders a source register against reuse, which
+is a different hazard from the one P0-5 asks about.
+
+P0-5 is gfx9 only. The frontend reads `.amdgcn_target` and refuses any other
+target, because on gfx10 and later a store counts in a separate `vscnt`.
+Reading an RDNA file with the gfx9 model would make a missing wait look like
+a PASS, so it is refused instead.
 
 ## Tests
 
 ```bash
 python3 tests/run_tests.py --fast   # frontend and capture only, seconds
-python3 tests/run_tests.py          # with Lean, about 12 minutes
+python3 tests/run_tests.py          # with Lean, about 13 minutes
 make -C host check                  # the capture library, no ROCm needed
 ```
 
 The suite checks the failure paths, not just the passing one. Every spec has
-a kernel that must `FAIL` it, and three of the four have a kernel that fails
+a kernel that must `FAIL` it, and four of the five have a kernel that fails
 that spec while passing the others. A refused address must come back
 `UNDECIDED`, never `PASS`, and five mutated case files must each `FAIL` with
 the right finding.
 
 ## Status and roadmap
 
-Version 0.6. Four specs, five worked examples, a host capture, one target
-family.
+Version 0.7. Five specs, six worked examples, a host capture. Every spec on
+the roadmap is built.
 
 Not done, in order:
 
-1. Races between two lanes of one wavefront. P0-4 treats a wavefront as one
+1. A whole-range proof. Four of the five verdicts are for one launch and one
+   set of argument values, never for all of them. P0-5 is the exception: it
+   holds for every input. Widening the others is the largest piece of work
+   left, and the one that would change what the tool is.
+2. Races between two lanes of one wavefront. P0-4 treats a wavefront as one
    unit, because its lanes run in lockstep. A kernel that passes data between
    lanes still has to stop the compiler reordering the accesses, and this
    tool does not check that.
-2. `hipModuleLaunchKernel` and `hipGraphLaunch` captures. Only
+3. `expcnt`. P0-5 models `vmcnt` and `lgkmcnt`. The third counter orders a
+   source register against reuse, a write-after-read hazard this spec does
+   not ask about.
+4. `hipModuleLaunchKernel` and `hipGraphLaunch` captures. Only
    `hipLaunchKernel` is recorded today.
-3. More targets. Only gfx906 and gfx1100 are checked today.
-4. A whole-range proof. Every verdict here is for one launch and one set of
-   argument values, never for all of them.
+5. More targets. P0-1 to P0-4 are checked on gfx906 and gfx1100. P0-5 is
+   gfx9 only, and refuses anything else, because RDNA counts stores in a
+   separate `vscnt` that its model does not describe. Adding that counter is
+   what would widen it.
 
 ## Licence
 

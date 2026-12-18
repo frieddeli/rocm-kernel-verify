@@ -2,10 +2,16 @@
 """rocm-kernel-verify -- check AMDGPU kernels against Lean specs.
 
 Commands:
-  build     compile the Lean library in lean/RKV
-  extract   slice an .ll file into KIR JSON
-  emit      turn KIR plus a case file into one Lean file
-  check     do all of the above, run Lean, and print a verdict
+  build      compile the Lean library in lean/RKV
+  extract    slice an .ll file into KIR JSON
+  emit       turn KIR plus a case file into one Lean file
+  signature  print a kernel's argument shape, read from its IR
+  capture    turn a captured trace into a draft case file
+  check      do all of the above, run Lean, and print a verdict
+
+Specs P0-1 to P0-4 read the kernel's LLVM IR and answer for one launch.
+Spec P0-5 reads its ISA, because `s_waitcnt` is not in the IR, and answers
+for every launch.
 
 Verdicts:
   PASS       Lean proved the spec for this case.
@@ -30,6 +36,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "frontend"))
 
 import emit_lean  # noqa: E402
+import isa  # noqa: E402
 import llir  # noqa: E402
 import slicing as slicer  # noqa: E402
 
@@ -37,9 +44,10 @@ LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
 MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
-           "RKV/Spec/Race.lean"]
+           "RKV/Spec/Race.lean", "RKV/Wir.lean",
+           "RKV/Spec/Waitcnt.lean"]
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -73,17 +81,32 @@ def cmd_build(args) -> int:
         if r.returncode != 0 or r.stdout.strip():
             sys.stderr.write(r.stdout + r.stderr)
             if r.returncode != 0:
-                print(f"{ERROR}: building {rel} failed")
+                print(f"{ERROR}: building {rel} failed", file=sys.stderr)
                 return 1
-        print(f"built {rel}")
+        # Progress goes to stderr. stdout carries the result, so that
+        # `check --json` stays parseable when it has to build first.
+        print(f"built {rel}", file=sys.stderr)
     return 0
+
+
+# Every case needs these. The rest describe a launch, which only the
+# per-input specs read.
+_CASE_KEYS = ("case", "kernel", "spec")
+_LAUNCH_KEYS = ("ir", "args", "launch", "values")
 
 
 def load_case(path: pathlib.Path) -> dict:
     case = json.loads(path.read_text())
-    for key in ("case", "kernel", "ir", "args", "launch", "values", "spec"):
+    for key in _CASE_KEYS:
         if key not in case:
             raise SystemExit(f"{ERROR}: case file has no {key!r}")
+    # P0-5 answers for every launch, so a case that asks for it alone needs
+    # no launch at all.
+    if any(k in case.get("spec", {}) for k in ("p0_1", "p0_2", "p0_3",
+                                               "p0_4")):
+        for key in _LAUNCH_KEYS:
+            if key not in case:
+                raise SystemExit(f"{ERROR}: case file has no {key!r}")
     return case
 
 
@@ -153,14 +176,22 @@ SPEC_THEOREM = {
     "p0_1": "p0_1_accesses_in_bounds",
     "p0_2": "p0_2_barriers_agree",
     "p0_4": "p0_4_lds_race_free",
+    "p0_5": "p0_5_waits_cover_uses",
 }
 SPEC_TITLE = {
     "p0_3": "P0-3 output coverage exactly once",
     "p0_1": "P0-1 global accesses in bounds",
     "p0_2": "P0-2 barriers agree across a workgroup",
     "p0_4": "P0-4 LDS accesses are ordered by a barrier",
+    "p0_5": "P0-5 every use is covered by an s_waitcnt",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
+
+# Findings that say the analysis gave up, not that the kernel is wrong. The
+# graph and the lattice are both finite, so a fixpoint that does not settle
+# needs more rounds, not a bug report. Reporting one as FAIL would blame the
+# kernel for the tool's budget.
+_INCONCLUSIVE = ("notSettled", "badBlock")
 
 
 def _classify_spec(out: str, spec: str, briefs: dict[str, str],
@@ -173,6 +204,9 @@ def _classify_spec(out: str, spec: str, briefs: dict[str, str],
     if ax is None:
         return ERROR, [f"no `#print axioms` line for {thm}"]
     if "sorryAx" in ax:
+        if brief and brief.split(" ")[0] in _INCONCLUSIVE:
+            return UNDECIDED, [f"the analysis did not conclude: {brief}",
+                               "raise `fuel` in the case file and run again"]
         if brief and brief != "ok":
             notes.append(f"counterexample: {brief}")
         return FAIL, notes + ["proof term depends on sorryAx"]
@@ -209,24 +243,12 @@ def _classify(r: subprocess.CompletedProcess,
     return result
 
 
-def cmd_check(args) -> int:
-    case_path = pathlib.Path(args.case)
-    case = load_case(case_path)
-    wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4")
-              if k in case["spec"]]
-    if not wanted:
-        print(f"{ERROR}: the case file requests no known spec")
-        return 1
-    report: dict[str, object] = {"case": case["case"],
-                                 "kernel": case["kernel"],
-                                 "target": case.get("target", ""),
-                                 "spec": ", ".join(SPEC_TITLE[w]
-                                                   for w in wanted)}
-
-    if cmd_build(args) != 0:
-        report["verdict"] = ERROR
-        report["notes"] = ["the Lean library did not build"]
-        return _finish(report, args)
+def _check_ir(case: dict, case_path: pathlib.Path, args,
+              report: dict, wanted: list[str]) -> dict[str, dict]:
+    """The four per-input specs, read from the kernel's LLVM IR."""
+    def all_undecided(note: str) -> dict[str, dict]:
+        return {w: {"verdict": UNDECIDED, "title": SPEC_TITLE[w],
+                    "notes": [note]} for w in wanted}
 
     kir = do_extract(case, ROOT)
     report["sites"] = len(kir["sites"])
@@ -234,14 +256,10 @@ def cmd_check(args) -> int:
     report["refusals"] = kir["refusals"]
 
     if kir["refusals"]:
-        report["verdict"] = UNDECIDED
-        report["notes"] = ["the slicer refused this kernel; "
-                           "nothing was proved"]
-        return _finish(report, args)
+        return all_undecided("the slicer refused this kernel; "
+                             "nothing was proved")
     if not kir["sites"]:
-        report["verdict"] = UNDECIDED
-        report["notes"] = ["the kernel has no global store to check"]
-        return _finish(report, args)
+        return all_undecided("the kernel has no global store to check")
 
     # A refused load address blocks the bounds spec only. The coverage spec
     # never looks at a load, so it still runs.
@@ -261,38 +279,120 @@ def cmd_check(args) -> int:
                       f"{kir['load_refusals'][0]['reason']}"]}
         wanted = [w for w in wanted if w != "p0_1"]
     if not wanted:
-        report["specs"] = blocked
-        report["verdict"] = UNDECIDED
-        report["notes"] = [n for v in blocked.values() for n in v["notes"]]
-        return _finish(report, args)
+        return blocked
 
     gen = pathlib.Path(args.gen or (case_path.parent / "Case.lean"))
     try:
         gen.write_text(emit_lean.emit(kir, case, module=args.module,
                                       specs=wanted))
     except emit_lean.EmitError as e:
-        report["verdict"] = UNDECIDED if "refused" in str(e) else ERROR
-        report["notes"] = [str(e)]
-        return _finish(report, args)
+        v = UNDECIDED if "refused" in str(e) else ERROR
+        out = {w: {"verdict": v, "title": SPEC_TITLE[w],
+                   "notes": [str(e)]} for w in wanted}
+        out.update(blocked)
+        return out
     report["generated"] = str(gen.relative_to(ROOT)) \
         if gen.is_relative_to(ROOT) else str(gen)
 
     try:
         r = _run_lean(gen.resolve(), None, LEAN_DIR, args.timeout)
     except subprocess.TimeoutExpired:
-        report["verdict"] = ERROR
-        report["notes"] = [f"lean timed out after {args.timeout}s"]
-        return _finish(report, args)
+        out = {w: {"verdict": ERROR, "title": SPEC_TITLE[w],
+                   "notes": [f"lean timed out after {args.timeout}s"]}
+               for w in wanted}
+        out.update(blocked)
+        return out
 
-    per = _classify(r, wanted)
-    per.update(blocked)
-    report["specs"] = per
-    report["verdict"] = max((v["verdict"] for v in per.values()),
-                            key=lambda x: _RANK[x])
-    report["notes"] = [f"{k}: {n}" for k, v in per.items()
-                       for n in v["notes"]]
     if args.verbose:
         report["lean_output"] = (r.stdout + r.stderr).strip()
+    per = _classify(r, wanted)
+    per.update(blocked)
+    return per
+
+
+def _check_isa(case: dict, case_path: pathlib.Path, args,
+               report: dict) -> dict[str, dict]:
+    """Spec P0-5, read from the kernel's ISA.
+
+    `s_waitcnt` is not in the LLVM IR: the backend inserts it later. So this
+    spec reads the assembly the same compiler emits one stage on. Its answer
+    does not depend on the launch or the argument values.
+    """
+    title = SPEC_TITLE["p0_5"]
+
+    def one(verdict: str, note: str) -> dict[str, dict]:
+        return {"p0_5": {"verdict": verdict, "title": title,
+                         "notes": [note]}}
+
+    rel = case.get("isa")
+    if not rel:
+        return one(UNDECIDED, "the case names no `isa` file, so there is "
+                              "no s_waitcnt to read")
+    path = ROOT / rel
+    if not path.exists():
+        return one(ERROR, f"no such ISA file: {rel}")
+
+    wir = isa.wir_from_text(path.read_text(), case["kernel"])
+    report["isa_blocks"] = len(wir["blocks"])
+    report["isa_waits"] = wir["n_wait"]
+    report["isa_refusals"] = wir["refusals"]
+    if wir["refusals"]:
+        return one(UNDECIDED, "the ISA parser refused: "
+                              f"{wir['refusals'][0]['reason']}")
+
+    opts = case["spec"].get("p0_5") or {}
+    fuel = int(opts.get("fuel", 200)) if isinstance(opts, dict) else 200
+    gen = case_path.parent / "Wait.lean"
+    try:
+        gen.write_text(emit_lean.emit_wir(wir, module=args.module + "Wait",
+                                          fuel=fuel))
+    except emit_lean.EmitError as e:
+        return one(UNDECIDED, str(e))
+    report["generated_isa"] = str(gen.relative_to(ROOT)) \
+        if gen.is_relative_to(ROOT) else str(gen)
+
+    try:
+        r = _run_lean(gen.resolve(), None, LEAN_DIR, args.timeout)
+    except subprocess.TimeoutExpired:
+        return one(ERROR, f"lean timed out after {args.timeout}s")
+    if args.verbose:
+        report["lean_output_isa"] = (r.stdout + r.stderr).strip()
+    return _classify(r, ["p0_5"])
+
+
+def cmd_check(args) -> int:
+    case_path = pathlib.Path(args.case)
+    case = load_case(case_path)
+    ir_wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4")
+                 if k in case["spec"]]
+    isa_wanted = "p0_5" in case["spec"]
+    if not ir_wanted and not isa_wanted:
+        print(f"{ERROR}: the case file requests no known spec",
+              file=sys.stderr)
+        return 1
+    order = ir_wanted + (["p0_5"] if isa_wanted else [])
+    report: dict[str, object] = {"case": case["case"],
+                                 "kernel": case["kernel"],
+                                 "target": case.get("target", ""),
+                                 "spec": ", ".join(SPEC_TITLE[w]
+                                                   for w in order)}
+
+    if cmd_build(args) != 0:
+        report["verdict"] = ERROR
+        report["notes"] = ["the Lean library did not build"]
+        return _finish(report, args)
+
+    per: dict[str, dict] = {}
+    if ir_wanted:
+        per.update(_check_ir(case, case_path, args, report, ir_wanted))
+    if isa_wanted:
+        per.update(_check_isa(case, case_path, args, report))
+
+    report["specs"] = {k: per[k] for k in order if k in per}
+    report["verdict"] = max((v["verdict"] for v in per.values()),
+                            key=lambda x: _RANK[x])
+    report["notes"] = [f"{k}: {n}" for k in order if k in per
+                       for n in per[k]["notes"]]
     return _finish(report, args)
 
 

@@ -36,9 +36,12 @@ Differences worth knowing
 -------------------------
   * LKV pins Lean 4.34.0. This project uses Lean 4.37.1.
   * LKV's specs are NVIDIA's hazards. This project's are AMD's: `s_barrier`
-    divergence (P0-2) and LDS races between wavefronts (P0-4), in place of
-    LKV's mbarrier, TMA and TMEM specs. `s_waitcnt` is not checked, because
-    the backend inserts it after the point this tool reads.
+    divergence (P0-2), LDS races between wavefronts (P0-4) and `s_waitcnt`
+    coverage (P0-5), in place of LKV's mbarrier, TMA and TMEM specs.
+  * LKV reads one input, PTX. This project reads two. P0-1 to P0-4 read
+    AMDGPU LLVM IR. P0-5 reads the gfx9 ISA, because the backend inserts
+    `s_waitcnt` after the point the IR is emitted, so the instruction does
+    not exist at the level the other specs read.
   * In Lean 4.34 `native_decide` adds the axiom `Lean.ofReduceBool`. In
     Lean 4.35 and later it mints one axiom per theorem, named
     `<theorem>._native.native_decide.ax_<n>_<n>`. Tooling that greps for

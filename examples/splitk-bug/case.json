@@ -4,6 +4,7 @@
   "target": "gfx906",
   "source": "examples/splitk-bug/splitk_bug.hip",
   "ir": "examples/splitk-bug/splitk_bug.gfx906.ll",
+  "isa": "examples/splitk-bug/splitk_bug.gfx906.s",
   "toolchain": {
     "compiler": "hipcc",
     "flags": [
@@ -15,6 +16,15 @@
       "-gline-tables-only",
       "-S",
       "-emit-llvm"
+    ],
+    "isa_flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx906",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S"
     ],
     "verified_with": [
       "ROCm 7.2.26015",
@@ -78,6 +88,10 @@
     },
     "p0_2": {
       "note": "every work item of a workgroup runs the same barriers"
+    },
+    "p0_5": {
+      "fuel": 200,
+      "note": "no register is read before a wait covers the load that fills it, on any path; this holds for every launch"
     }
   }
 }

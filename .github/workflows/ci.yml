@@ -69,3 +69,20 @@ jobs:
             echo "the racing split-K example did not FAIL"
             exit 1
           fi
+
+      - name: Weakened s_waitcnt must FAIL, and only on P0-5
+        run: |
+          if python3 rkv.py check --case examples/waitcnt-bug/case.json \
+               --json > "$RUNNER_TEMP/w.json"; then
+            echo "the weakened s_waitcnt example did not FAIL"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os
+          r = json.load(open(os.environ["RUNNER_TEMP"] + "/w.json"))
+          s = r["specs"]
+          assert s["p0_5"]["verdict"] == "FAIL", s["p0_5"]
+          for k in ("p0_3", "p0_1", "p0_2", "p0_4"):
+              assert s[k]["verdict"] == "PASS", (k, s[k])
+          print("P0-5 failed alone, as it must")
+          PY

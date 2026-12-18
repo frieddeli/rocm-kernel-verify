@@ -1,0 +1,12 @@
+{
+  "case": "cross_counter",
+  "kernel": "cross_counter",
+  "target": "gfx906",
+  "isa": "tests/fixtures/cross_counter.s",
+  "spec": {
+    "p0_5": {
+      "fuel": 50,
+      "note": "two loads on different counters land in one register"
+    }
+  }
+}

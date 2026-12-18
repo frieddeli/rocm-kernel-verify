@@ -1,0 +1,7 @@
+{
+  "case": "loop_carried",
+  "kernel": "loop_carried",
+  "target": "gfx906",
+  "isa": "tests/fixtures/loop_carried.s",
+  "spec": {"p0_5": {"fuel": 50, "note": "the hazard crosses the back edge"}}
+}
