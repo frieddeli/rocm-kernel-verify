@@ -1053,6 +1053,64 @@ def test_families() -> None:
     check("it blames n=65, not n=64", "n=65" in note, note[-200:])
 
 
+def test_lane_dep() -> None:
+    print("what the lanes store")
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir
+    import slicing
+
+    def deps(stem, kern):
+        funcs = llir.parse_module(
+            (ROOT / f"examples/lane-conflict/{stem}.gfx906.ll").read_text())
+        kir = slicing.build_kir(funcs[kern], {0: "out", 1: "n"})
+        return [st.get("lane") for b in kir["blocks"] for st in b["steps"]
+                if st["op"] == "ldsStore"]
+
+    # `slot[0] = (float)t` reads the lane id through a float conversion the
+    # slicer does not model. The question is about the graph, not about the
+    # instruction, so the walk goes through it.
+    check("a store of (float)t reads a lane id",
+          deps("lane_conflict", "lane_conflict_kernel") == ["varying"],
+          str(deps("lane_conflict", "lane_conflict_kernel")))
+
+    # `s[0] = (float)n` stores an argument, which is the same for every
+    # lane. Proving that needs knowing `uitofp` is a pure function of its
+    # operand, which the slicer does not, so it says so rather than
+    # guessing. An unmodelled instruction may not be a function of its
+    # operands at all, and answering `invariant` would be a claim.
+    check("a store of a uniform argument is not claimed invariant",
+          deps("lane_uniform", "lane_uniform_kernel") == ["unknown"],
+          str(deps("lane_uniform", "lane_uniform_kernel")))
+
+    # The constant broadcast does not survive -O2 at all: the optimiser
+    # forwards the constant and deletes the shared array, so the pattern
+    # the docs cite as the legal broadcast never reaches the IR.
+    ir = (ROOT / "examples/lane-conflict/lane_bcast.gfx906.ll").read_text()
+    check("a constant broadcast leaves no LDS behind",
+          "addrspace(3)" not in ir, "addrspace(3) is still there")
+
+    # Keeping an unmodelled instruction's operands must not widen what gets
+    # translated. The slicer still refuses one, so an address that depends
+    # on a float conversion is refused exactly as before.
+    funcs = llir.parse_module(
+        (ROOT / "examples/lane-conflict/lane_conflict.gfx906.ll").read_text())
+    fn = funcs["lane_conflict_kernel"]
+    opaque = [i for b in fn.blocks.values() for i in b.instrs
+              if i.op == "opaque" and i.args]
+    check("an unmodelled instruction now carries its operands",
+          bool(opaque), "none found")
+    check("and not its own destination",
+          all(i.dst not in i.args for i in opaque),
+          str([(i.dst, i.args) for i in opaque[:2]]))
+    sl = slicing.Slicer(fn, {0: "out", 1: "n"})
+    refused = False
+    try:
+        sl.mark(opaque[0].dst)
+    except slicing.Refusal:
+        refused = True
+    check("translating one is still refused", refused, "it was accepted")
+
+
 def test_tool_faults() -> None:
     print("a broken module is the tool's fault, not the kernel's")
     sys.path.insert(0, str(ROOT))
@@ -1307,6 +1365,7 @@ def main() -> int:
     test_capture_module()
     test_capture_extmodule()
     test_capture_graph()
+    test_lane_dep()
     test_tool_faults()
     test_family_rules()
     test_isa()

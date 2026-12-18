@@ -74,6 +74,11 @@ def briefOf : Option Finding → String
 @[inline] def siteName (k : Kernel) (i : Nat) : String :=
   if i < k.sites.size then k.sites[i]! else s!"site#{i}"
 
+/-- What the lanes store at a site. A site the frontend said nothing about
+    reads as `unknown`, so a missing entry never reads as a broadcast. -/
+@[inline] def laneDepOf (k : Kernel) (i : Nat) : LaneDep :=
+  if i < k.laneDep.size then k.laneDep[i]! else .unknown
+
 /-- Fold one work item's events into the seen-map. -/
 def takeEvents (k : Kernel) (r : Region) (c : Ctx)
     (seen : Array Bool) (ev : Array Event) :

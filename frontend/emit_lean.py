@@ -172,6 +172,23 @@ def _buf_sizes(kir: dict, case: dict) -> str:
     return ", ".join(out)
 
 
+_LANE_OK = ("invariant", "varying", "unknown")
+
+
+def _lane_dep(kir: dict, site: int) -> str:
+    """What the frontend said the lanes store at one site."""
+    for b in kir["blocks"]:
+        for st in b["steps"]:
+            if st.get("op") == "ldsStore" and int(st["site"]) == site:
+                dep = st.get("lane", "unknown")
+                if dep not in _LANE_OK:
+                    raise EmitError(
+                        f"the slicer gave an unknown lane dependence "
+                        f"{dep!r} for site {site}")
+                return dep
+    return "unknown"
+
+
 def _family_lines(kir: dict, case: dict, members: list[dict],
                   want_region: bool, want_sizes: bool) -> list[str]:
     """Emit the family as a list of complete parameter sets.
@@ -311,7 +328,13 @@ def emit(kir: dict, case: dict, module: str = "Case",
     lines.append("    ]")
 
     names = ", ".join(json.dumps(s) for s in kir["sites"])
-    lines += [f"  , sites := #[{names}] }}", ""]
+    lines.append(f"  , sites := #[{names}]")
+    # Whether the lanes store the same thing, by site. Only P0-6 reads it.
+    # A site with no LDS store reads as `unknown`, which is what an absent
+    # entry would mean anyway, so nothing is claimed by omission.
+    deps = ["LaneDep." + _lane_dep(kir, i)
+            for i in range(len(kir["sites"]))]
+    lines += [f"  , laneDep := #[{', '.join(deps)}] }}", ""]
 
     # A family is a finite, declared set of launches, each decided on its
     # own. It is not a proof over a range, and the wording here must not

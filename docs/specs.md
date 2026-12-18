@@ -365,6 +365,31 @@ different work item of the same wavefront.
 | same work item | pass | one lane writing twice is ordered |
 | same site, same wavefront, two lanes | UNDECIDED | no order is defined |
 
+### What the report adds
+
+The brief says whether the stored value reads a lane id, which the frontend
+answers by walking the same def-use graph it walks to decide what moves an
+address. The walk goes through instructions the slicer cannot translate,
+because the question is about the graph rather than about the instruction:
+`uitofp i32 %tx to float` cannot be translated and carries the lane id
+straight through.
+
+This does not settle the verdict. Dependence over-approximates difference:
+`t / 1000` reads the lane id and is 0 for every lane of a 64-lane wavefront,
+so a FAIL on dependence alone would blame correct kernels. The other
+direction is sound, but two compiles showed it buys less than it looks:
+
+- A constant broadcast does not survive `-O2`. The optimiser forwards the
+  constant and deletes the shared array, so the textbook legal broadcast
+  never reaches the IR.
+- A uniform write does survive when the read is at a lane-varying index,
+  but its value goes through a float conversion the slicer does not model,
+  and an unmodelled instruction need not be a function of its operands at
+  all. Proving invariance there needs a list of opcodes known to be pure.
+
+So the dependence is reported and not acted on: it tells a reader which way
+to look, and claims nothing the frontend cannot support.
+
 ### Why UNDECIDED and never FAIL
 
 Every lane writing the **same** value to one address is a legal broadcast.

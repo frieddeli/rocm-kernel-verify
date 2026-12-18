@@ -494,8 +494,22 @@ def _parse_instr(text: str, lineno: int, block: str) -> Instr:
         return instr
 
     instr.op = "opaque"
+    # Keep the register operands even though the instruction is not
+    # modelled. The slicer still refuses an opaque instruction, so this
+    # cannot widen what gets translated. What it allows is asking whether a
+    # value depends on the lane id, which is a question about the graph
+    # rather than about the instruction: `uitofp i32 %tx to float` cannot be
+    # translated and still carries the lane id straight through.
+    # Read the operands from the right of the `=`, so the instruction's own
+    # destination is not counted as one of its inputs.
+    rhs = text.split("=", 1)[1] if "=" in text else text
+    instr.args = [_operand(t) for t in _OPAQUE_REG.findall(rhs)]
     return instr
 
+
+# A register operand of an instruction this parser does not model. The `%`
+# is kept, because that is how every other operand reaches the slicer.
+_OPAQUE_REG = re.compile(r"(?<![\w.$])(%[A-Za-z0-9_.$]+)")
 
 _DILOC = re.compile(
     r"^!(\d+)\s*=\s*!DILocation\(\s*line:\s*(\d+)"

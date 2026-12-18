@@ -48,6 +48,28 @@ inductive Step where
   | ldsLoad  (site : Nat) (ptr : Opd) (bytes : Nat)
   deriving Repr, Inhabited
 
+/-- Whether every lane of a wavefront stores the same thing at a site.
+
+    `invariant` means the stored value reads no lane id, so many lanes
+    writing one byte is a legal broadcast whatever order they land in.
+
+    `varying` means it reads a lane id. That is **not** enough to call the
+    store a fault: dependence over-approximates difference, and `t / 1000`
+    reads the lane id while being 0 for every lane of a 64-lane wavefront.
+
+    `unknown` means the frontend could not see through an instruction it
+    does not model. -/
+inductive LaneDep where
+  | invariant
+  | varying
+  | unknown
+  deriving Repr, Inhabited, DecidableEq
+
+def LaneDep.brief : LaneDep → String
+  | .invariant => "the stored value reads no lane id"
+  | .varying   => "the stored value reads a lane id"
+  | .unknown   => "the frontend could not tell what the lanes store"
+
 structure Phi where
   dst  : Nat
   arms : Array (Nat × Opd)
@@ -74,6 +96,9 @@ structure Kernel where
   blocks : Array Block
   /-- Human-readable name of each store site, for the report. -/
   sites  : Array String
+  /-- Whether the lanes store the same thing, by site. Only P0-6 reads it,
+      and a site the frontend said nothing about reads as `unknown`. -/
+  laneDep : Array LaneDep := #[]
   deriving Repr, Inhabited
 
 inductive EvKind where

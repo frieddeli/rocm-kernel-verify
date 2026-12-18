@@ -110,6 +110,29 @@ jobs:
             exit 1
           fi
 
+      - name: A lane conflict must say what the lanes store
+        run: |
+          set -e
+          python3 rkv.py check \
+            --case examples/lane-conflict/lane_conflict.case.json \
+            --json > /tmp/lanedep.out || true
+          python3 - <<'PY'
+          import json, pathlib
+          r = json.load(open("/tmp/lanedep.out"))["specs"]
+          notes = json.dumps(r["p0_6"]["notes"])
+          assert r["p0_6"]["verdict"] == "UNDECIDED", r["p0_6"]
+          # Dependence tells the reader which way to look. It does not
+          # settle the verdict: t / 1000 reads the lane id and is 0 for
+          # every lane of a 64-lane wavefront.
+          assert "reads a lane id" in notes, notes
+          # The constant broadcast does not survive -O2, so the pattern
+          # this spec was most worried about never reaches the IR.
+          ir = pathlib.Path(
+              "examples/lane-conflict/lane_bcast.gfx906.ll").read_text()
+          assert "addrspace(3)" not in ir, "the LDS survived"
+          print("the brief says what the lanes store; the broadcast is gone")
+          PY
+
       - name: A family must not turn an UNDECIDED into a FAIL
         run: |
           set -e

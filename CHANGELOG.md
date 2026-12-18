@@ -44,6 +44,37 @@ single launch goes through. One `native_decide` covers the family, and
 is broken costs one launch rather than all of them. The counterexample
 carries the member's label.
 
+### Added, P0-6 says what the lanes store
+- A lane conflict's brief now ends with whether the stored value reads a
+  lane id, which the frontend answers by walking the same def-use graph it
+  walks to decide what moves an address.
+
+The verdict is unchanged, deliberately. Dependence over-approximates
+difference: `t / 1000` reads the lane id and is 0 for every lane of a
+64-lane wavefront, so a FAIL on dependence alone would blame correct
+kernels. The other direction is sound, and two compiles showed it buys less
+than it looks:
+
+- A constant broadcast does not survive `-O2`. The optimiser forwards the
+  constant, deletes the shared array, and writes the constant straight to
+  global memory, so the textbook legal broadcast never reaches the IR.
+  `examples/lane-conflict/lane_bcast.hip` records it.
+- A uniform write survives when the read is at a lane-varying index, but its
+  value goes through `uitofp`, which the slicer does not model. An unmodelled
+  instruction need not be a function of its operands at all, so the walk
+  reports that it could not tell rather than claiming a broadcast. Proving
+  invariance there needs a list of opcodes known to be pure.
+  `examples/lane-conflict/lane_uniform.hip` records it.
+
+So the dependence is reported and not acted on. An UNDECIDED with no detail
+tells a reader nothing about which way to look; this one does.
+
+The parser now keeps an unmodelled instruction's register operands, because
+the question is about the graph rather than about the instruction. This
+cannot widen what gets translated: the slicer refuses an unmodelled
+instruction before traversing it, and the suite checks that an address
+depending on a float conversion is still refused.
+
 ### Added, a README for every example
 - The five oldest examples had none: `splitk`, `splitk-bug`, `splitk-race`,
   `barrier` and `barrier-bug`. Each now states what it is, what changed from
@@ -213,8 +244,8 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 308 tests, up from 199.
-- CI is 23 steps.
+- 314 tests, up from 199.
+- CI is 24 steps.
 
 ## 0.7.0 — 2026-12-18
 

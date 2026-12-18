@@ -519,10 +519,14 @@ Not done, in order:
    tool is. See "Launch families" in `docs/specs.md`.
 2. A verdict on a lane write conflict. P0-6 finds two lanes of one
    wavefront writing one LDS byte at one instruction, where the hardware
-   fixes no order, and reports UNDECIDED with the site. It cannot say FAIL,
-   because every lane writing the same value to one address is a legal
-   broadcast and the KIR carries no stored value. Deciding it means
-   extending the contract to carry one.
+   fixes no order, and reports UNDECIDED with the site and with whether the
+   stored value reads a lane id. It cannot say FAIL on that: dependence
+   over-approximates difference, and `t / 1000` reads the lane id while
+   being 0 for every lane of a 64-lane wavefront. A verdict needs the values
+   compared rather than their dependence, which means carrying the stored
+   value in the KIR, and float stores would stay UNDECIDED even then because
+   numerics are out of scope. Two compiles also showed the case is narrower
+   than it looks: a constant broadcast does not survive `-O2` at all.
    A kernel that passes data between lanes at different instructions also
    has to stop the compiler reordering the accesses, with
    `__builtin_amdgcn_wave_barrier()` or a volatile access, and no spec here

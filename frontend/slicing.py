@@ -169,6 +169,76 @@ class Slicer:
             else:
                 stack.extend(ins.args)
 
+    # Which lane ids a value may depend on. `_mark` asks whether a value
+    # can be translated; this asks only whether it reaches a lane id, so it
+    # must walk through instructions `_mark` would refuse. A float
+    # conversion cannot be translated and still carries the lane id
+    # straight through.
+    _LANE_IDS = ("tx", "ty", "tz")
+
+    def lane_dep(self, tok: str) -> str:
+        """`invariant`, `varying` or `unknown` for one stored value.
+
+        `invariant` means every lane of a wavefront stores the same thing,
+        which makes a write to one byte by many lanes a legal broadcast
+        whatever order they land in.
+
+        `varying` means the value reads a lane id. That is **not** enough to
+        call the store a fault: dependence over-approximates difference, and
+        `t / 1000` reads the lane id while being 0 for every lane of a
+        64-lane wavefront. Deciding a fault needs the values compared, not
+        their dependence.
+
+        `unknown` means the walk stopped at something it cannot see
+        through, such as a load or an opaque call.
+        """
+        seen: set[str] = set()
+        stack = [tok]
+        unknown = False
+        # An instruction this slicer does not model may not be a pure
+        # function of its operands, so reaching no lane id through one does
+        # not prove the value is the same in every lane. Such an
+        # instruction is still walked, because finding a lane id behind it
+        # does prove dependence, but it rules out answering `invariant`.
+        impure = False
+        while stack:
+            cur = stack.pop()
+            try:
+                cur = self.resolve(cur)
+            except Refusal:
+                unknown = True
+                continue
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if self._literal(cur) is not None:
+                continue
+            if cur in self.lds_sizes or cur.startswith("@"):
+                # A buffer address is the same for every lane.
+                continue
+            if not cur.startswith("%"):
+                unknown = True
+                continue
+            if cur in self.param_of:
+                # A kernel argument is the same for every work item.
+                continue
+            ins = self.defs.get(cur)
+            if ins is None:
+                unknown = True
+                continue
+            if ins.op == "id":
+                if ins.attrs.get("which") in self._LANE_IDS:
+                    return "varying"
+                # A workgroup id is the same for every lane in the group.
+                continue
+            if ins.op in ("load", "opaque", "call"):
+                impure = True
+            if not ins.args:
+                unknown = True
+                continue
+            stack.extend(ins.args)
+        return "unknown" if unknown or impure else "invariant"
+
     def _check_supported(self, ins: Instr) -> None:
         if ins.op == "bin":
             if ins.attrs.get("kind") not in _BIN_OK:
@@ -422,13 +492,19 @@ class Slicer:
                         and ins.attrs.get("addrspace") == 3:
                     if id(ins) in self.kept_lds:
                         is_st = ins.op == "store"
-                        steps.append({
+                        step = {
                             "op": "ldsStore" if is_st else "ldsLoad",
                             "site": site_of[id(ins)],
                             "ptr": self.opd(ins.args[1] if is_st
                                             else ins.args[0]),
                             "bytes": int(ins.attrs["bytes"]) if is_st
-                            else _ty_bytes_of(ins)})
+                            else _ty_bytes_of(ins)}
+                        if is_st:
+                            # Whether every lane stores the same thing.
+                            # P0-6 needs this to tell a legal broadcast
+                            # from an unordered write.
+                            step["lane"] = self.lane_dep(ins.args[0])
+                        steps.append(step)
                     continue
                 if ins.op == "load" and id(ins) in self.kept_loads:
                     steps.append({"op": "load", "site": site_of[id(ins)],

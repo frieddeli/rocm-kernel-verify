@@ -43,6 +43,43 @@ Line 15 is the write. Work item 1 and work item 0 both land on byte 0.
 
 `lane_ok.case.json` passes both specs.
 
+## What the report tells you
+
+The brief says whether the stored value reads a lane id:
+
+```
+laneConflict ... lds=2 byte=0 (the stored value reads a lane id)
+```
+
+"Reads a lane id" is not "writes a different value", so this does not
+settle the verdict. `t / 1000` reads the lane id and is 0 for every lane of
+a 64-lane wavefront. What it does is tell you which way to look, which an
+UNDECIDED with no detail cannot.
+
+Three readings are possible:
+
+| Brief says | Means |
+|---|---|
+| reads a lane id | probably a real conflict; read the site |
+| reads no lane id | the lanes store one value: a legal broadcast |
+| could not tell | the value goes through an instruction the slicer does not model |
+
+## Two things the compiler settled
+
+`lane_bcast.hip` writes a constant from every lane, which is the textbook
+legal broadcast. At `-O2` there is **no LDS in the output at all**: the
+optimiser forwards the constant, deletes the shared array, and writes the
+constant straight to global memory. The pattern this spec was most worried
+about never reaches the IR.
+
+`lane_uniform.hip` stores a kernel argument instead, which is uniform by
+definition, and reads at a lane-varying index so the write cannot be
+forwarded. That one keeps its LDS. The stored value is
+`uitofp i32 %n to float`, which the slicer does not model, so the report
+says it could not tell rather than claiming a broadcast. Answering
+"invariant" there would need a list of opcodes known to be pure functions of
+their operands.
+
 ## Why UNDECIDED and not FAIL
 
 Every lane writing the **same** value to one address is a legal broadcast.

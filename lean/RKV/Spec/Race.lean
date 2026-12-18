@@ -42,7 +42,7 @@ inductive RaceFinding where
       values written, which this contract does not carry, so this is
       reported as undecided rather than as a fault. -/
   | laneConflict (wg : Ctx) (site : String) (c : Ctx) (other : Nat)
-      (epoch : Nat) (buf off : Nat)
+      (epoch : Nat) (buf off : Nat) (dep : LaneDep)
   /-- The kernel ran more barriers than the spec made room for. -/
   | tooManyEpochs (c : Ctx) (epochs : Nat)
   /-- An LDS access landed outside the LDS the compiler declared. -/
@@ -56,10 +56,11 @@ def RaceFinding.brief : RaceFinding → String
       s!"wi=({c.lx},{c.ly},{c.lz}) wave={w} other=wave{o} " ++
       s!"epoch={ep} lds={b} byte={off} " ++
       (if wr then "thisAccessWrites" else "theOtherAccessWrote")
-  | .laneConflict wg s c o ep b off =>
+  | .laneConflict wg s c o ep b off dep =>
       s!"laneConflict wg=({wg.gx},{wg.gy},{wg.gz}) site={s} " ++
       s!"wi=({c.lx},{c.ly},{c.lz}) other=item{o} " ++
-      s!"epoch={ep} lds={b} byte={off}"
+      s!"epoch={ep} lds={b} byte={off} " ++
+      s!"({dep.brief})"
   | .tooManyEpochs c n => s!"tooManyEpochs {ctxBrief c} epochs={n}"
   | .outsideLds s c b off by_ =>
       s!"outsideLds site={s} {ctxBrief c} lds={b} off={off} bytes={by_}"
@@ -185,7 +186,8 @@ def scanLanes (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
           if sh.site[i]! == e.site + 1 && sh.wave[i]! == wave + 1
               && sh.item[i]! != item + 1 then
             return .error (.laneConflict wg (siteName k e.site) c
-                            (sh.item[i]! - 1) epoch e.buf (off + d))
+                            (sh.item[i]! - 1) epoch e.buf (off + d)
+                            (laneDepOf k e.site))
           sh := { site := sh.site.set! i (e.site + 1),
                   item := sh.item.set! i (item + 1),
                   wave := sh.wave.set! i (wave + 1) }
