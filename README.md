@@ -503,7 +503,8 @@ the right finding.
 
 Version 0.8. Six specs, ten worked examples, three wait-counter families,
 a host capture through six entry points, and twelve theorems in the Lean
-kernel. Every spec on the roadmap is built.
+kernel. Every spec on the roadmap is built, and a case file may ask about a
+declared set of launches rather than one.
 
 Not done, in order:
 
