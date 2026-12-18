@@ -5,8 +5,8 @@ Check AMD GPU kernels for indexing bugs with Lean 4. No GPU is needed.
 This project applies the method of
 [lean_kernel_verify](https://github.com/facebookresearch/lean_kernel_verify)
 (LKV, MIT, Meta) to AMDGPU. LKV reads PTX and targets NVIDIA Blackwell. This
-project reads AMDGPU LLVM IR and assembly, and targets gfx906 and gfx1100,
-with a worked example on each. The architecture is LKV's. No source code was
+project reads AMDGPU LLVM IR and assembly, and targets gfx906, gfx1100 and
+gfx1200, with a worked example on each. The architecture is LKV's. No source code was
 copied. See [NOTICE](NOTICE).
 
 There is no hand-written model of the kernel. The real compiler runs, and the
@@ -283,6 +283,7 @@ wrong PASS.
 | [lean/RKV/WirProofs.lean](lean/RKV/WirProofs.lean) | the theorems proved in the Lean kernel, with no extra axioms |
 | [examples/waitcnt-bug/README.md](examples/waitcnt-bug/README.md) | why P0-5 reads the assembly and not the IR |
 | [examples/splitk-rdna/README.md](examples/splitk-rdna/README.md) | what changes on a second target |
+| [examples/splitk-gfx12/README.md](examples/splitk-gfx12/README.md) | what changes again on RDNA4 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | adding a spec, and the refusal discipline |
 
 ## Writing a case file
@@ -372,10 +373,11 @@ hipcc -x hip --offload-arch=gfx906 --cuda-device-only \
 The two come from one source and one set of flags. `s_waitcnt` appears only
 in the second, which is why P0-5 reads it.
 
-For a second target, change one flag. `examples/splitk-rdna` is the same
+For another target, change one flag. `examples/splitk-rdna` is the same
 source at `--offload-arch=gfx1100`, and its case file sets
 `"wave_size": 32`, because RDNA runs 32 lanes to a wavefront where gfx906
-runs 64.
+runs 64. `examples/splitk-gfx12` is the same source again at
+`--offload-arch=gfx1200`, where the counters are split four ways.
 
 `-gline-tables-only` keeps the `-O2` code identical and adds the line tables
 that put a source line on each finding. Without it the report falls back to IR
@@ -450,11 +452,13 @@ purpose: no compiled kernel tried here emits an `expcnt` wait, so there is
 no correct output to check a model against, and a guess here is a wrong
 verdict.
 
-P0-5 models two wait-counter families: gfx9, where a store counts in
-`vmcnt`, and gfx10, covering RDNA1 to RDNA3, where it counts in a separate
-`vscnt` and `vmcnt` counts loads alone. The frontend reads `.amdgcn_target`
-and refuses any other target, gfx12 included, because reading a kernel with
-the wrong counter model can make a missing wait look like a PASS.
+P0-5 models three wait-counter families: gfx9, where a store counts in
+`vmcnt`; gfx10, covering RDNA1 to RDNA3, where a store counts in a separate
+`vscnt` and `vmcnt` counts loads alone; and gfx12, RDNA4, where there are
+four counters with an opcode each and the shared `lgkmcnt` is split into
+`s_wait_dscnt` and `s_wait_kmcnt`. The frontend reads `.amdgcn_target` and
+refuses any other target, because reading a kernel with the wrong counter
+model can make a missing wait look like a PASS.
 
 ## Tests
 
@@ -474,8 +478,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.7. Five specs, seven worked examples, two targets, a host capture.
-Every spec on the roadmap is built.
+Version 0.8. Five specs, eight worked examples, three wait-counter families,
+a host capture through two entry points, and twelve theorems in the Lean
+kernel. Every spec on the roadmap is built.
 
 Not done, in order:
 
@@ -494,9 +499,11 @@ Not done, in order:
 4. `hipExtModuleLaunchKernel` and `hipGraphLaunch` captures. Neither is
    interposed, so a launch through either is not recorded at all. The
    packed `extra` form of `hipModuleLaunchKernel` is seen but refused.
-5. gfx12 and later. All five specs are checked on gfx906 and gfx1100, with
-   a worked example for each. RDNA4 renames and splits the wait counters
-   again, so P0-5 refuses it rather than reading it with the wrong model.
+5. Targets past gfx12. P0-5 is checked on gfx906, gfx1100 and gfx1200,
+   with a worked example for each, and refuses anything else rather than
+   reading it with the wrong counter model. A `flat_*` operation on gfx12
+   is refused too, since none of these kernels emits one there and a model
+   would have nothing to check itself against.
 
 ## Licence
 

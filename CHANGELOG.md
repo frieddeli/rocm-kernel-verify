@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.8.0 — 2026-12-18
+
+gfx12 was refused. It is now a checked target, which makes three
+wait-counter families.
+
+### Added, gfx12 (RDNA4)
+- `frontend/isa.py` reads the gfx12 scheme: `s_wait_loadcnt`,
+  `s_wait_storecnt`, `s_wait_dscnt` and `s_wait_kmcnt`, each with its count
+  in hex.
+- `examples/splitk-gfx12`, the split-K kernel at `--offload-arch=gfx1200`:
+  1634 lines, 92 memory operations across all four counters, P0-5 PASS.
+- `Counter.ds` and `Counter.km` in the model, with `RegState.pd` and
+  `RegState.pk` to match.
+
+RDNA4 does not only rename the counters, it splits them. On gfx9 a single
+`s_waitcnt lgkmcnt(0)` covered an LDS read and a scalar load together. On
+gfx12 the two sit in separate queues, so `s_wait_dscnt 0x0` says nothing
+about a pending `s_load`. Carrying the old shared counter forward would
+report a use as covered when nothing had waited for it.
+
+The split also removes a complication. A shared counter needs class
+tracking, because operations of different classes may retire out of order
+and only `lgkmcnt(0)` orders them. Separate counters always retire in
+order, so a non-zero gfx12 wait is exact and no class is tracked.
+
+A PASS proves nothing on its own, so the suite breaks the wait standing
+between 17 `ds_load_b128` operations and their first use, three ways:
+deleted, weakened from `0xc` to `0xd`, and swapped for `s_wait_kmcnt`. All
+three FAIL at `reg=v82`, naming `dscnt`. The third is the case that only
+separate counters can catch, and CI runs it.
+
+### Added, four more theorems
+- `clearIf_clear`, `clearIf_le`, `bumpIf_clear`, `bumpIf_le`. Twelve
+  hand-written theorems now, still with no axiom beyond Lean's three.
+
+Extending the proofs to four counters forced an improvement worth having on
+its own: `bumpReg` and `waitReg` each repeated the same per-count update
+four times over, and the proofs timed out on the resulting case tree.
+Factoring the repetition into `bumpIf` and `clearIf` gave each step a name
+and a lemma, and the proofs became short. Behaviour is unchanged.
+
+### Refused on gfx12, not guessed
+- A `flat_*` operation reaches two of the four counters, and no kernel here
+  emits one on that target, so there is nothing to check a model against.
+- Any `s_wait_*` form the model does not know, such as a combined
+  `s_wait_loadcnt_dscnt`. Reading it as nothing would be a guess about what
+  it covers.
+- A gfx9 file relabelled `gfx1200`, because `s_waitcnt` is not a gfx12
+  opcode.
+
+### Changed
+- 219 tests, up from 199.
+- CI is 18 steps.
+
 ## 0.7.0 — 2026-12-18
 
 Spec P0-5, the last spec on the roadmap. The tool now reads the ISA as well

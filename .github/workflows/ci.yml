@@ -133,6 +133,40 @@ jobs:
           fi
           echo "the packed form refused, as it must"
 
+      - name: gfx12 example must PASS, and a swapped counter must FAIL
+        run: |
+          set -e
+          python3 rkv.py check --case examples/splitk-gfx12/case.json \
+            --json > /tmp/g.json || true
+          python3 - <<'PY'
+          import json, pathlib, subprocess, sys, tempfile
+          r = json.load(open("/tmp/g.json"))
+          assert r["specs"]["p0_5"]["verdict"] == "PASS", r["specs"]
+          print("gfx12 PASS ok")
+
+          # A PASS means nothing unless breaking the kernel is caught. On
+          # gfx9 one lgkmcnt covered LDS and scalar memory together, so
+          # swapping an LDS wait for a scalar one is the case that only
+          # separate gfx12 counters can reject.
+          src = pathlib.Path("examples/splitk-gfx12/splitk.gfx1200.s")
+          lines = src.read_text().splitlines(keepends=True)
+          i = next(n for n, l in enumerate(lines) if "s_wait_dscnt 0xc" in l)
+          lines[i] = lines[i].replace("s_wait_dscnt", "s_wait_kmcnt")
+          d = pathlib.Path(tempfile.mkdtemp())
+          (d / "k.s").write_text("".join(lines))
+          c = json.loads(pathlib.Path("examples/splitk-gfx12/case.json").read_text())
+          c["isa"] = str(d / "k.s")
+          (d / "case.json").write_text(json.dumps(c))
+          out = subprocess.run([sys.executable, "rkv.py", "check", "--case",
+                                str(d / "case.json"), "--json"],
+                               capture_output=True, text=True).stdout
+          r2 = json.loads(out)
+          assert r2["specs"]["p0_5"]["verdict"] == "FAIL", r2["specs"]
+          notes = json.dumps(r2["specs"]["p0_5"]["notes"])
+          assert "dscnt" in notes, notes[:300]
+          print("a dscnt wait swapped for kmcnt is caught")
+          PY
+
       - name: No document may repeat a paragraph
         run: |
           set -e

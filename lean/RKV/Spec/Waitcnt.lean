@@ -28,7 +28,8 @@ namespace RKV
 
 inductive WaitFinding where
   /-- A register is read while a load may still be on its way to it. -/
-  | uncovered (site : String) (reg : String) (onVm onLgkm : Bool)
+  | uncovered (site : String) (reg : String)
+              (onVm onLgkm onDs onKm : Bool) (gfx12 : Bool)
   /-- The fixpoint did not settle. The graph is finite, so this means the
       fuel was too small, not that the kernel is wrong. -/
   | notSettled (rounds : Nat)
@@ -36,11 +37,16 @@ inductive WaitFinding where
   | badBlock (b : Nat)
   deriving Repr, Inhabited
 
+/-- The counters a finding is waiting on, named as the target names them. -/
+def waitNames (v l d k g : Bool) : List String :=
+  (if v then [if g then "loadcnt" else "vmcnt"] else []) ++
+  (if l then ["lgkmcnt"] else []) ++
+  (if d then ["dscnt"] else []) ++ (if k then ["kmcnt"] else [])
+
 def WaitFinding.brief : WaitFinding → String
-  | .uncovered s r v l =>
-      s!"uncoveredUse site={s} reg={r} " ++
-      (if v && l then "waiting on vmcnt and lgkmcnt"
-       else if v then "waiting on vmcnt" else "waiting on lgkmcnt")
+  | .uncovered s r v l d k g =>
+      s!"uncoveredUse site={s} reg={r} waiting on " ++
+      String.intercalate " and " (waitNames v l d k g)
   | .notSettled n => s!"notSettled rounds={n}"
   | .badBlock b => s!"badBlock {b}"
 
@@ -54,7 +60,7 @@ def runBlock (b : WBlock) (st0 : State) : State :=
     match s with
     | .use _ _ => st
     | .mem c cls defs _ _ => markDefs (bump st c cls) c cls defs
-    | .wait vm lgkm _ => applyWait st vm lgkm
+    | .wait vm lgkm ds km _ => applyWait st vm lgkm ds km
 
 /-- Run one block's steps, and stop at the first register read too early. -/
 def checkBlock (w : Wir) (b : WBlock) (st0 : State) :
@@ -69,14 +75,16 @@ def checkBlock (w : Wir) (b : WBlock) (st0 : State) :
             let r := st[u]
             if r.pending then
               return (some (.uncovered (w.sites[site]!) (w.regs[u]!)
-                             (r.pv != clear) (r.pl != clear)), st)
+                             (r.pv != clear) (r.pl != clear)
+                             (r.pd != clear) (r.pk != clear) w.gfx12), st)
       | .mem c cls defs uses site =>
         for u in uses do
           if h : u < st.size then
             let r := st[u]
             if r.pending then
               return (some (.uncovered (w.sites[site]!) (w.regs[u]!)
-                             (r.pv != clear) (r.pl != clear)), st)
+                             (r.pv != clear) (r.pl != clear)
+                             (r.pd != clear) (r.pk != clear) w.gfx12), st)
         -- The destination too: a load landing where another load is still
         -- on its way, from the other queue, leaves either result behind.
         for d in defs do
@@ -84,9 +92,10 @@ def checkBlock (w : Wir) (b : WBlock) (st0 : State) :
             let r := st[d]
             if defHazard c cls r then
               return (some (.uncovered (w.sites[site]!) (w.regs[d]!)
-                             (r.pv != clear) (r.pl != clear)), st)
+                             (r.pv != clear) (r.pl != clear)
+                             (r.pd != clear) (r.pk != clear) w.gfx12), st)
         st := markDefs (bump st c cls) c cls defs
-      | .wait vm lgkm _ => st := applyWait st vm lgkm
+      | .wait vm lgkm ds km _ => st := applyWait st vm lgkm ds km
     return (none, st)
 
 /-- The state each block is entered with, at the fixpoint.
@@ -156,6 +165,6 @@ def useCount (w : Wir) : Nat :=
       match s with
       | .use u _ => a + u.size
       | .mem _ _ _ u _ => a + u.size
-      | .wait _ _ _ => a
+      | .wait _ _ _ _ _ => a
 
 end RKV

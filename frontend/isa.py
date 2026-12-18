@@ -43,6 +43,11 @@ VS = "vs"
 # classes may return out of order, so only `lgkmcnt(0)` orders them.
 DS, SMEM, FLAT = "ds", "smem", "flat"
 
+# gfx12 counters. `vm` doubles as loadcnt and `vs` as storecnt, because they
+# behave the same way; dscnt and kmcnt are new, being the two halves of the
+# old shared lgkmcnt.
+DSCNT, KMCNT = "dscnt", "kmcnt"
+
 _VMEM_PREFIX = ("global_", "buffer_", "scratch_", "image_", "tbuffer_")
 _FLAT_PREFIX = ("flat_",)
 _DS_PREFIX = ("ds_",)
@@ -57,6 +62,19 @@ _WRITES_ONLY = ("_store", "_write")
 _TARGET = re.compile(r'^\s*\.amdgcn_target\s+"[^"]*--(gfx\w+)')
 
 _VSCNT_WAIT = {"s_waitcnt_vscnt"}
+
+# gfx12 gives each counter its own opcode and a single hex operand.
+_GFX12_WAITS = {
+    "s_wait_loadcnt":  "vm",
+    "s_wait_storecnt": "vs",
+    "s_wait_dscnt":    "ds",
+    "s_wait_kmcnt":    "km",
+}
+# `s_wait_alu` waits on a register dependency inside the ALU, not on a
+# memory counter. It appears throughout gfx12 output and means nothing to
+# this model, so it is accounted for and otherwise ignored.
+_ALU_WAITS = {"s_wait_alu", "s_wait_depctr", "s_wait_bvhcnt",
+              "s_wait_samplecnt", "s_wait_expcnt"}
 
 
 def _vscnt_count(ins: "Ins") -> int | None:
@@ -94,9 +112,12 @@ _INDIRECT = ("s_setpc", "s_swappc", "s_call", "s_rfe")
 #   gfx9  : vmcnt counts loads and stores; lgkmcnt; expcnt.
 #   gfx10 : vmcnt counts loads only; vscnt counts stores; lgkmcnt; expcnt.
 #           gfx11 is the same scheme.
-#   gfx12 : renamed and split again (`s_wait_loadcnt`, `s_wait_storecnt`).
-#           Not modelled, so it is refused.
-GFX9, GFX10 = "gfx9", "gfx10"
+#   gfx12 : four separate counters, each with its own opcode:
+#           `s_wait_loadcnt` (loads), `s_wait_storecnt` (stores),
+#           `s_wait_dscnt` (LDS) and `s_wait_kmcnt` (scalar memory). The old
+#           shared `lgkmcnt` is split in two, so a wait on one says nothing
+#           about the other. Counts are written in hex.
+GFX9, GFX10, GFX12 = "gfx9", "gfx10", "gfx12"
 
 
 def family_of(target: str) -> str | None:
@@ -111,6 +132,8 @@ def family_of(target: str) -> str | None:
         return GFX9
     if target.startswith(("gfx10", "gfx11")):
         return GFX10
+    if target.startswith("gfx12"):
+        return GFX12
     return None
 
 
@@ -205,19 +228,33 @@ def classify(op: str, family: str = GFX9) -> tuple[str | None, str | None,
     Returns `(None, None, False)` when the opcode touches no counter.
     """
     if op.startswith(_FLAT_PREFIX):
+        if family == GFX12:
+            # A flat operation reaches two of the four gfx12 counters, and
+            # no kernel compiled here emits one on that target, so there is
+            # nothing to check a model against. Refused rather than guessed.
+            raise IsaRefusal(f"flat operation {op!r} on gfx12 is not "
+                             "modelled")
         # A flat operation may reach LDS, so it counts on both counters and
         # both have to be waited.
         returns = any(k in op for k in _RETURNS) or "_atomic" in op
         return FLAT, FLAT, returns
     if op.startswith(_DS_PREFIX):
-        return LGKM, DS, any(k in op for k in _RETURNS) or "_atomic" in op
+        returns = any(k in op for k in _RETURNS) or "_atomic" in op
+        # gfx12 gives LDS its own counter, so there is no class to track:
+        # two operations in one counter always retire in order.
+        if family == GFX12:
+            return DSCNT, None, returns
+        return LGKM, DS, returns
     if op.startswith(_SMEM_PREFIX):
-        return LGKM, SMEM, any(k in op for k in _RETURNS)
+        returns = any(k in op for k in _RETURNS)
+        if family == GFX12:
+            return KMCNT, None, returns
+        return LGKM, SMEM, returns
     if op.startswith(_VMEM_PREFIX):
         returns = any(k in op for k in _RETURNS) or "_atomic" in op
         # On gfx10 and gfx11 an operation that returns nothing sits in
         # vscnt, so it must not advance vmcnt.
-        if family == GFX10 and not returns:
+        if family in (GFX10, GFX12) and not returns:
             return VS, None, False
         return VM, None, returns
     return None, None, False
@@ -241,12 +278,14 @@ def target_of(text: str) -> str | None:
 def check_target(text: str) -> str:
     """Refuse any target whose wait counters this model does not describe.
 
-    Two schemes are modelled, gfx9's and gfx10's, and the difference matters:
-    on gfx10 and gfx11 a store sits in `vscnt` rather than `vmcnt`. Counting
-    it in `vmcnt` would make every later wait look as though it covered more
-    than it did, and that turns a missing wait into a PASS. gfx12 renames and
-    splits the counters again and is not modelled. A wrong PASS is the one
-    answer this tool must never give, so an unknown target is refused.
+    Three schemes are modelled, and the differences matter. On gfx10 and
+    gfx11 a store sits in `vscnt` rather than `vmcnt`; counting it in
+    `vmcnt` would make every later wait look as though it covered more than
+    it did, and that turns a missing wait into a PASS. On gfx12 the shared
+    `lgkmcnt` is split into `dscnt` and `kmcnt`, so a wait on one says
+    nothing about the other; treating them as one counter would again pass a
+    use that nothing had waited for. A wrong PASS is the one answer this
+    tool must never give, so an unknown target is refused.
     """
     t = target_of(text)
     if t is None:
@@ -254,8 +293,8 @@ def check_target(text: str) -> str:
                          "wait-counter model cannot be confirmed")
     if family_of(t) is None:
         raise IsaRefusal(f"target {t} has a wait-counter scheme this model "
-                         f"does not describe; gfx9, gfx10 and gfx11 are "
-                         f"modelled")
+                         f"does not describe; gfx9, gfx10, gfx11 and gfx12 "
+                         f"are modelled")
     return t
 
 
@@ -432,9 +471,36 @@ def build_wir(fn: IsaFunction) -> dict:
                     refusals.append({"reason": "s_waitcnt_vscnt with no "
                                                "count", "where": ins.raw})
                     continue
-                steps.append({"k": "wait", "vm": -1, "lgkm": -1,
-                              "vs": n, "site": site_of(ins)})
+                steps.append({"k": "wait", "vm": -1, "lgkm": -1, "ds": -1,
+                              "km": -1, "vs": n, "site": site_of(ins)})
                 n_wait += 1
+                continue
+            if fn.family == GFX12 and ins.op in _ALU_WAITS:
+                # Not a memory counter. Recorded as a step that changes
+                # nothing, so the instruction is accounted for.
+                steps.append({"k": "wait", "vm": -1, "lgkm": -1, "ds": -1,
+                              "km": -1, "vs": -1, "site": site_of(ins)})
+                n_wait += 1
+                continue
+            if fn.family == GFX12 and ins.op in _GFX12_WAITS:
+                n = _vscnt_count(ins)      # one hex operand, same reader
+                if n is None:
+                    refusals.append({"reason": f"{ins.op} with no count",
+                                     "where": ins.raw})
+                    continue
+                which = _GFX12_WAITS[ins.op]
+                step = {"k": "wait", "vm": -1, "lgkm": -1, "ds": -1,
+                        "km": -1, "vs": -1, "site": site_of(ins)}
+                step[which] = n
+                steps.append(step)
+                n_wait += 1
+                continue
+            if fn.family == GFX12 and ins.op.startswith("s_wait"):
+                # A form this model does not know, such as a combined
+                # `s_wait_loadcnt_dscnt`. Reading it as nothing would be a
+                # guess about what it covers, so it is refused.
+                refusals.append({"reason": f"unknown gfx12 wait {ins.op!r}",
+                                 "where": ins.raw})
                 continue
             if ins.op == "s_waitcnt" or ins.op.startswith("s_waitcnt_"):
                 found = _WAIT.findall(" ".join(ins.operands))
@@ -446,7 +512,7 @@ def build_wir(fn: IsaFunction) -> dict:
                 steps.append({"k": "wait",
                               "vm": counts.get("vmcnt", -1),
                               "lgkm": counts.get("lgkmcnt", -1),
-                              "vs": -1,
+                              "ds": -1, "km": -1, "vs": -1,
                               "site": site_of(ins)})
                 n_wait += 1
                 continue

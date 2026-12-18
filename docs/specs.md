@@ -215,15 +215,37 @@ Three points where the model is deliberately strict:
 Which counter a store sits in depends on the target, and it decides
 verdicts.
 
-| Family | Targets | `vmcnt` | Store counter |
-|---|---|---|---|
-| gfx9 | gfx900 to gfx95x, Vega and CDNA | loads and stores | `vmcnt` |
-| gfx10 | gfx10xx and gfx11xx, RDNA1 to RDNA3 | loads only | `vscnt`, waited by `s_waitcnt_vscnt` |
-| gfx12 | RDNA4 | renamed and split again | not modelled |
+| Family | Targets | Loads | Stores | LDS | Scalar |
+|---|---|---|---|---|---|
+| gfx9 | gfx900 to gfx95x, Vega and CDNA | `vmcnt` | `vmcnt` | `lgkmcnt` | `lgkmcnt` |
+| gfx10 | gfx10xx, gfx11xx, RDNA1 to RDNA3 | `vmcnt` | `vscnt` | `lgkmcnt` | `lgkmcnt` |
+| gfx12 | gfx12xx, RDNA4 | `s_wait_loadcnt` | `s_wait_storecnt` | `s_wait_dscnt` | `s_wait_kmcnt` |
 
-Settled by compiling one kernel for each target and reading the wait a fence
-between two stores produces: gfx906 gives `s_waitcnt vmcnt(0)`, gfx1030 and
-gfx1100 both give `s_waitcnt_vscnt null, 0x0`, and gfx1200 gives neither.
+Settled by compiling one kernel for each target and reading what the
+compiler emits. A fence between two stores gives `s_waitcnt vmcnt(0)` on
+gfx906, `s_waitcnt_vscnt null, 0x0` on gfx1030 and gfx1100, and
+`s_wait_storecnt 0x0` on gfx1200.
+
+Two things change on gfx12, and the second matters more than the first. The
+counters are renamed and each gets its own opcode, with its count in hex.
+And the shared `lgkmcnt` is **split**: LDS and scalar memory no longer share
+a queue. On gfx9 one `lgkmcnt(0)` covered both; on gfx12 `s_wait_dscnt 0x0`
+says nothing about a pending `s_load`. Carrying the old shared counter
+forward would report a use as covered when nothing had waited for it.
+
+The split also removes a complication. A shared counter needs class
+tracking, because two operations of different classes may retire out of
+order, so only `lgkmcnt(0)` orders them. Separate counters always retire in
+order, so on gfx12 a non-zero wait is exact and no class is tracked.
+
+`s_wait_alu` appears throughout gfx12 output. It waits on a register
+dependency inside the ALU, not on a memory counter, so it is accounted for
+and otherwise ignored. Any other `s_wait_*` form, such as a combined
+`s_wait_loadcnt_dscnt`, is refused rather than read as nothing.
+
+A `flat_*` operation on gfx12 reaches two counters at once. No kernel
+compiled here emits one on that target, so there is nothing to validate a
+model against, and it is refused.
 
 Nothing in this model ever waits on the store counter, because a store fills
 no register. The counter is kept apart only so that a store does not advance

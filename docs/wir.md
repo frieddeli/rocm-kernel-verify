@@ -55,15 +55,29 @@ Each step is one instruction. There are three kinds.
 |---|---|---|
 | `use` | `uses`, `site` | reads registers, touches no counter |
 | `mem` | `counter`, `cls`, `defs`, `uses`, `site` | a memory operation |
-| `wait` | `vm`, `lgkm`, `site` | `s_waitcnt`; `-1` means the instruction did not name that counter |
+| `wait` | `vm`, `lgkm`, `ds`, `km`, `vs`, `site` | a wait; `-1` means the instruction did not name that counter |
 
-`counter` is `vm`, `lgkm`, or `both` for a `flat_*` operation, which on gfx9
-may reach either memory and counts on both.
+`counter` is one of:
 
-`cls` is the class within `lgkmcnt`: `ds`, `smem`, `flat`, or `vmem` for a
-vector-memory operation, where the class is not used. The class matters
-because `lgkm` operations of different classes may return out of order, so
-only `lgkmcnt(0)` orders them against each other.
+| Value | Counter | Targets |
+|---|---|---|
+| `vm` | `vmcnt`, and `loadcnt` on gfx12 | all |
+| `vs` | `vscnt`, and `storecnt` on gfx12 | gfx10 and later |
+| `lgkm` | the shared `lgkmcnt` | gfx9, gfx10 |
+| `both` | a `flat_*` operation, counting on `vmcnt` and `lgkmcnt` at once | gfx9, gfx10 |
+| `dscnt` | `s_wait_dscnt`, LDS alone | gfx12 |
+| `kmcnt` | `s_wait_kmcnt`, scalar memory alone | gfx12 |
+
+`cls` is the class within the shared `lgkmcnt`: `ds`, `smem`, `flat`, or
+`vmem` where the class is not used. The class matters because `lgkm`
+operations of different classes may return out of order, so only
+`lgkmcnt(0)` orders them against each other.
+
+On gfx12 there is no class to track. LDS and scalar memory have separate
+counters there, and two operations in one counter always retire in order, so
+a non-zero wait is exact. That is also why the two cannot be merged: a
+`s_wait_dscnt` says nothing about a pending `s_load`, and treating them as
+one counter would pass a use that nothing had waited for.
 
 ### Why every register is a use
 

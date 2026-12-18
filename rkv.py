@@ -56,13 +56,17 @@ CLASS_A = [
     "RKV.mergeReg_wf",
     "RKV.mergeReg_isClear",
     "RKV.mergeReg_pending",
+    "RKV.clearIf_clear",
+    "RKV.clearIf_le",
     "RKV.waitReg_isClear",
     "RKV.waitReg_wf",
+    "RKV.bumpIf_clear",
+    "RKV.bumpIf_le",
     "RKV.bumpReg_isClear",
     "RKV.bumpReg_wf",
 ]
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

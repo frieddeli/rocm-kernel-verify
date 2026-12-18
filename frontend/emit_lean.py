@@ -368,9 +368,13 @@ def emit(kir: dict, case: dict, module: str = "Case",
 
 
 _COUNTER = {"vm": "Counter.vm", "lgkm": "Counter.lgkm",
-            "both": "Counter.both", "vs": "Counter.vs"}
+            "both": "Counter.both", "vs": "Counter.vs",
+            # gfx12: the two halves of the old shared lgkmcnt.
+            "dscnt": "Counter.ds", "kmcnt": "Counter.km"}
 _CLS = {"ds": "LgkmClass.ds", "smem": "LgkmClass.smem",
-        "flat": "LgkmClass.flat", "vmem": "LgkmClass.none"}
+        "flat": "LgkmClass.flat", "vmem": "LgkmClass.none",
+        # gfx12 counters carry no class: each is a queue of its own.
+        None: "LgkmClass.none"}
 
 
 def _lean_str(s: str) -> str:
@@ -389,7 +393,9 @@ def _wstep(s: dict) -> str:
         def opt(v):
             v = int(v)
             return "none" if v < 0 else f"(some {v})"
-        return f".wait {opt(s['vm'])} {opt(s['lgkm'])} {int(s['site'])}"
+        return (f".wait {opt(s['vm'])} {opt(s['lgkm'])} "
+                f"{opt(s.get('ds', -1))} {opt(s.get('km', -1))} "
+                f"{int(s['site'])}")
     if k == "mem":
         c = _COUNTER[s["counter"]]
         cls = _CLS[s["cls"]]
@@ -417,7 +423,7 @@ def emit_wir(wir: dict, module: str = "Wait", fuel: int = 200) -> str:
         "-- more room than its default.",
         "set_option maxRecDepth 100000",
         "",
-        f"/-- {wir['kernel']}, from its gfx9 ISA. -/",
+        f"/-- {wir['kernel']}, from its {wir.get('family', 'gfx9')} ISA. -/",
         "def wir : Wir :=",
         f"  {{ nregs := {int(wir['nregs'])}",
         f"  , entry := {int(wir['entry'])}",
@@ -435,7 +441,10 @@ def emit_wir(wir: dict, module: str = "Wait", fuel: int = 200) -> str:
         "  , sites := #[" + ", ".join(_lean_str(s) for s in wir["sites"])
         + "]",
         "  , regs := #[" + ", ".join(_lean_str(s) for s in wir["regs"])
-        + "] }",
+        + "]",
+        # Only the wording of a finding depends on this, never a verdict.
+        f"  , gfx12 := {'true' if wir.get('family') == 'gfx12' else 'false'}"
+        " }",
         "",
         f"/-- Rounds the fixpoint may take before it is called stuck. -/",
         f"def fuel : Nat := {int(fuel)}",

@@ -1,0 +1,15 @@
+{
+  "case": "splitk-gfx12-waitcnt",
+  "kernel": "splitk_kernel",
+  "isa": "examples/splitk-gfx12/splitk.gfx1200.s",
+  "target": "gfx1200",
+  "spec": {
+    "p0_5": {
+      "fuel": 200,
+      "note": "RDNA4 splits lgkmcnt into dscnt and kmcnt, so a wait on one says nothing about the other."
+    }
+  },
+  "toolchain": {
+    "isa_flags": "hipcc --cuda-device-only -O2 -gline-tables-only --offload-arch=gfx1200 -S"
+  }
+}

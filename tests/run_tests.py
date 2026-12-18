@@ -50,6 +50,8 @@ LC_CASE = FIX / "loop_carried_case.json"
 LC_OK_CASE = FIX / "loop_carried_ok_case.json"
 SC9_CASE = FIX / "store_counter_gfx9_case.json"
 SC10_CASE = FIX / "store_counter_gfx10_case.json"
+GFX12_CASE = ROOT / "examples/splitk-gfx12/case.json"
+GFX12_ISA = ROOT / "examples/splitk-gfx12/splitk.gfx1200.s"
 RDNA_CASE = ROOT / "examples/splitk-rdna/case.json"
 RDNA_ISA = ROOT / "examples/splitk-rdna/splitk.gfx1100.s"
 TRACE = FIX / "capture_trace.jsonl"
@@ -604,12 +606,12 @@ def test_isa() -> None:
           isa.classify("v_fmac_f32") == (None, None, False))
 
     # Wait-counter families. gfx9 counts a store in vmcnt; gfx10 and gfx11
-    # count it in vscnt and leave vmcnt to loads. gfx12 renames the counters
-    # again and is not modelled.
+    # count it in vscnt and leave vmcnt to loads; gfx12 splits the shared
+    # lgkmcnt into dscnt and kmcnt and gives each counter its own opcode.
     for t, want in (("gfx906", isa.GFX9), ("gfx90a", isa.GFX9),
                     ("gfx942", isa.GFX9), ("gfx1030", isa.GFX10),
-                    ("gfx1100", isa.GFX10), ("gfx1200", None),
-                    ("gfx803", None)):
+                    ("gfx1100", isa.GFX10), ("gfx1200", isa.GFX12),
+                    ("gfx1201", isa.GFX12), ("gfx803", None)):
         check(f"{t} maps to {want}", isa.family_of(t) == want,
               f"{t} -> {isa.family_of(t)}")
     check("a gfx9 store counts in vmcnt",
@@ -621,11 +623,37 @@ def test_isa() -> None:
     check("a returning atomic counts in vmcnt on gfx10",
           isa.classify("global_atomic_add_f32", isa.GFX10)[0] == isa.VM)
 
-    # An unmodelled target must be refused, never read with the wrong model.
+    # gfx12 counters. Each class has its own queue, so no class is tracked.
+    check("a gfx12 LDS op counts in dscnt",
+          isa.classify("ds_load_b128", isa.GFX12) == (isa.DSCNT, None, True))
+    check("a gfx12 scalar load counts in kmcnt",
+          isa.classify("s_load_b64", isa.GFX12) == (isa.KMCNT, None, True))
+    check("a gfx12 load counts in loadcnt",
+          isa.classify("global_load_b32", isa.GFX12)[0] == isa.VM)
+    check("a gfx12 store counts in storecnt",
+          isa.classify("global_store_b32", isa.GFX12)[0] == isa.VS)
+    check("a returning atomic counts in loadcnt on gfx12",
+          isa.classify("global_atomic_add_u32", isa.GFX12)[0] == isa.VM)
+    # A flat operation reaches two gfx12 counters and no kernel here emits
+    # one, so there is nothing to check a model against.
+    try:
+        isa.classify("flat_load_b32", isa.GFX12)
+        check("a flat op is refused on gfx12", False, "it was accepted")
+    except isa.IsaRefusal as e:
+        check("a flat op is refused on gfx12", "gfx12" in str(e.reason),
+              str(e.reason))
+
+    # A gfx9 file relabelled as gfx12 must be refused: `s_waitcnt` is not a
+    # gfx12 opcode, and reading it as one would be a guess.
     r = isa.wir_from_text(
         BARRIER_ISA.read_text().replace("gfx906", "gfx1200"),
         "barrier_kernel")
-    check("a gfx12 target is refused", bool(r["refusals"]), str(r)[:200])
+    check("a gfx9 file relabelled gfx12 is refused", bool(r["refusals"]),
+          str(r)[:200])
+    check("an unmodelled target is still refused",
+          bool(isa.wir_from_text(
+              BARRIER_ISA.read_text().replace("gfx906", "gfx803"),
+              "barrier_kernel")["refusals"]))
     check("a file with no target directive is refused",
           bool(isa.wir_from_text("k:\n\ts_endpgm\n", "k")["refusals"]))
     check("the real example states its target and family",
@@ -715,8 +743,8 @@ def test_waitcnt() -> None:
 
     # An unmodelled target must be UNDECIDED through the whole tool, not
     # just in the frontend.
-    gfx12 = pathlib.Path(tempfile.mkdtemp()) / "gfx12.s"
-    gfx12.write_text(BARRIER_ISA.read_text().replace("gfx906", "gfx1200"))
+    gfx12 = pathlib.Path(tempfile.mkdtemp()) / "gfx803.s"
+    gfx12.write_text(BARRIER_ISA.read_text().replace("gfx906", "gfx803"))
     c = json.loads(XC_CASE.read_text())
     c["kernel"] = "barrier_kernel"
     c["isa"] = str(gfx12)
@@ -804,6 +832,65 @@ def test_audit() -> None:
           proofs.read_text() == keep_p and tool.read_text() == keep_t)
 
 
+def test_gfx12(fast: bool = False) -> None:
+    print("gfx12, the third counter family (Lean)")
+    # RDNA4 splits the shared lgkmcnt into dscnt and kmcnt. A wait on one
+    # says nothing about the other, so a model that treats them as one
+    # counter passes uses nothing waited for.
+    text = GFX12_ISA.read_text()
+    w = isa.wir_from_text(text, "splitk_kernel")
+    check("the gfx12 ISA parses with no refusal", not w["refusals"],
+          str(w["refusals"])[:200])
+    check("it is read as the gfx12 family", w["family"] == isa.GFX12,
+          str(w["family"]))
+    counters = {st["counter"] for b in w["blocks"] for st in b["steps"]
+                if st["k"] == "mem"}
+    check("all four gfx12 counters appear",
+          counters == {isa.VM, isa.VS, isa.DSCNT, isa.KMCNT}, str(counters))
+    check("its hex counts are read", any(
+        st.get("ds", -1) > 9 for b in w["blocks"] for st in b["steps"]
+        if st["k"] == "wait"), "no count above 9 was parsed")
+    # s_wait_alu is a register hazard, not a memory counter.
+    check("s_wait_alu is read, not refused", "s_wait_alu" in text
+          and not w["refusals"])
+    if fast:
+        return
+
+    r = run_rkv(GFX12_CASE, "G0")
+    check("the real gfx12 kernel's waits cover its uses",
+          sv(r, "p0_5") == "PASS", f"{sv(r,'p0_5')} {r.get('notes')}")
+
+    # The wait between 17 LDS loads and their first use. Break it three
+    # ways; each must be caught, or the PASS above means nothing.
+    lines = text.splitlines(keepends=True)
+    i = next(n for n, l in enumerate(lines) if "s_wait_dscnt 0xc" in l)
+    broken = {
+        "a deleted dscnt wait": "".join(lines[:i] + lines[i + 1:]),
+        # 0xc clears a count of 12 or more; 0xd leaves the one at 12 behind.
+        "a dscnt wait weakened by one":
+            "".join(lines[:i] + [lines[i].replace("0xc", "0xd")]
+                    + lines[i + 1:]),
+        # The gfx12-only case. On gfx9 a single lgkmcnt covered LDS and
+        # scalar memory together, so only separate counters reject this.
+        "a dscnt wait swapped for kmcnt":
+            "".join(lines[:i]
+                    + [lines[i].replace("s_wait_dscnt", "s_wait_kmcnt")]
+                    + lines[i + 1:]),
+    }
+    for n, (what, body) in enumerate(broken.items()):
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "k.s").write_text(body)
+        c = json.loads(GFX12_CASE.read_text())
+        c["isa"] = str(d / "k.s")
+        (d / "case.json").write_text(json.dumps(c))
+        r = run_rkv(d / "case.json", f"G{n + 1}")
+        check(f"{what} is caught", sv(r, "p0_5") == "FAIL",
+              f"{sv(r,'p0_5')} {r.get('notes')}")
+        note = " ".join(r.get("notes", []) if isinstance(r.get("notes"), list)
+                        else [str(r.get("notes"))])
+        check(f"{what} names dscnt", "dscnt" in note, note[:160])
+
+
 def test_targets() -> None:
     print("second target, gfx1100 (Lean)")
     r = run_rkv(RDNA_CASE, "T0")
@@ -852,7 +939,10 @@ def main() -> int:
         test_races()
         test_negatives()
         test_waitcnt()
-        test_targets()
+    # Its parse checks are cheap; only the Lean runs need the full suite.
+    test_gfx12(fast=a.fast)
+    test_targets()
+    if not a.fast:
         test_audit()
 
     print()
