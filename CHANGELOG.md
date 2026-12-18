@@ -22,7 +22,47 @@ as the LLVM IR, and gfx1100 is a checked target rather than a claim.
   fails it, naming the register and the counter. The example states plainly
   that the assembly is hand-edited, and why.
 - An `isa` field in the case file, and the assembly for three examples.
-- 172 tests, up from 83.
+- 199 tests, up from 83.
+
+### Added, a second capture entry point
+- The capture library now interposes `hipModuleLaunchKernel`, which is what
+  a framework calls when it loads a code object at run time instead of
+  linking the kernel in. Until now such a launch was invisible.
+- Its `kernelParams` form is read; its `extra` form, one packed argument
+  buffer, is refused rather than parsed, because reading it needs the ABI's
+  padding rules and a wrong guess shifts every argument silently.
+- The trace records which entry point a launch came through, and the case
+  file carries it.
+- `rkv.py capture --isa` fills in the ISA path and asks for `p0_5`. A
+  captured case could already carry that spec, since it takes nothing from
+  the launch, but it needed a hand edit. Without the flag nothing changes.
+
+The grid unit is the thing to get right here. The HIP header calls
+`gridDimX` "X grid dimension specified as multiple of blockDimX", which
+reads either way. Read the wrong way, every P0-1 bound would be off by the
+block size, and the tool would report PASS on launches that run past the end
+of a buffer.
+
+It was settled on a gfx906 card. A probe passes 128 where the grid goes and
+64 work items to a block, and the kernel reports what it got: `gridDim.x` is
+128 and 8192 work items run, which is 128 x 64. So the argument counts
+blocks, and nothing is scaled. Three things in the official headers agree,
+and were how the unit was picked before the run: HIP's NVIDIA back end hands
+`gridDimX` straight to `cuLaunchKernel`, whose grid is in blocks; two
+launch-parameter structs in the same header say "grid in blocks"; and the
+note under the function computes work items as `gridDim.x * blockDim.x`.
+
+The same run checked the hook end to end: the trace records the launch as
+`hipModuleLaunchKernel` with grid `[128,1,1]` and block `[64,1,1]`, matching
+both what the application passed and what the kernel saw, and the
+application produced identical output with and without the library
+preloaded.
+
+While building it, the hook declared the kernel handle as `void *`. Real HIP
+declares `hipFunction_t` as a pointer to an opaque struct, so the library
+built here and failed against ROCm. The test stub now declares the handle
+the way HIP does, so this class of mismatch fails in CI rather than on a GPU
+node, which is where it was caught.
 
 ### Added, second target
 - `examples/splitk-rdna`, the split-K GEMM compiled for gfx1100 (RDNA3).

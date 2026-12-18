@@ -323,7 +323,10 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks `hipLaunchKernel` and nothing else. Buffer sizes come from the
+It hooks `hipLaunchKernel` and `hipModuleLaunchKernel`, the second being
+what a framework calls when it loads a code object at run time. Nothing
+else is hooked, so a launch through `hipExtModuleLaunchKernel` or a graph
+is not recorded. Buffer sizes come from the
 runtime, through `hipPointerGetAttribute`, so a kernel handed `buf + offset`
 is credited with the room left from the pointer on and not the whole
 allocation. `RKV_SIG` comes from the kernel's own IR, so no argument width is
@@ -483,8 +486,9 @@ Not done, in order:
    The remaining counter orders a source register against reuse. No kernel
    compiled here emits a wait on it, so there is nothing to validate a model
    against; see `docs/specs.md`.
-4. `hipModuleLaunchKernel` and `hipGraphLaunch` captures. Only
-   `hipLaunchKernel` is recorded today.
+4. `hipExtModuleLaunchKernel` and `hipGraphLaunch` captures. Neither is
+   interposed, so a launch through either is not recorded at all. The
+   packed `extra` form of `hipModuleLaunchKernel` is seen but refused.
 5. gfx12 and later. All five specs are checked on gfx906 and gfx1100, with
    a worked example for each. RDNA4 renames and splits the wait counters
    again, so P0-5 refuses it rather than reading it with the wrong model.

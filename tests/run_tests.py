@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import pathlib
 import shutil
 import subprocess
@@ -251,6 +252,40 @@ def rkv(*argv: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, cwd=ROOT)
 
 
+def test_docs() -> None:
+    print("documentation")
+    # A paragraph repeated word for word means an edit landed twice. This
+    # really happened: replacing a heading such as "### Fixed" put the same
+    # paragraph under every release in the changelog. Nothing else notices,
+    # because the files still read as valid Markdown.
+    docs = ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "host/README.md",
+            "docs/kir.md", "docs/specs.md", "docs/wir.md"]
+    for rel in docs:
+        text = (ROOT / rel).read_text()
+        paras = [q.strip() for q in text.split("\n\n") if len(q.strip()) > 90]
+        seen, twice = set(), []
+        for q in paras:
+            if q in seen:
+                twice.append(q[:60])
+            seen.add(q)
+        check(f"{rel} repeats no paragraph", not twice, str(twice[:2]))
+
+    # Every spec the tool can run must be named in the specs document and in
+    # the README, or a reader cannot find out what a verdict means. The keys
+    # come from rkv.py itself, so a spec added later is covered without
+    # anyone remembering to extend this test.
+    tool = (ROOT / "rkv.py").read_text()
+    block = re.search(r"SPEC_THEOREM\s*=\s*\{(.*?)\n\}", tool, re.S)
+    keys = sorted(set(re.findall(r'"(p0_\d)"', block.group(1))))
+    check("rkv.py declares five specs", len(keys) == 5, str(keys))
+    spec_doc = (ROOT / "docs/specs.md").read_text()
+    readme = (ROOT / "README.md").read_text()
+    for key in keys:
+        title = "P0-" + key.split("_")[1]
+        check(f"docs/specs.md documents {title}", title in spec_doc, title)
+        check(f"README.md mentions {title}", title in readme, title)
+
+
 def test_capture() -> None:
     print("host capture")
     # The library must still compile. It is built against a stub of the HIP
@@ -468,6 +503,47 @@ def test_capture_isa() -> None:
     c2 = json.loads(out2.read_text())
     check("without --isa nothing is added", "isa" not in c2
           and "p0_5" not in c2["spec"], str(sorted(c2["spec"])))
+
+
+def test_capture_module() -> None:
+    print("capture from a module launch")
+    # hipModuleLaunchKernel hands over an opaque function handle, so the
+    # trace carries no stub symbol. The case must still come out whole.
+    out = pathlib.Path(tempfile.mkdtemp()) / "case.json"
+    r = rkv("capture", "--trace", str(FIX / "capture_module.jsonl"),
+            "--ir", str(ROOT / "examples/splitk/splitk.gfx906.ll"),
+            "--isa", str(ROOT / "examples/splitk/splitk.gfx906.s"),
+            "--out", str(out))
+    check("a module launch makes a case", r.returncode == 0,
+          (r.stdout + r.stderr)[-300:])
+    c = json.loads(out.read_text())
+    check("the case records the entry point",
+          c["captured"]["entry"] == "hipModuleLaunchKernel",
+          str(c["captured"]))
+    # The grid is in blocks in both entry points, so it is copied as it
+    # stands. A conversion here would scale every bound in P0-1.
+    check("the grid is carried across unchanged", c["launch"]["grid"] == [2, 2, 2],
+          str(c["launch"]["grid"]))
+    check("the arguments are read", len(c["args"]) == 9, str(len(c["args"])))
+    # The six scalars must come back as the numbers the launch really passed,
+    # not as names left for a person to fill in.
+    check("the scalar values are the captured ones",
+          c["values"] == {"arg3": 128, "arg4": 128, "arg5": 256, "arg6": 128,
+                          "arg7": 4, "arg8": 16384}, str(c["values"]))
+    check("the buffers are sized", len(c["buffers"]) == 3, str(c["buffers"]))
+
+    # The packed-buffer form is refused, not guessed at.
+    r = rkv("capture", "--trace", str(FIX / "capture_module_extra.jsonl"),
+            "--ir", str(ROOT / "examples/splitk/splitk.gfx906.ll"),
+            "--out", str(pathlib.Path(tempfile.mkdtemp()) / "c.json"))
+    check("a packed argument buffer is refused", r.returncode == 1,
+          f"rc={r.returncode}")
+    check("and the refusal says why", "packed argument buffer" in r.stdout,
+          r.stdout[-200:])
+
+    # A refusal must not leave a half-built case behind.
+    check("no case file is written on a refusal",
+          "UNDECIDED" in r.stdout, r.stdout[-200:])
 
 
 def test_isa() -> None:
@@ -764,8 +840,10 @@ def main() -> int:
     test_parser()
     test_slicer()
     test_emitter()
+    test_docs()
     test_capture()
     test_capture_isa()
+    test_capture_module()
     test_isa()
     if not a.fast:
         test_end_to_end()

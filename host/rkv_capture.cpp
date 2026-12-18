@@ -182,6 +182,9 @@ bool extentOf(uint64_t ptr, uint64_t *base, uint64_t *bytes) {
 // The launch stub's symbol, when the binary exports one. An executable
 // usually does not, so this is a bonus and never a requirement.
 const char *stubSymbol(const void *func) {
+  // A module function is an opaque runtime handle, not a symbol in this
+  // process, so there is nothing to look up and `dladdr` must not be asked.
+  if (!func) return nullptr;
   Dl_info info;
   if (dladdr(const_cast<void *>(func), &info) && info.dli_sname)
     return info.dli_sname;
@@ -189,6 +192,21 @@ const char *stubSymbol(const void *func) {
 }
 
 // --------------------------------------------------------- the real calls
+
+// hipModuleLaunchKernel takes its grid in BLOCKS, the same unit as
+// hipLaunchKernel's first dim3. The doc comment in hip_runtime_api.h calls
+// gridDimX "X grid dimension specified as multiple of blockDimX", which
+// reads either way, so it is worth saying where the unit comes from:
+//   * HIP's own NVIDIA back end, in nvidia_detail/nvidia_hip_runtime_api.h,
+//     passes gridDimX straight to cuLaunchKernel, whose grid is in blocks;
+//   * two launch-parameter structs in the same HIP header document their
+//     gridDimX as "Width(X) of grid in blocks";
+//   * the note under the function computes total work items as
+//     gridDim.x * blockDim.x, which only holds if gridDim counts blocks.
+// So no conversion is applied here.
+typedef hipError_t (*ModLaunchFn)(hipFunction_t, unsigned, unsigned, unsigned,
+                                  unsigned, unsigned, unsigned, unsigned,
+                                  hipStream_t, void **, void **);
 
 typedef hipError_t (*LaunchFn)(const void *, dim3, dim3, void **, size_t,
                                hipStream_t);
@@ -275,7 +293,7 @@ T real(const char *name) {
 }
 
 void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
-                  size_t shared, unsigned long seq) {
+                  size_t shared, unsigned long seq, const char *entry) {
   mark("launch: entered");
   std::vector<ArgShape> shape;
   std::string why;
@@ -289,6 +307,8 @@ void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
   std::lock_guard<std::mutex> g(lock());
 
   fprintf(f, "{\"record\":\"launch\",\"n\":%lu", seq);
+  fprintf(f, ",\"entry\":");
+  emitJsonString(f, entry);
   fprintf(f, ",\"stub\":%llu", (unsigned long long)(uintptr_t)func);
   fprintf(f, ",\"symbol\":");
   if (sym) emitJsonString(f, sym); else fprintf(f, "null");
@@ -341,6 +361,18 @@ struct Closer {
 };
 Closer g_closer;
 
+void recordRefusal(unsigned long seq, const char *entry,
+                   const char *why) {
+  FILE *f = out();
+  std::lock_guard<std::mutex> g(lock());
+  fprintf(f, "{\"record\":\"launch\",\"n\":%lu,\"entry\":", seq);
+  emitJsonString(f, entry);
+  fprintf(f, ",\"refused\":");
+  emitJsonString(f, why);
+  fprintf(f, "}\n");
+  fflush(f);
+}
+
 }  // namespace
 
 extern "C" {
@@ -360,7 +392,8 @@ hipError_t hipLaunchKernel(const void *func, dim3 grid, dim3 block,
     const unsigned long seq = g_launch.fetch_add(1);
     const long only = onlyLaunch();
     if (only < 0 || (unsigned long)only == seq) {
-      recordLaunch(func, grid, block, args, shared, seq);
+      recordLaunch(func, grid, block, args, shared, seq,
+                   "hipLaunchKernel");
     } else {
       mark("launch: skipped, RKV_ONLY names another one");
     }
@@ -368,6 +401,51 @@ hipError_t hipLaunchKernel(const void *func, dim3 grid, dim3 block,
   }
   mark("hipLaunchKernel: handing on");
   return fn(func, grid, block, args, shared, stream);
+}
+
+hipError_t hipModuleLaunchKernel(hipFunction_t f, unsigned gridX,
+                                 unsigned gridY,
+                                 unsigned gridZ, unsigned blockX,
+                                 unsigned blockY, unsigned blockZ,
+                                 unsigned shared, hipStream_t stream,
+                                 void **kernelParams, void **extra) {
+  mark("hipModuleLaunchKernel: entered");
+  static ModLaunchFn fn = real<ModLaunchFn>("hipModuleLaunchKernel");
+  if (!fn) return hipErrorNotSupported;
+  mark("hipModuleLaunchKernel: real call resolved");
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const unsigned long seq = g_launch.fetch_add(1);
+    const long only = onlyLaunch();
+    if (only < 0 || (unsigned long)only == seq) {
+      if (kernelParams) {
+        // `kernelParams` has the same layout as hipLaunchKernel's `args`:
+        // one pointer per argument, in order. The grid is in blocks in both.
+        const dim3 grid{gridX, gridY, gridZ};
+        const dim3 block{blockX, blockY, blockZ};
+        recordLaunch(nullptr, grid, block, kernelParams, shared, seq,
+                     "hipModuleLaunchKernel");
+      } else {
+        // The other form packs every argument into one buffer behind
+        // HIP_LAUNCH_PARAM_BUFFER_POINTER. Reading it needs the ABI's
+        // padding rules, which this library does not model, so it says so
+        // rather than reading the wrong bytes.
+        recordRefusal(seq, "hipModuleLaunchKernel",
+                      extra ? "the launch passed `extra` rather than "
+                              "`kernelParams`; this library does not read "
+                              "the packed argument buffer"
+                            : "the launch passed neither `kernelParams` "
+                              "nor `extra`");
+      }
+    } else {
+      mark("launch: skipped, RKV_ONLY names another one");
+    }
+    g_inside.store(false);
+  }
+  mark("hipModuleLaunchKernel: handing on");
+  return fn(f, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, stream,
+            kernelParams, extra);
 }
 
 }  // extern "C"

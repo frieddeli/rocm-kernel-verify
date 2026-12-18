@@ -30,3 +30,14 @@ typedef enum {
 struct dim3 {
   uint32_t x, y, z;
 };
+
+/* A module function is an opaque runtime handle. The library never
+ * dereferences it; it only hands it back to the real entry point.
+ *
+ * This is deliberately a pointer to an incomplete struct, exactly as HIP
+ * declares it, and NOT `void *`. A `void *` typedef accepts a declaration
+ * that real HIP rejects, so the library would compile here and fail to
+ * build against ROCm. It did: the first version of the module hook took
+ * `void *f` and broke on the real header. */
+struct ihipModuleSymbol_t;
+typedef struct ihipModuleSymbol_t *hipFunction_t;

@@ -1,0 +1,1 @@
+{"record": "launch", "n": 0, "entry": "hipModuleLaunchKernel", "refused": "the launch passed `extra` rather than `kernelParams`; this library does not read the packed argument buffer"}

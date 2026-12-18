@@ -628,6 +628,7 @@ def cmd_capture(args) -> int:
         "target": args.target,
         "ir": args.ir,
         "captured": {"trace": str(args.trace), "launch": args.launch,
+                     "entry": rec.get("entry", "hipLaunchKernel"),
                      "symbol": rec.get("symbol"),
                      "shared_bytes": rec.get("shared")},
         "args": names,

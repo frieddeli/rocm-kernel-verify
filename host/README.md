@@ -39,6 +39,59 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
+## Two entry points
+
+The library interposes two:
+
+| Entry point | Arguments | Read? |
+|---|---|---|
+| `hipLaunchKernel` | `void **args` | yes |
+| `hipModuleLaunchKernel` | `kernelParams` | yes |
+| `hipModuleLaunchKernel` | `extra` | no, refused |
+
+`hipModuleLaunchKernel` is the one a framework uses when it loads a code
+object at run time rather than linking the kernel into the program. Its
+`kernelParams` has the same layout as `hipLaunchKernel`'s `args`: one
+pointer per argument, in order. Its grid is in blocks, the same unit as
+`hipLaunchKernel`'s first `dim3`, so nothing is scaled.
+
+That unit is worth saying out loud, because the HIP header calls `gridDimX`
+"X grid dimension specified as multiple of blockDimX", which reads either
+way. It was settled by running it on a gfx906 card. The probe passes 128
+where the grid goes and 64 work items to a block, and the kernel reports
+what it actually got:
+
+    passed gridArg=128 blockArg=64
+    kernel saw gridDim.x=128 blockDim.x=64, work items run=8192
+    VERDICT: grid argument counts BLOCKS
+
+8192 is 128 x 64, so the 128 was read as blocks. Three things in the
+official headers agree, and were how the unit was picked before the run:
+
+- HIP's own NVIDIA back end passes `gridDimX` straight to `cuLaunchKernel`,
+  whose grid is in blocks.
+- Two launch-parameter structs in the same HIP header document their
+  `gridDimX` as "Width(X) of grid in blocks".
+- The note under the function computes total work items as
+  `gridDim.x * blockDim.x`, which only holds if `gridDim` counts blocks.
+
+Had it gone the other way, every bound P0-1 checks would be off by the block
+size, and the tool would report PASS on launches that run far past the end.
+
+The other form, where `kernelParams` is null and `extra` points at one
+packed buffer behind `HIP_LAUNCH_PARAM_BUFFER_POINTER`, is **refused**.
+Reading it needs the ABI's padding rules for the kernel's exact argument
+list. Guessing them would not fail loudly; it would shift every argument
+after the first mistake and produce a case file that checks the wrong
+numbers. A refusal says the launch was seen and not read.
+
+A module function is an opaque handle, not a symbol in the process, so a
+module launch records no symbol name. Pass `--names` if you want readable
+argument names in the case file.
+
+Neither `hipExtModuleLaunchKernel` nor the graph entry points are
+interposed. A launch through one of those is not recorded at all.
+
 ## One signature describes one kernel
 
 `RKV_SIG` is the shape of **one** argument list. If the application launches

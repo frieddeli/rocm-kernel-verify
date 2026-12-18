@@ -110,5 +110,52 @@ jobs:
             exit 1
           fi
 
+      - name: A module launch must capture, and a packed one must refuse
+        run: |
+          set -e
+          python3 rkv.py capture \
+            --trace tests/fixtures/capture_module.jsonl \
+            --ir examples/splitk/splitk.gfx906.ll \
+            --isa examples/splitk/splitk.gfx906.s --out /tmp/mod.json
+          python3 - <<'PY'
+          import json
+          c = json.load(open("/tmp/mod.json"))
+          assert c["captured"]["entry"] == "hipModuleLaunchKernel", c["captured"]
+          # The grid is in blocks in both entry points, so it is not scaled.
+          assert c["launch"]["grid"] == [2, 2, 2], c["launch"]
+          assert sorted(c["spec"]) == ["p0_1", "p0_2", "p0_4", "p0_5"], c["spec"]
+          print("module capture ok")
+          PY
+          if python3 rkv.py capture \
+               --trace tests/fixtures/capture_module_extra.jsonl \
+               --ir examples/splitk/splitk.gfx906.ll --out /tmp/x.json; then
+            echo "a packed argument buffer was read instead of refused"; exit 1
+          fi
+          echo "the packed form refused, as it must"
+
+      - name: No document may repeat a paragraph
+        run: |
+          set -e
+          python3 - <<'PY'
+          import pathlib, sys
+          bad = []
+          for rel in ["README.md", "CHANGELOG.md", "CONTRIBUTING.md",
+                      "host/README.md", "docs/kir.md", "docs/specs.md",
+                      "docs/wir.md"]:
+              paras = [q.strip() for q in pathlib.Path(rel).read_text().split("\n\n")
+                       if len(q.strip()) > 90]
+              seen = set()
+              for q in paras:
+                  if q in seen:
+                      bad.append(f"{rel}: {q[:70]}")
+                  seen.add(q)
+          if bad:
+              print("a paragraph landed twice; an edit was applied to every section:")
+              for b in bad:
+                  print(" ", b)
+              sys.exit(1)
+          print("no document repeats a paragraph")
+          PY
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit
