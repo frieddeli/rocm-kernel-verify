@@ -302,16 +302,39 @@ def test_docs() -> None:
         check(f"{rel} says {word} entry points, not another count",
               not wrong, str(wrong))
 
+    # The README's summary sentence states four counts. Three stale claims
+    # about the entry points had already survived two feature additions, so
+    # the rest are checked against what is actually on disk rather than
+    # trusted.
+    tool = (ROOT / "rkv.py").read_text()
+    main_doc = (ROOT / "README.md").read_text()
+    words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+             6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
+             11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen"}
+    n_ex = len([d for d in (ROOT / "examples").iterdir() if d.is_dir()])
+    check(f"the README says {words[n_ex]} worked examples",
+          f"{words[n_ex]} worked examples" in main_doc,
+          f"{n_ex} on disk")
+    block = re.search(r"CLASS_A\s*=\s*\[(.*?)\]", tool, re.S)
+    n_thm = len(re.findall(r'"', block.group(1))) // 2
+    check(f"the README says {words[n_thm]} theorems",
+          f"{words[n_thm]} theorems" in main_doc, f"{n_thm} in rkv.py")
+    # Every example must carry a README, or it is a directory of files
+    # with no stated point.
+    for d in sorted((ROOT / "examples").iterdir()):
+        if d.is_dir():
+            check(f"examples/{d.name} has a README",
+                  (d / "README.md").exists(), d.name)
+
     # Every spec the tool can run must be named in the specs document and in
     # the README, or a reader cannot find out what a verdict means. The keys
     # come from rkv.py itself, so a spec added later is covered without
     # anyone remembering to extend this test.
-    tool = (ROOT / "rkv.py").read_text()
     block = re.search(r"SPEC_THEOREM\s*=\s*\{(.*?)\n\}", tool, re.S)
     keys = sorted(set(re.findall(r'"(p0_\d)"', block.group(1))))
     check("rkv.py declares six specs", len(keys) == 6, str(keys))
     spec_doc = (ROOT / "docs/specs.md").read_text()
-    readme = (ROOT / "README.md").read_text()
+    readme = main_doc
     for key in keys:
         title = "P0-" + key.split("_")[1]
         check(f"docs/specs.md documents {title}", title in spec_doc, title)

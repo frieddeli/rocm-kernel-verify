@@ -44,6 +44,16 @@ single launch goes through. One `native_decide` covers the family, and
 is broken costs one launch rather than all of them. The counterexample
 carries the member's label.
 
+### Added, a README for every example
+- The five oldest examples had none: `splitk`, `splitk-bug`, `splitk-race`,
+  `barrier` and `barrier-bug`. Each now states what it is, what changed from
+  the example it varies, the verdict it produces, and why the specs that
+  pass are right to pass. The suite fails when an example has no README.
+- The suite also checks the README's summary counts against what is on
+  disk: the number of worked examples and of hand-written theorems. Three
+  stale claims about the entry points had already survived two feature
+  additions, so the rest are checked rather than trusted.
+
 ### Fixed, a family turned an UNDECIDED into a FAIL
 - A family brief reads `n=16: laneConflict ...`. The verdict was decided on
   the brief's first token, which was then the member label rather than the
@@ -203,7 +213,7 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 296 tests, up from 199.
+- 308 tests, up from 199.
 - CI is 23 steps.
 
 ## 0.7.0 — 2026-12-18

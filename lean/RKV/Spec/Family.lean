@@ -7,6 +7,8 @@ import RKV.Spec.Race
 /-!
 # Launch families
 
+Lean 4 core only. No Mathlib. No `sorry`.
+
 A verdict over a declared set of launches instead of one.
 
 This is **not** a whole-range proof. A family is finite and declared, and
