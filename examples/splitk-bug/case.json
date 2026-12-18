@@ -5,16 +5,22 @@
   "source": "examples/splitk-bug/splitk_bug.hip",
   "ir": "examples/splitk-bug/splitk_bug.gfx906.ll",
   "toolchain": {
-    "compiler": "hipcc (ROCm 7.2.26015 and ROCm 7.14.60850, identical IR)",
+    "compiler": "hipcc",
     "flags": [
       "-x",
       "hip",
       "--offload-arch=gfx906",
       "--cuda-device-only",
       "-O2",
+      "-gline-tables-only",
       "-S",
       "-emit-llvm"
-    ]
+    ],
+    "verified_with": [
+      "ROCm 7.2.26015",
+      "ROCm 7.14.60850"
+    ],
+    "note": "Both produce byte-identical IR apart from the __hip_cuid_* symbol."
   },
   "args": [
     "A",

@@ -162,7 +162,9 @@ hipcc -x hip --offload-arch=gfx906 --cuda-device-only \
 that put a source line on each finding. Without it the report falls back to IR
 line numbers.
 
-ROCm 7.2 and ROCm 7.14 produce the same IR for this kernel.
+ROCm 7.2.26015 and ROCm 7.14.60850 produce byte-identical IR for this
+kernel, apart from the `__hip_cuid_*` symbol. That symbol is a per-compilation
+identifier, not kernel code. Verified with the command above.
 
 ## What the frontend accepts
 

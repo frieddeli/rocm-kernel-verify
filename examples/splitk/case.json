@@ -5,14 +5,45 @@
   "source": "examples/splitk/splitk.hip",
   "ir": "examples/splitk/splitk.gfx906.ll",
   "toolchain": {
-    "compiler": "hipcc (ROCm 7.2.26015 and ROCm 7.14.60850, identical IR)",
-    "flags": ["-x", "hip", "--offload-arch=gfx906", "--cuda-device-only",
-              "-O2", "-S", "-emit-llvm"]
+    "compiler": "hipcc",
+    "flags": [
+      "-x",
+      "hip",
+      "--offload-arch=gfx906",
+      "--cuda-device-only",
+      "-O2",
+      "-gline-tables-only",
+      "-S",
+      "-emit-llvm"
+    ],
+    "verified_with": [
+      "ROCm 7.2.26015",
+      "ROCm 7.14.60850"
+    ],
+    "note": "Both produce byte-identical IR apart from the __hip_cuid_* symbol."
   },
-  "args": ["A", "B", "dst", "M", "N", "K", "ldd", "kt_per", "dst_z_stride"],
+  "args": [
+    "A",
+    "B",
+    "dst",
+    "M",
+    "N",
+    "K",
+    "ldd",
+    "kt_per",
+    "dst_z_stride"
+  ],
   "launch": {
-    "grid": [2, 2, 2],
-    "block": [256, 1, 1],
+    "grid": [
+      2,
+      2,
+      2
+    ],
+    "block": [
+      256,
+      1,
+      1
+    ],
     "note": "grid.x = N/BN, grid.y = M/BM, grid.z = S (the split-K slice count)"
   },
   "values": {
@@ -24,9 +55,15 @@
     "dst_z_stride": 16384
   },
   "buffers": {
-    "A": { "bytes": 131072 },
-    "B": { "bytes": 131072 },
-    "dst": { "bytes": 131072 }
+    "A": {
+      "bytes": 131072
+    },
+    "B": {
+      "bytes": 131072
+    },
+    "dst": {
+      "bytes": 131072
+    }
   },
   "spec": {
     "p0_3": {
