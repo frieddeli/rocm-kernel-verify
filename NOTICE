@@ -25,7 +25,7 @@ The architecture, and only the architecture:
   * the spec names P0-1, P0-2, P0-3 and so on.
 
 No source code was copied, so MIT's notice requirement does not apply here.
-The credit below is given because it is owed, not because the licence forces
+The credit above is given because it is owed, not because the licence forces
 it. This repository is not a fork of LKV, and Meta holds no copyright in it.
 
 LKV's frontend reads PTX, and its specs model Blackwell units: mbarrier, TMA,
@@ -35,6 +35,10 @@ frontend and its specs are written from scratch against AMDGPU LLVM IR.
 Differences worth knowing
 -------------------------
   * LKV pins Lean 4.34.0. This project uses Lean 4.37.1.
+  * LKV's specs are NVIDIA's hazards. This project's are AMD's: `s_barrier`
+    divergence (P0-2) and LDS races between wavefronts (P0-4), in place of
+    LKV's mbarrier, TMA and TMEM specs. `s_waitcnt` is not checked, because
+    the backend inserts it after the point this tool reads.
   * In Lean 4.34 `native_decide` adds the axiom `Lean.ofReduceBool`. In
     Lean 4.35 and later it mints one axiom per theorem, named
     `<theorem>._native.native_decide.ax_<n>_<n>`. Tooling that greps for

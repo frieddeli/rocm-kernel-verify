@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.6.0 — unreleased
+
+A case file can now be captured from a running application.
+
+### Added
+- `host/librkv_capture.so`, an `LD_PRELOAD` library that records real
+  launches. It hooks `hipLaunchKernel` and nothing else.
+- `rkv.py signature`, which prints the argument shape straight from the
+  kernel's IR, so the capture never guesses a width and never reads past an
+  argument.
+- `rkv.py capture`, which turns a trace and an `.ll` into a draft case file.
+  It fills in the launch, the values and the buffer sizes, and leaves P0-3
+  for a person, because no launch states the region a kernel should cover.
+- `host/README.md`, and a fixture holding a real captured trace.
+- Checked end to end on a GPU: the captured launch, values and buffer sizes
+  match the hand-written split-K case exactly, and all four specs PASS on the
+  captured case.
+- 82 tests, up from 72.
+
+### Fixed
+- A site with no line table of its own now names the last line of the kernel
+  before it, marked `~`, and carries the exact IR line with it. Before this,
+  about half the LDS sites read `ir:536S` and named no source line at all.
+
+### Changed
+- KIR is version `0.3`. The additions since `0.2` are the barrier and LDS
+  step kinds, the `lds` buffer list, and the graded refusal lists. All of it
+  is additive. The 0.5.0 release should have carried this bump and did not.
+
+### Notes on the design
+- Buffer sizes come from `hipPointerGetAttribute`, not from watching
+  `hipMalloc`. That is exact, it handles a kernel handed `buf + offset`, and
+  it keeps the library stateless.
+- **It deliberately does not hook `hipMalloc`.** A cluster that limits GPU
+  memory interposes that symbol and calls it by name from inside its own
+  hook. A second hook is then re-entered without end and the application dies
+  on a stack overflow. This was found the hard way, on a real cluster.
+- Symbol lookup goes by version tag, because an application built against HIP
+  imports `hipLaunchKernel@hip_4.2` while this library exports a plain one.
+  Each candidate is checked against the object it came from, so the library
+  can never call itself.
+
 ## 0.5.0 — unreleased
 
 A fourth spec, and the frontend now reads LDS.

@@ -1,0 +1,373 @@
+// rkv_capture -- record real HIP launches, so a case file can be captured
+// instead of written by hand.
+//
+//     make -C host
+//     export RKV_SIG=$(python3 rkv.py signature --ir k.ll)
+//     RKV_TRACE=trace.jsonl LD_PRELOAD=$PWD/host/librkv_capture.so ./my_app
+//     python3 rkv.py capture --trace trace.jsonl --ir k.ll --out case.json
+//
+// It interposes one entry point, `hipLaunchKernel`, and records the grid,
+// the block and the argument values of every launch.
+//
+// It does NOT interpose hipMalloc. A buffer's base and size come from the
+// runtime itself, through `hipPointerGetAttribute`, which answers for any
+// device pointer and handles an interior pointer correctly. That keeps this
+// library to one hook, keeps it stateless, and keeps it out of the way of
+// any other library that interposes allocation. On a cluster that limits
+// GPU memory by interposing hipMalloc, a second hook on the same symbol
+// recurses without end, so there is none here.
+//
+// `hipLaunchKernel` is handed `void **args` with no count and no types, so
+// the library has to be told the shape of the argument list. RKV_SIG gives
+// it: one term per argument, `p` for a pointer and `iN` for an integer of N
+// bytes, separated by commas. `rkv.py signature` prints the right value
+// straight from the kernel's own IR, so the shape is exact and not guessed.
+//
+// Without RKV_SIG the library still records the grid, the block and the
+// shared-memory size, and says that it read no arguments. It never guesses
+// a width.
+//
+// One RKV_SIG describes one kernel. An application that launches several
+// different kernels would have the wrong shape applied to the others, and
+// reading an argument list by the wrong shape reads past its end. Set
+// RKV_ONLY to the index of the launch to record, and every other launch is
+// passed through untouched.
+//
+// It writes one JSON object per line, and it does not change what the
+// application does. Set RKV_DEBUG to follow it step by step.
+//
+// Derived from the design of facebookresearch/lean_kernel_verify (MIT).
+
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <hip/hip_runtime_api.h>
+
+namespace {
+
+// A progress marker, for when a capture goes wrong. It uses write(2) and no
+// buffering, so the last marker before a crash is always on screen. Set
+// RKV_DEBUG to turn it on.
+void mark(const char *s) {
+  if (!getenv("RKV_DEBUG")) return;
+  char buf[160] = "[rkv] ";
+  size_t n = 6;
+  for (const char *p = s; *p && n < sizeof(buf) - 2; ++p) buf[n++] = *p;
+  buf[n++] = '\n';
+  ssize_t ignored = write(2, buf, n);
+  (void)ignored;
+}
+
+__attribute__((constructor)) void announce() {
+  mark("library loaded");
+}
+
+// Everything with a constructor lives inside a function. A hook can run
+// before this library's namespace-scope objects would be built, and after
+// they would be destroyed. A function-local static is built on first use.
+std::mutex &lock() {
+  static std::mutex m;
+  return m;
+}
+
+// Defined further down, with the rest of the symbol lookup.
+void *resolveReal(const char *name);
+
+// Record only this launch, when RKV_ONLY says so. One RKV_SIG describes one
+// kernel, so an application with several kernels must be captured one launch
+// at a time, or the wrong shape is read.
+long onlyLaunch() {
+  static long n = -1;
+  static bool read = false;
+  if (!read) {
+    read = true;
+    const char *v = getenv("RKV_ONLY");
+    if (v && *v) n = strtol(v, nullptr, 10);
+  }
+  return n;
+}
+
+// Set once the process is tearing down, so nothing is recorded after the
+// library's own objects have gone.
+std::atomic<bool> g_closed{false};
+std::atomic<unsigned long> g_launch{0};
+std::atomic<bool> g_inside{false};
+
+FILE *out() {
+  static FILE *f = nullptr;
+  if (f) return f;
+  const char *path = getenv("RKV_TRACE");
+  f = path && *path ? fopen(path, "w") : stderr;
+  if (!f) f = stderr;
+  return f;
+}
+
+void emitJsonString(FILE *f, const char *s) {
+  fputc('"', f);
+  for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+    if (*p == '"' || *p == '\\') fprintf(f, "\\%c", *p);
+    else if (*p < 0x20) fprintf(f, "\\u%04x", *p);
+    else fputc(*p, f);
+  }
+  fputc('"', f);
+}
+
+// ------------------------------------------------------- the argument list
+
+struct ArgShape {
+  bool isPtr;
+  size_t width;
+};
+
+// Parse RKV_SIG, for example "p,p,p,i4,i4,i4". Returns false when it is
+// absent or malformed, and then no argument is read at all.
+bool shapeOfSig(std::vector<ArgShape> *out, std::string *why) {
+  const char *sig = getenv("RKV_SIG");
+  if (!sig || !*sig) {
+    *why = "RKV_SIG is not set, so no argument was read; "
+           "run `rkv.py signature` and set it";
+    return false;
+  }
+  std::string s(sig), cur;
+  std::vector<std::string> parts;
+  for (char c : s) {
+    if (c == ',') { parts.push_back(cur); cur.clear(); }
+    else if (c != ' ') cur += c;
+  }
+  parts.push_back(cur);
+  for (const std::string &t : parts) {
+    if (t == "p") {
+      out->push_back({true, sizeof(void *)});
+    } else if (t.size() >= 2 && t[0] == 'i') {
+      long w = strtol(t.c_str() + 1, nullptr, 10);
+      if (w != 1 && w != 2 && w != 4 && w != 8) {
+        *why = "RKV_SIG holds an integer width that is not 1, 2, 4 or 8: " + t;
+        out->clear();
+        return false;
+      }
+      out->push_back({false, (size_t)w});
+    } else {
+      *why = "RKV_SIG holds a term that is neither `p` nor `iN`: " + t;
+      out->clear();
+      return false;
+    }
+  }
+  return true;
+}
+
+// The allocation a device pointer lies in, straight from the runtime.
+// Returns false when the runtime will not say, and then the argument is
+// recorded as refused rather than guessed at.
+bool extentOf(uint64_t ptr, uint64_t *base, uint64_t *bytes) {
+  typedef hipError_t (*AttrFn)(void *, hipPointer_attribute, hipDeviceptr_t);
+  static AttrFn fn = (AttrFn)resolveReal("hipPointerGetAttribute");
+  if (!fn) return false;
+  hipDeviceptr_t p = (hipDeviceptr_t)(uintptr_t)ptr;
+  if (fn(base, HIP_POINTER_ATTRIBUTE_RANGE_START_ADDR, p) != hipSuccess)
+    return false;
+  if (fn(bytes, HIP_POINTER_ATTRIBUTE_RANGE_SIZE, p) != hipSuccess)
+    return false;
+  return *bytes != 0;
+}
+
+// The launch stub's symbol, when the binary exports one. An executable
+// usually does not, so this is a bonus and never a requirement.
+const char *stubSymbol(const void *func) {
+  Dl_info info;
+  if (dladdr(const_cast<void *>(func), &info) && info.dli_sname)
+    return info.dli_sname;
+  return nullptr;
+}
+
+// --------------------------------------------------------- the real calls
+
+typedef hipError_t (*LaunchFn)(const void *, dim3, dim3, void **, size_t,
+                               hipStream_t);
+
+// The real HIP runtime, opened by name, as one place to look for a symbol.
+void *hipHandle() {
+  static void *h = nullptr;
+  if (h) return h;
+  const char *names[] = {"libamdhip64.so.7", "libamdhip64.so.6",
+                         "libamdhip64.so.5", "libamdhip64.so"};
+  for (const char *n : names) {
+    h = dlopen(n, RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
+    if (h) return h;                       // already in the process
+  }
+  for (const char *n : names) {
+    h = dlopen(n, RTLD_LAZY | RTLD_LOCAL);
+    if (h) return h;
+  }
+  return nullptr;
+}
+
+// HIP tags its exported symbols with a version. An application built
+// against HIP imports `hipLaunchKernel@hip_4.2`, while this library exports
+// a plain one, so each tag a release has used has to be tried.
+const char *const kHipVersions[] = {"hip_4.2", "hip_4.3", "hip_5.0",
+                                    "hip_6.0", "hip_7.0"};
+
+// Which object a function address belongs to. This is how the library
+// tells its own symbol from the real runtime's.
+const char *ownerOf(const void *p) {
+  Dl_info info;
+  if (p && dladdr(const_cast<void *>(p), &info) && info.dli_fname)
+    return info.dli_fname;
+  return "<unknown>";
+}
+
+void markPtr(const char *what, const void *p) {
+  if (!getenv("RKV_DEBUG")) return;
+  fprintf(stderr, "[rkv] %s = %p in %s\n", what, p, ownerOf(p));
+  fflush(stderr);
+}
+
+// Find the real function, and prove it is not this library's own.
+//
+// `dlsym(RTLD_DEFAULT, name)` returns the first definition in the global
+// scope, which is this library, because it was preloaded. Any candidate
+// equal to that one would call straight back into here, so it is rejected.
+void *resolveReal(const char *name) {
+  // This library's own file, so a candidate inside it can be rejected.
+  Dl_info self;
+  const char *selfFile = "";
+  if (dladdr((void *)&resolveReal, &self) && self.dli_fname)
+    selfFile = self.dli_fname;
+
+  auto usable = [&](void *c, const char *how) -> bool {
+    if (!c) return false;
+    const char *owner = ownerOf(c);
+    markPtr(how, c);
+    return strcmp(owner, selfFile) != 0;
+  };
+
+  for (const char *v : kHipVersions) {
+    void *c = dlvsym(RTLD_NEXT, name, v);
+    if (usable(c, "by version tag")) return c;
+  }
+  void *h = hipHandle();
+  if (h) {
+    void *c = dlsym(h, name);
+    if (usable(c, "by library handle")) return c;
+  }
+  void *c = dlsym(RTLD_NEXT, name);
+  if (usable(c, "by RTLD_NEXT")) return c;
+
+  fprintf(stderr,
+          "[rkv] cannot reach the real %s; every lookup landed back in "
+          "%s. Capture is off.\n", name, selfFile);
+  fflush(stderr);
+  return nullptr;
+}
+
+template <typename T>
+T real(const char *name) {
+  return (T)resolveReal(name);
+}
+
+void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
+                  size_t shared, unsigned long seq) {
+  mark("launch: entered");
+  std::vector<ArgShape> shape;
+  std::string why;
+  const bool haveShape = shapeOfSig(&shape, &why);
+  mark(haveShape ? "launch: signature read" : "launch: no signature");
+  const char *sym = stubSymbol(func);
+  mark("launch: stub symbol looked up");
+
+  FILE *f = out();
+  mark("launch: trace file open");
+  std::lock_guard<std::mutex> g(lock());
+
+  fprintf(f, "{\"record\":\"launch\",\"n\":%lu", seq);
+  fprintf(f, ",\"stub\":%llu", (unsigned long long)(uintptr_t)func);
+  fprintf(f, ",\"symbol\":");
+  if (sym) emitJsonString(f, sym); else fprintf(f, "null");
+  fprintf(f, ",\"grid\":[%u,%u,%u],\"block\":[%u,%u,%u],\"shared\":%zu",
+          grid.x, grid.y, grid.z, block.x, block.y, block.z, shared);
+
+  if (!haveShape) {
+    fprintf(f, ",\"refused\":");
+    emitJsonString(f, why.c_str());
+    fprintf(f, "}\n");
+    fflush(f);
+    return;
+  }
+
+  fprintf(f, ",\"args\":[");
+  for (size_t i = 0; i < shape.size(); ++i) {
+    if (i) fputc(',', f);
+    if (args == nullptr || args[i] == nullptr) {
+      fprintf(f, "{\"refused\":\"the launch passed no value here\"}");
+      continue;
+    }
+    uint64_t raw = 0;
+    memcpy(&raw, args[i], shape[i].width);   // exactly this argument's width
+    if (shape[i].isPtr) {
+      uint64_t base = 0, total = 0;
+      fprintf(f, "{\"ptr\":%llu", (unsigned long long)raw);
+      if (extentOf(raw, &base, &total) && raw >= base &&
+          raw - base <= total) {
+        // The room left from the pointer on, which is what a bounds spec
+        // needs. A kernel handed `buf + offset` must not be credited with
+        // the whole allocation.
+        fprintf(f, ",\"bytes\":%llu,\"alloc_offset\":%llu}",
+                (unsigned long long)(total - (raw - base)),
+                (unsigned long long)(raw - base));
+      } else {
+        fprintf(f, ",\"refused\":\"the runtime would not give this "
+                   "pointer's extent\"}");
+      }
+    } else {
+      fprintf(f, "{\"value\":%llu,\"width\":%zu}", (unsigned long long)raw,
+              shape[i].width);
+    }
+  }
+  fprintf(f, "]}\n");
+  fflush(f);
+}
+
+struct Closer {
+  ~Closer() { g_closed.store(true); }
+};
+Closer g_closer;
+
+}  // namespace
+
+extern "C" {
+
+hipError_t hipLaunchKernel(const void *func, dim3 grid, dim3 block,
+                           void **args, size_t shared, hipStream_t stream) {
+  mark("hipLaunchKernel: entered");
+  static LaunchFn fn = real<LaunchFn>("hipLaunchKernel");
+  if (!fn) return hipErrorNotSupported;
+  mark("hipLaunchKernel: real call resolved");
+  // Another interposer may call hipLaunchKernel by name, which lands back
+  // here. Record the outermost launch only, and never record while already
+  // recording, so the trace cannot recurse.
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const unsigned long seq = g_launch.fetch_add(1);
+    const long only = onlyLaunch();
+    if (only < 0 || (unsigned long)only == seq) {
+      recordLaunch(func, grid, block, args, shared, seq);
+    } else {
+      mark("launch: skipped, RKV_ONLY names another one");
+    }
+    g_inside.store(false);
+  }
+  mark("hipLaunchKernel: handing on");
+  return fn(func, grid, block, args, shared, stream);
+}
+
+}  // extern "C"

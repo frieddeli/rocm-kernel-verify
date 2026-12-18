@@ -129,22 +129,38 @@ to be told not to reorder them itself, with
 to check at work-item granularity instead, and expect findings on code that
 is correct on real hardware.
 
+**It leans on P0-2.** An epoch is a count of barriers, so two work items share
+an epoch only if they ran the same barriers. If they did not, the workgroup
+hangs, and any verdict about its LDS is beside the point. Ask for P0-2
+alongside P0-4, as every example here does. A PASS from P0-4 alone, on a
+kernel whose barriers diverge, says less than it appears to.
+
 **Cost.** The spec runs every work item of every workgroup and touches every
 byte of every LDS access. On the 128x128x256 split-K example, that is about
 two minutes.
 
-## Specs not yet implemented
+## Specs considered and not built
 
-### P0-2 (the LKV form): trip-count agreement between roles
+### `s_waitcnt` ordering: why it is not a spec here
 
-Needs basic blocks and events in KIR, not just sliced expressions. This is the
-hang and wait-cycle spec.
+An earlier plan listed an `s_waitcnt` spec to replace LKV's mbarrier specs.
+It was dropped, for a reason worth stating.
 
-### `s_waitcnt` ordering
+`s_waitcnt` is not in the LLVM IR. The backend inserts it, in the
+`SIInsertWaitcnts` pass, long after the point this tool reads. At
+`--cuda-device-only -S -emit-llvm` there is nothing to check. A spec would
+either have to read ISA, which means trusting a second toolchain stage, or
+guess, which this tool does not do.
 
-Replaces LKV's mbarrier specs (P0-4, P1-2, P1-3), which model NVIDIA units
-that AMD does not have. The AMD question is whether `lgkmcnt`, `vmcnt` and
-`vscnt` are waited down far enough before LDS or global data is reused.
+The question `s_waitcnt` answers on real hardware is whether data is waited
+for before it is reused. At IR level that same question is the one P0-4 asks:
+is an LDS write ordered against another wavefront's read. So P0-4 covers the
+ground, at the level where the evidence actually exists.
+
+P0-2 covers the rest of LKV's hang specs: a divergent barrier, which is what
+LKV's role trip-count spec (P0-2) and named-barrier spec (P0-6) are both
+about on hardware that has roles and named barriers. AMD has neither, and it
+has one workgroup barrier, so one spec answers both.
 
 ### Dropped from LKV
 

@@ -39,7 +39,7 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
            "RKV/Spec/Race.lean"]
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -327,6 +327,162 @@ def _finish(report: dict, args) -> int:
 # --------------------------------------------------------------------- main
 
 
+_INT_WIDTH = {"i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8,
+              "float": 4, "double": 8, "half": 2}
+
+
+def _signature_of(fn) -> list[str]:
+    """One RKV_SIG term per kernel argument, taken from the IR."""
+    out = []
+    for prm in fn.params:
+        if prm.ty == "ptr":
+            out.append("p")
+            continue
+        w = _INT_WIDTH.get(prm.ty)
+        if w is None:
+            raise ValueError(
+                f"argument {prm.idx} has type {prm.ty!r}, whose width this "
+                f"tool does not know; it will not guess")
+        out.append(f"i{w}")
+    return out
+
+
+def _load_kernel(ir: str, kernel: str | None):
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir                                            # noqa: E402
+    mod = llir.parse_module(pathlib.Path(ir).read_text())
+    if kernel is None:
+        if len(mod) != 1:
+            raise ValueError(
+                f"the IR holds {len(mod)} kernels; name one with --kernel: "
+                f"{sorted(mod)}")
+        kernel = next(iter(mod))
+    if kernel not in mod:
+        raise ValueError(
+            f"the IR holds no kernel named {kernel!r}; it holds {sorted(mod)}")
+    return kernel, mod[kernel]
+
+
+def cmd_signature(args) -> int:
+    """Print the RKV_SIG the capture library needs for this kernel."""
+    try:
+        name, fn = _load_kernel(args.ir, args.kernel)
+        sig = _signature_of(fn)
+    except ValueError as e:
+        print(f"{ERROR}: {e}", file=sys.stderr)
+        return 1
+    if args.export:
+        print(f"RKV_SIG={','.join(sig)}")
+    else:
+        print(",".join(sig))
+    return 0
+
+
+def cmd_capture(args) -> int:
+    """Turn a captured launch into a draft case file."""
+    records = []
+    with open(args.trace) as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                print(f"{ERROR}: trace line {n} is not JSON: {e}")
+                return 1
+
+    launches = [r for r in records if r.get("record") == "launch"]
+    if not launches:
+        print(f"{ERROR}: the trace holds no matching launch")
+        return 1
+    if args.launch >= len(launches):
+        print(f"{ERROR}: the trace holds {len(launches)} matching launch(es); "
+              f"--launch {args.launch} is past the end")
+        return 1
+    rec = launches[args.launch]
+
+    if "refused" in rec:
+        print(f"{UNDECIDED}: the capture refused this launch: "
+              f"{rec['refused']}")
+        return 1
+
+    try:
+        name, fn = _load_kernel(args.ir, args.kernel)
+    except ValueError as e:
+        print(f"{ERROR}: {e}")
+        return 1
+
+    captured = rec.get("args", [])
+    if len(captured) != len(fn.params):
+        print(f"{ERROR}: the launch passed {len(captured)} argument(s) but "
+              f"the IR kernel takes {len(fn.params)}")
+        return 1
+
+    names = args.names.split(",") if args.names else \
+        [f"arg{i}" for i in range(len(captured))]
+    if len(names) != len(captured):
+        print(f"{ERROR}: --names gave {len(names)} name(s) for "
+              f"{len(captured)} argument(s)")
+        return 1
+
+    values: dict[str, int] = {}
+    buffers: dict[str, dict] = {}
+    notes: list[str] = []
+    for nm, p, a in zip(names, fn.params, captured):
+        if "refused" in a:
+            notes.append(f"argument {nm}: {a['refused']}")
+            continue
+        if p.ty == "ptr":
+            if "bytes" not in a:
+                notes.append(f"argument {nm}: {a.get('refused', 'no size')}")
+                continue
+            buffers[nm] = {"bytes": int(a["bytes"])}
+            if a.get("alloc_offset"):
+                buffers[nm]["captured_offset"] = int(a["alloc_offset"])
+        else:
+            values[nm] = int(a["value"])
+
+    case = {
+        "case": f"captured-{name}-{args.launch}",
+        "kernel": name,
+        "target": args.target,
+        "ir": args.ir,
+        "captured": {"trace": str(args.trace), "launch": args.launch,
+                     "symbol": rec.get("symbol"),
+                     "shared_bytes": rec.get("shared")},
+        "args": names,
+        "launch": {"grid": rec["grid"], "block": rec["block"]},
+        "values": values,
+        "buffers": buffers,
+        "spec": {
+            "p0_1": {},
+            "p0_2": {},
+            "p0_4": {"wave_size": args.wave_size, "max_epochs": 16},
+        },
+    }
+    if notes:
+        case["capture_notes"] = notes
+    # P0-3 needs the output region, and no launch states it. Leave a stub
+    # rather than guess, which is what the whole tool does elsewhere.
+    case["spec_todo_p0_3"] = {
+        "buffer": names[0], "base": 0, "elem_bytes": 4, "count": 0,
+        "note": "fill this in and rename the key to p0_3",
+    }
+
+    out = pathlib.Path(args.out)
+    out.write_text(json.dumps(case, indent=2) + "\n")
+    print(f"wrote {out}")
+    print(f"  kernel  : {name}")
+    print(f"  launch  : grid {rec['grid']}  block {rec['block']}")
+    print(f"  buffers : {len(buffers)} sized, {len(values)} value(s)")
+    for n in notes:
+        print(f"  note    : {n}")
+    print("  P0-3 needs the output region. Fill in `spec_todo_p0_3` and "
+          "rename the key to `p0_3`.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="rkv")
     ap.add_argument("--version", action="version",
@@ -358,6 +514,31 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("-v", "--verbose", action="store_true")
     c.set_defaults(func=cmd_check)
 
+    p = sub.add_parser("capture",
+                       help="captured launch plus .ll -> draft case file")
+    p.add_argument("--trace", required=True,
+                   help="the JSONL file RKV_TRACE wrote")
+    p.add_argument("--ir", required=True, help="the kernel's .ll file")
+    p.add_argument("--out", required=True, help="where to write the case")
+    p.add_argument("--kernel", default=None,
+                   help="the kernel's name in the .ll; needed when it holds "
+                        "more than one")
+    p.add_argument("--launch", type=int, default=0,
+                   help="which matching launch, counting from 0")
+    p.add_argument("--names", default=None,
+                   help="comma-separated argument names")
+    p.add_argument("--target", default="gfx906")
+    p.add_argument("--wave-size", type=int, default=64)
+    p.set_defaults(func=cmd_capture)
+
+    g = sub.add_parser("signature",
+                       help="print the RKV_SIG the capture library needs")
+    g.add_argument("--ir", required=True, help="the kernel's .ll file")
+    g.add_argument("--kernel", default=None,
+                   help="needed when the IR holds more than one kernel")
+    g.add_argument("--export", action="store_true",
+                   help="print it as RKV_SIG=... , ready for the shell")
+    g.set_defaults(func=cmd_signature)
 
     args = ap.parse_args(argv)
     try:

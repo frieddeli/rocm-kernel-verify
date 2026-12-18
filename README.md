@@ -36,19 +36,24 @@ is the race that makes a tiled kernel read the previous tile: it still runs,
 and it still gives a plausible answer.
 
 A case file may ask for any of the four, or all of them. Each gets its own
-verdict, and one may be proved while another is refused.
+verdict, and one may be proved while another is refused. Ask for P0-2
+whenever you ask for P0-4: an epoch is a count of barriers, so the two specs
+only line up when the barriers agree.
 
 `examples/splitk-race` is the same GEMM as `examples/splitk` with the
 trailing `__syncthreads()` deleted. It **passes P0-3, P0-1 and P0-2**. It
 fails P0-4:
 
 ```
-p0_4  FAIL   ldsRace wg=(0,0,0) site=splitk_race.hip:66 wi=(64,0,0)
+p0_4  FAIL   ldsRace wg=(0,0,0) site=splitk_race.hip:53~ir536#0 wi=(64,0,0)
              wave=1 other=wave0 epoch=1 lds=9 byte=2048 theOtherAccessWrote
 ```
 
-The `examples/barrier-bug` kernel shows the same point for barriers. It differs from
-`examples/barrier` by one line. It **passes P0-3 and P0-1**, because its
+Line 53 is where the kernel writes the `Bs` tile. Work item 64, in wavefront
+1, writes a byte that wavefront 0 is still reading from the tile before it.
+
+The `examples/barrier-bug` kernel shows the same point for barriers. It
+differs from `examples/barrier` by one line. It **passes P0-3 and P0-1**, because its
 addresses are correct. It fails P0-2:
 
 ```
@@ -110,8 +115,10 @@ python3 rkv.py check --case examples/splitk/case.json
 ```
 case     : splitk-128x128x256-s2
 kernel   : splitk_kernel  (gfx906)
-spec     : P0-3 output coverage exactly once, P0-1 global accesses in bounds
-sites    : 18   blocks: 40
+spec     : P0-3 output coverage exactly once, P0-1 global accesses in bounds,
+           P0-2 barriers agree across a workgroup, P0-4 LDS accesses are
+           ordered by a barrier
+sites    : 278   blocks: 40
 verdict  : PASS
   p0_3  PASS      P0-3 output coverage exactly once
         - trust base: native_decide (...)
@@ -119,7 +126,17 @@ verdict  : PASS
   p0_1  PASS      P0-1 global accesses in bounds
         - trust base: native_decide (...)
         - eval cross-check: ok
+  p0_2  PASS      P0-2 barriers agree across a workgroup
+        - trust base: native_decide (...)
+        - eval cross-check: ok
+  p0_4  PASS      P0-4 LDS accesses are ordered by a barrier
+        - trust base: native_decide (...)
+        - eval cross-check: ok
 ```
+
+That is a real 2161-line kernel from hipcc, 8 workgroups of 256 work items,
+and it takes about two minutes. The `spec` line is one line in the real
+output; it is wrapped here to fit.
 
 The same kernel with one wrong column index:
 
@@ -132,6 +149,10 @@ verdict  : FAIL
   p0_3  FAIL      P0-3 output coverage exactly once
         - counterexample: doubleWrite site=splitk_bug.hip:77#0
           wg=(0,0,0) wi=(1,0,0) element=128
+        - proof term depends on sorryAx
+  p0_1  PASS      P0-1 global accesses in bounds
+  p0_2  PASS      P0-2 barriers agree across a workgroup
+  p0_4  PASS      P0-4 LDS accesses are ordered by a barrier
 ```
 
 Read that as: the store at `splitk_bug.hip:77` writes element 128 of `dst`
@@ -195,6 +216,34 @@ See `examples/splitk/case.json`. The fields are:
 | `spec.p0_1` | ask for the bounds spec; it reads sizes from `buffers` |
 | `spec.p0_2` | ask for the barrier spec; it needs nothing else |
 | `spec.p0_4` | ask for the race spec; takes `wave_size` (64 on gfx906, 32 on RDNA) and `max_epochs` |
+
+## Capturing a launch instead of writing one
+
+A wrong case file proves the wrong thing. `host/librkv_capture.so` records a
+real launch, so the grid, the argument values and the buffer sizes come from
+the application rather than from memory.
+
+```sh
+make -C host
+export RKV_SIG=$(python3 rkv.py signature --ir kernel.gfx906.ll)
+RKV_TRACE=trace.jsonl LD_PRELOAD=$PWD/host/librkv_capture.so ./my_app
+python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
+    --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
+```
+
+It hooks `hipLaunchKernel` and nothing else. Buffer sizes come from the
+runtime, through `hipPointerGetAttribute`, so a kernel handed `buf + offset`
+is credited with the room left from the pointer on and not the whole
+allocation. `RKV_SIG` comes from the kernel's own IR, so no argument width is
+guessed and none is read past.
+
+The captured case asks for P0-1, P0-2 and P0-4. It cannot ask for P0-3,
+because no launch says which region the kernel should cover; that one is
+left for you to fill in. See [host/README.md](host/README.md).
+
+Checked end to end on the split-K example: the captured launch, values and
+buffer sizes match the hand-written case exactly, and all four specs PASS on
+it.
 | `fuel` | optional; how many blocks one work item may run. Default 100000. |
 
 Argument values are bound as constants before Lean sees them, so a case file
@@ -223,7 +272,14 @@ identifier, not kernel code. Verified with the command above.
 Supported: `add sub mul shl lshr ashr and or xor udiv sdiv urem srem`,
 `zext sext trunc`, `icmp`, `select`, `getelementptr` with one index,
 `bitcast`, `ptrtoint`, `inttoptr`, the workgroup and work-item id intrinsics,
-and `llvm.smin/smax/umin/umax`.
+`llvm.amdgcn.s.barrier`, and `llvm.smin/smax/umin/umax`.
+
+Memory: global (`addrspace(1)`) stores and loads, and LDS (`addrspace(3)`)
+stores and loads. A vector access such as `load <16 x float>` is read at its
+real width, 64 bytes, not refused. LDS globals are sized from the IR.
+
+Instruction flags are tolerated wherever LLVM prints them, including
+`nneg`, `nuw`, `nsw`, `exact`, `disjoint`, `samesign` and `inbounds`.
 
 Loops and `phi` nodes are supported. The interpreter runs them.
 
@@ -232,8 +288,14 @@ Refused, and therefore `UNDECIDED`:
 - an address or a condition that depends on a memory load;
 - a `getelementptr` with more than one index;
 - a `switch` terminator;
+- a global other than an LDS buffer used as a pointer base;
 - any instruction the parser does not model, when an address or a condition
   needs it.
+
+A refusal is graded. One that blocks only a global load's address makes P0-1
+`UNDECIDED` and leaves P0-3 alone, because P0-3 never looks at a load. One
+that blocks only an LDS access makes P0-4 `UNDECIDED`. Only a refusal on a
+store address or a branch condition takes down every spec.
 
 Caught at run time, and therefore `FAIL`, not a refusal:
 
@@ -247,24 +309,33 @@ values, never addresses, so they cannot affect this spec.
 ## Tests
 
 ```bash
-python3 tests/run_tests.py --fast   # frontend only, seconds
-python3 tests/run_tests.py          # with Lean, a few minutes
+python3 tests/run_tests.py --fast   # frontend and capture only, seconds
+python3 tests/run_tests.py          # with Lean, about 12 minutes
+make -C host check                  # the capture library, no ROCm needed
 ```
 
-The suite checks the failure paths, not just the passing one: a buggy kernel
-must `FAIL`, a store in a loop must come back `UNDECIDED`, and four mutated
-case files must each `FAIL` with the right finding.
+The suite checks the failure paths, not just the passing one. Every spec has
+a kernel that must `FAIL` it, and three of the four have a kernel that fails
+that spec while passing the others. A refused address must come back
+`UNDECIDED`, never `PASS`, and five mutated case files must each `FAIL` with
+the right finding.
 
 ## Status and roadmap
 
-Version 0.5. Four specs, five worked examples, one target family.
+Version 0.6. Four specs, five worked examples, a host capture, one target
+family.
 
-Next, in order:
+Not done, in order:
 
-1. Spec P0-2, trip-count agreement between roles.
-4. An `s_waitcnt` ordering spec, which replaces LKV's mbarrier specs.
-5. A host adapter that records real launches through `hipLaunchKernel`, so a
-   case file can be captured instead of written.
+1. Races between two lanes of one wavefront. P0-4 treats a wavefront as one
+   unit, because its lanes run in lockstep. A kernel that passes data between
+   lanes still has to stop the compiler reordering the accesses, and this
+   tool does not check that.
+2. `hipModuleLaunchKernel` and `hipGraphLaunch` captures. Only
+   `hipLaunchKernel` is recorded today.
+3. More targets. Only gfx906 and gfx1100 are checked today.
+4. A whole-range proof. Every verdict here is for one launch and one set of
+   argument values, never for all of them.
 
 ## Licence
 

@@ -13,10 +13,14 @@
 ## Before you open a pull request
 
 ```bash
-python3 tests/run_tests.py
+python3 tests/run_tests.py          # everything, about 12 minutes
+python3 tests/run_tests.py --fast   # skips Lean, a few seconds
+make -C host check                  # the capture library, no ROCm needed
 ```
 
-All checks must pass, including the FAIL and UNDECIDED ones.
+All checks must pass, including the FAIL and UNDECIDED ones. The full run is
+slow because the race spec walks every work item of every workgroup; that is
+the work, not waste.
 
 ## Adding a spec
 

@@ -60,6 +60,9 @@ jobs:
             exit 1
           fi
 
+      - name: Capture library must compile
+        run: make -C host check
+
       - name: Racing split-K example must FAIL
         run: |
           if python3 rkv.py check --case examples/splitk-race/case.json; then

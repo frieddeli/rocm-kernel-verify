@@ -98,3 +98,36 @@ Three bugs found on the way:
 
 All four specs PASS on the real 2161-line split-K GEMM, in about two minutes.
 Still to build: the host adapter.
+
+## 0.6.0 — capture a launch instead of writing one
+
+A wrong case file proves the wrong thing, so the launch should come from the
+application. `host/librkv_capture.so` records it.
+
+The design took three attempts, and the cluster taught each lesson:
+
+1. First attempt read the kernel's name and argument types from the launch
+   stub, with `dladdr` and `__cxa_demangle`. An executable does not export
+   its launch stubs, so `dladdr` returned nothing. The types now come from
+   the kernel's own IR instead, through `rkv.py signature`, which is exact
+   rather than merely available.
+2. Second attempt hooked `hipMalloc` to learn buffer sizes. It segfaulted
+   every time. The cause: the cluster preloads `/usr/local/vgpu/libamvgpu.so`
+   to limit GPU memory, and that library calls `hipMalloc` by name from
+   inside its own hook. Two hooks on one symbol, where the inner one re-calls
+   it, recurse until the stack runs out. Sizes now come from
+   `hipPointerGetAttribute`, so there is no second hook and no state.
+3. Symbol lookup needed version tags. An application built against HIP
+   imports `hipLaunchKernel@hip_4.2`; this library exports a plain one. Plain
+   `dlsym(RTLD_NEXT, ...)` could hand back this library's own symbol. Every
+   candidate is now checked against the object it came from.
+
+Finding (2) took a `write(2)` marker in every hook plus `dladdr` on each
+resolved address. The marker facility stayed in, behind `RKV_DEBUG`, because
+the next person with an interposed runtime will need it.
+
+Proven end to end on a real GPU: the captured launch, values and buffer sizes
+match the hand-written split-K case exactly, and all four specs PASS on the
+captured case in 2m17s.
+
+The roadmap is now built: four specs and the host adapter.

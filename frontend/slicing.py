@@ -293,11 +293,15 @@ class Slicer:
         seen_at: dict[str, int] = {}
 
         # At -O2 the compiler drops the line table on about half of the LDS
-        # accesses. Fall back to the last line seen in the same block, and
-        # mark it with `~`, which reads as "at or just after this line".
+        # accesses, and a line inlined from a header is dropped on purpose,
+        # because it belongs to that header and not to this kernel. Fall back
+        # to the last line of this kernel seen before the instruction, in IR
+        # order, and mark it `~`, which reads as "at or after this line". The
+        # IR line goes in the name too, so the exact instruction is never
+        # lost.
         approx: dict[int, int] = {}
+        last: int | None = None
         for label in self.order:
-            last: int | None = None
             for ins in fn.blocks[label].instrs:
                 ln = fn.line_of(ins)
                 if ln is not None:
@@ -312,7 +316,9 @@ class Slicer:
                 sline = approx.get(id(ins))
                 near = sline is not None
             if src and sline:
-                key = f"{src}:{sline}" + ("~" if near else "")
+                key = f"{src}:{sline}"
+                if near:
+                    key += f"~ir{ins.line}"
                 n = seen_at.get(key, 0)
                 seen_at[key] = n + 1
                 return f"{key}#{n}"
@@ -440,7 +446,7 @@ class Slicer:
                    "is_ptr": p.ty == "ptr"} for p in fn.params]
 
         return {
-            "kir_version": "0.2",
+            "kir_version": "0.3",
             "kernel": fn.name,
             "source_file": src,
             "nregs": len(self.reg_index),
@@ -470,7 +476,7 @@ def build_kir(fn: Function, arg_names: dict[int, str],
         return s.build(addrspace)
     except Refusal as r:
         return {
-            "kir_version": "0.2",
+            "kir_version": "0.3",
             "kernel": fn.name,
             "source_file": fn.source_file,
             "nregs": 0, "entry": 0, "params": [], "blocks": [], "sites": [],

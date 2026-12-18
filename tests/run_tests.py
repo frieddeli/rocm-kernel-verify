@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,7 @@ BARRIER_BUG_CASE = ROOT / "examples/barrier-bug/case.json"
 LDS_SHARE_CASE = FIX / "lds_share_case.json"
 LDS_RACE_CASE = FIX / "lds_race_case.json"
 SPLITK_RACE_CASE = ROOT / "examples/splitk-race/case.json"
+TRACE = FIX / "capture_trace.jsonl"
 ARGS = {0: "A", 1: "B", 2: "dst", 3: "M", 4: "N", 5: "K", 6: "ldd",
         7: "kt_per", 8: "dst_z_stride"}
 
@@ -227,6 +229,76 @@ def test_emitter() -> None:
 # ------------------------------------------------------------------ Lean
 
 
+def rkv(*argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(ROOT / "rkv.py"), *argv],
+                          capture_output=True, text=True, cwd=ROOT)
+
+
+def test_capture() -> None:
+    print("host capture")
+    # The library must still compile. It is built against a stub of the HIP
+    # declarations, so this works without ROCm.
+    if shutil.which("g++"):
+        r = subprocess.run(["make", "-C", str(ROOT / "host"), "check"],
+                           capture_output=True, text=True)
+        check("the capture library compiles clean", r.returncode == 0,
+              (r.stdout + r.stderr).strip()[-300:])
+    else:
+        print("  skip the compile check: no g++")
+
+    r = rkv("signature", "--ir", str(GOOD_LL))
+    check("the signature comes from the IR",
+          r.stdout.strip() == "p,p,p,i4,i4,i4,i8,i4,i8",
+          f"{r.stdout.strip()} {r.stderr.strip()}")
+    r = rkv("signature", "--ir", str(GOOD_LL), "--export")
+    check("--export prints a shell assignment",
+          r.stdout.strip().startswith("RKV_SIG="), r.stdout.strip())
+
+    names = "A,B,dst,M,N,K,ldd,kt_per,dst_z_stride"
+    with tempfile.TemporaryDirectory() as td:
+        out = pathlib.Path(td) / "case.json"
+        r = rkv("capture", "--trace", str(TRACE), "--ir", str(GOOD_LL),
+                "--names", names, "--out", str(out))
+        check("a real trace becomes a case file",
+              r.returncode == 0 and out.exists(),
+              f"{r.returncode} {r.stdout} {r.stderr}")
+        if out.exists():
+            got = json.loads(out.read_text())
+            want = json.loads(GOOD_CASE.read_text())
+            check("the captured launch matches the hand-written one",
+                  got["launch"]["grid"] == want["launch"]["grid"]
+                  and got["launch"]["block"] == want["launch"]["block"],
+                  json.dumps(got["launch"]))
+            check("the captured values match the hand-written ones",
+                  got["values"] == want["values"], json.dumps(got["values"]))
+            check("the captured buffer sizes match",
+                  {k: v["bytes"] for k, v in got["buffers"].items()}
+                  == {k: v["bytes"] for k, v in want["buffers"].items()},
+                  json.dumps(got["buffers"]))
+            check("P0-3 is left for a person to fill in",
+                  "p0_3" not in got["spec"] and "spec_todo_p0_3" in got)
+            check("the other three specs are asked for",
+                  set(got["spec"]) == {"p0_1", "p0_2", "p0_4"},
+                  json.dumps(sorted(got["spec"])))
+
+        # A wrong number of names must not be papered over.
+        r = rkv("capture", "--trace", str(TRACE), "--ir", str(GOOD_LL),
+                "--names", "A,B,dst", "--out", str(out))
+        check("too few names is an error", r.returncode != 0, r.stdout)
+
+        # A trace the library itself refused must not become a case file.
+        bad = pathlib.Path(td) / "bad.jsonl"
+        bad.write_text(json.dumps({
+            "record": "launch", "n": 0, "grid": [1, 1, 1],
+            "block": [1, 1, 1], "shared": 0,
+            "refused": "RKV_SIG is not set"}) + "\n")
+        r = rkv("capture", "--trace", str(bad), "--ir", str(GOOD_LL),
+                "--out", out)
+        check("a refused launch stays UNDECIDED",
+              r.returncode != 0 and "UNDECIDED" in r.stdout,
+              f"{r.returncode} {r.stdout}")
+
+
 def test_end_to_end() -> None:
     print("end to end (Lean)")
     r = run_rkv(GOOD_CASE, "Good")
@@ -365,6 +437,7 @@ def main() -> int:
     test_parser()
     test_slicer()
     test_emitter()
+    test_capture()
     if not a.fast:
         test_end_to_end()
         test_bounds()
