@@ -304,7 +304,7 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 334 tests, up from 199.
+- 350 tests, up from 199.
 - CI is 25 steps.
 
 ## 0.7.0 — 2026-12-18

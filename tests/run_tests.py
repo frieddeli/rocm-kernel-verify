@@ -319,6 +319,30 @@ def test_docs() -> None:
     n_thm = len(re.findall(r'"', block.group(1))) // 2
     check(f"the README says {words[n_thm]} theorems",
           f"{words[n_thm]} theorems" in main_doc, f"{n_thm} in rkv.py")
+    # Every lane kernel with a case file must appear in the spec table and
+    # in the example's README. P0-6 is the one spec whose verdict depends on
+    # what a kernel stores, so a seventh kernel added without documenting it
+    # leaves a reader unable to tell which rule decided their case.
+    lane_dir = ROOT / "examples/lane-conflict"
+    lane_cases = sorted(c.name[:-len(".case.json")]
+                        for c in lane_dir.glob("*.case.json"))
+    check("six lane kernels have case files",
+          len(lane_cases) == 6, str(lane_cases))
+    specs_doc = (ROOT / "docs/specs.md").read_text()
+    lane_doc = (lane_dir / "README.md").read_text()
+    for stem in lane_cases:
+        check(f"docs/specs.md names {stem}", f"`{stem}`" in specs_doc, stem)
+        check(f"the example README names {stem}", stem in lane_doc, stem)
+    # The spec table must give the verdict the suite asserts. A table that
+    # drifts from the tool is worse than no table.
+    for stem, verdict in (("lane_int", "FAIL"),
+                          ("lane_conflict", "UNDECIDED"),
+                          ("lane_fold", "PASS")):
+        row = [l for l in specs_doc.splitlines()
+               if l.startswith(f"| `{stem}`")]
+        check(f"the spec table gives {stem} as {verdict}",
+              len(row) == 1 and verdict in row[0], str(row))
+
     # Every example must carry a README, or it is a directory of files
     # with no stated point.
     for d in sorted((ROOT / "examples").iterdir()):

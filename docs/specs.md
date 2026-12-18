@@ -363,7 +363,17 @@ different work item of the same wavefront.
 | different site | pass | lockstep orders the instructions |
 | different wavefront | pass | that is P0-4's question, not this one |
 | same work item | pass | one lane writing twice is ordered |
-| same site, same wavefront, two lanes | UNDECIDED | no order is defined |
+| same site, same wavefront, two lanes | see below | no order is defined |
+
+The last row is the one this spec exists for, and what happens next depends
+on what is known about the value each lane stores.
+
+**Findings.**
+
+| Finding | Meaning |
+|---|---|
+| `laneDiffers ... stores m where itemN stored n` | the two values were compared and differ; the byte's contents are unspecified, and this is a `FAIL` |
+| `laneConflict ... (dep)` | the values could not be compared and the store is not known to read no lane id; `UNDECIDED`, never `FAIL` |
 
 ### What the report adds
 

@@ -52,12 +52,18 @@ a write by one lane reaches the others at the next instruction. What that
 leaves out is two lanes writing one byte **inside** one instruction, where
 the hardware fixes no order and one lane wins at random.
 
-This spec reports UNDECIDED, never FAIL, and that is deliberate. Every lane
-writing the same value to one address is a legal broadcast, and separating
-that from a real conflict needs the value written, which the KIR does not
-carry. So P0-6 names the site and says it cannot decide. See
-`examples/lane-conflict`, two kernels one line apart that P0-4 passes and
-P0-6 separates.
+Every lane writing the same value to one address is a legal broadcast, so a
+conflict is judged on the value each lane stores. P0-6 compares the two
+values when the frontend could translate them: equal passes, and different
+is a FAIL that names both. When it could not, a value proved to read no lane
+id still passes, because every lane stores one thing whatever it is.
+Otherwise the site is UNDECIDED.
+
+Comparison comes before dependence, because reading a lane id is not the
+same as writing a different value. `t / 1000` reads the lane id and is 0 for
+every lane of a 64-lane wavefront. See `examples/lane-conflict`, six kernels
+that P0-4 passes and P0-6 separates into four passes, one fault and one
+open question.
 
 A case file may ask for any of the six, or all of them. Each gets its own
 verdict, and one may be proved while another is refused. It may also name a
@@ -301,7 +307,7 @@ wrong PASS.
 | [examples/waitcnt-bug/README.md](examples/waitcnt-bug/README.md) | why P0-5 reads the assembly and not the IR |
 | [examples/splitk-rdna/README.md](examples/splitk-rdna/README.md) | what changes on a second target |
 | [examples/splitk-gfx12/README.md](examples/splitk-gfx12/README.md) | what changes again on RDNA4 |
-| [examples/lane-conflict/README.md](examples/lane-conflict/README.md) | what P0-4 cannot see, and why P0-6 says UNDECIDED |
+| [examples/lane-conflict/README.md](examples/lane-conflict/README.md) | what P0-4 cannot see, and how P0-6 decides it |
 | [examples/family/README.md](examples/family/README.md) | why one launch is not enough, and what a family does not prove |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | adding a spec, and the refusal discipline |
 
