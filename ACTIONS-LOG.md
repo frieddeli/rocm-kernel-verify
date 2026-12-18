@@ -402,3 +402,81 @@ are out of scope.
 
 334 tests. CI is 25 steps, with the two lane steps merged into one that
 checks all six kernels and asserts P0-4 still passes every one of them.
+
+## 0.10.0 — four roadmap items, tested rather than asserted
+
+Four entries on the not-done list were each open for a stated reason. The
+reasons had not been checked. Checking them closed two outright, narrowed a
+third, and left the fourth open with a number instead of a claim.
+
+### expcnt: refused, and shown not to arise
+
+The parser matched `expcnt` and recorded only `vmcnt` and `lgkmcnt`, so a
+wait naming `expcnt` alone became a step that waited for nothing, which
+nothing in the WIR distinguished from a real wait. It is now refused.
+
+The claim that no compiler output waits on it was worth testing rather than
+repeating. Six kernels written to force one, compiled for four
+architectures: twelve compiles, no `expcnt` wait. The suite also asserts no
+checked-in ISA has one, so the refusal covers a case that does not arise
+rather than a common one.
+
+### The target family rule: measured
+
+A target's wait-counter family came from its prefix, so a chip nobody had
+compiled still got a model. One fence kernel compiled for twelve targets
+separated into exactly the three families the rule predicts, with every
+target inside a family producing identical waits and none crossing a
+boundary. gfx950 and gfx1151 are now covered by evidence rather than by a
+prefix that happens to match.
+
+### The whole-range proof: tested, still open
+
+Interval analysis over the KIR is the obvious way to close it. It bounds
+sixteen of the split-K kernel's eighteen accesses and still cannot be used.
+The kernel reaches byte 130292 of a 131072-byte buffer; intervals conclude
+131840, which is 768 bytes past the end. The sixteen stores are a 4x4 tile,
+so each thread writes at its own base plus 0 to 1548 bytes, and intervals
+add the largest base to the largest tile offset although no thread attains
+both. The analysis would call a correct kernel out of bounds.
+
+Three readings of that probe were wrong before one was right, and each
+pointed at a different decision. Every site unbounded, because the scalar
+arguments had no declared range. Offsets of 8.4 MB, because the probe read
+`bx` as the block dimension when the KIR uses it for the workgroup id and
+has no block-dimension symbol at all. And one site matching a hand
+computation, read as the analysis being tight, when the probe was printing
+only the first four of sixteen sites. The first two readings argued for
+abandoning the feature and the third argued for building it.
+
+Comparing against a figure computed by hand, and then against every site
+rather than the first, is what settled it. The probe is kept in
+`docs/probes/`, and the suite re-runs it, so the argument cannot outlive the
+measurement.
+
+### Graph runs: the API did carry it
+
+The entry said a per-run verdict was unavailable because `hipGraphLaunch`
+carries only an executable graph and a stream. True of the call, false of
+the API: three handles were never recorded. A node now records its graph,
+`hipGraphInstantiate` records which graph an executable graph came from, and
+`hipGraphLaunch` records which ran. Nine interposed entry points now.
+
+One ordering change was needed, and it is the kind that fails quietly. A
+node handle is an out-parameter, so `hipGraphAddKernelNode` now records
+after the real call and only when it succeeded. A handle from a failed call
+would tie a run to parameters that were never installed, and the result
+would look like a valid join rather than an error, so the suite asserts the
+condition is still in the source.
+
+### What was not verified, and why
+
+A graph has not been built, instantiated and run through the library on a
+real device. No GPU was free on any attempt, the holders were other
+people's jobs, and the one authorisation to evict the llama workload was for
+a single occasion already used. The signatures were checked against ROCm
+7.14 instead: the library builds clean with `hipcc`, all nine entry points
+export, and each new function-pointer type was verified by taking the
+address of the real function at that type. Both READMEs say what is
+exercised against the stub and what is not.
+
