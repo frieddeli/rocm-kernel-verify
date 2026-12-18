@@ -110,6 +110,33 @@ jobs:
             exit 1
           fi
 
+      - name: A proved broadcast must pass, a lane-dependent one must not
+        run: |
+          set -e
+          for c in lane_uniform lane_ok lane_conflict; do
+            python3 rkv.py check \
+              --case examples/lane-conflict/$c.case.json \
+              --json > /tmp/$c.out || true
+          done
+          python3 - <<'PY'
+          import json
+          def v(name):
+              return json.load(open(f"/tmp/{name}.out"))["specs"]
+          # One byte, one value: the byte holds it whichever lane wins.
+          assert v("lane_uniform")["p0_6"]["verdict"] == "PASS", \
+              v("lane_uniform")["p0_6"]
+          # A byte each: no conflict at all.
+          assert v("lane_ok")["p0_6"]["verdict"] == "PASS", \
+              v("lane_ok")["p0_6"]
+          # One byte, a lane-dependent value. Reading a lane id is not
+          # writing a different one, so this is not a FAIL either.
+          assert v("lane_conflict")["p0_6"]["verdict"] == "UNDECIDED", \
+              v("lane_conflict")["p0_6"]
+          for name in ("lane_uniform", "lane_ok", "lane_conflict"):
+              assert v(name)["p0_4"]["verdict"] == "PASS", (name, v(name))
+          print("a proved broadcast passes; a lane-dependent store does not")
+          PY
+
       - name: A lane conflict must say what the lanes store
         run: |
           set -e

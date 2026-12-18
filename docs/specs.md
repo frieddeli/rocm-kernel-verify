@@ -374,21 +374,34 @@ because the question is about the graph rather than about the instruction:
 `uitofp i32 %tx to float` cannot be translated and carries the lane id
 straight through.
 
-This does not settle the verdict. Dependence over-approximates difference:
+The two directions are not symmetric.
+
+**Lane-invariant settles it.** If every lane stores one value to one byte,
+the byte holds that value whichever lane wins. P0-6 passes such a site
+rather than reporting it, so a legal broadcast is proved safe instead of
+being called inconclusive. `examples/lane-conflict/lane_uniform.hip` is one.
+
+**Lane-varying does not.** Dependence over-approximates difference:
 `t / 1000` reads the lane id and is 0 for every lane of a 64-lane wavefront,
-so a FAIL on dependence alone would blame correct kernels. The other
-direction is sound, but two compiles showed it buys less than it looks:
+so a FAIL on dependence alone would blame correct kernels. That site stays
+UNDECIDED, with the dependence in the brief so a reader knows which way to
+look.
+
+What counts as proof here is narrow on purpose. The walk goes through
+conversions, which are plain functions of their operands, and stops at
+anything else. Arithmetic is left out: `fadd` is a function of its operands
+under the default floating-point environment, and nothing here has checked
+these kernels are compiled under one, so it is not assumed.
+
+Two compiles bounded the case:
 
 - A constant broadcast does not survive `-O2`. The optimiser forwards the
   constant and deletes the shared array, so the textbook legal broadcast
   never reaches the IR.
-- A uniform write does survive when the read is at a lane-varying index,
-  but its value goes through a float conversion the slicer does not model,
-  and an unmodelled instruction need not be a function of its operands at
-  all. Proving invariance there needs a list of opcodes known to be pure.
-
-So the dependence is reported and not acted on: it tells a reader which way
-to look, and claims nothing the frontend cannot support.
+- A uniform write does survive when the read is at a lane-varying index.
+  Its value goes through `sitofp`, which the slicer cannot translate and
+  which is still a function of its operand, so that one is proved and
+  passes.
 
 ### Why UNDECIDED and never FAIL
 

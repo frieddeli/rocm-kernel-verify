@@ -56,13 +56,14 @@ settle the verdict. `t / 1000` reads the lane id and is 0 for every lane of
 a 64-lane wavefront. What it does is tell you which way to look, which an
 UNDECIDED with no detail cannot.
 
-Three readings are possible:
-
-| Brief says | Means |
+| What the lanes store | Verdict |
 |---|---|
-| reads a lane id | probably a real conflict; read the site |
-| reads no lane id | the lanes store one value: a legal broadcast |
-| could not tell | the value goes through an instruction the slicer does not model |
+| proved to read no lane id | PASS, a legal broadcast |
+| reads a lane id | UNDECIDED, with the dependence in the brief |
+| could not be told | UNDECIDED |
+
+A site proved lane-invariant is not reported at all: every lane stores one
+value, so the byte holds it whichever lane wins.
 
 ## Two things the compiler settled
 
@@ -74,22 +75,42 @@ about never reaches the IR.
 
 `lane_uniform.hip` stores a kernel argument instead, which is uniform by
 definition, and reads at a lane-varying index so the write cannot be
-forwarded. That one keeps its LDS. The stored value is
-`uitofp i32 %n to float`, which the slicer does not model, so the report
-says it could not tell rather than claiming a broadcast. Answering
-"invariant" there would need a list of opcodes known to be pure functions of
-their operands.
+forwarded. That one keeps its LDS, and **P0-6 passes it**: the stored value
+goes through `sitofp`, which the slicer cannot translate and which is still
+a plain function of its operand, so every lane provably stores one thing.
+
+```
+python3 rkv.py check --case examples/lane-conflict/lane_uniform.case.json
+```
+
+```
+verdict  : PASS
+  p0_4  PASS      P0-4 LDS accesses are ordered by a barrier
+  p0_6  PASS      P0-6 no two lanes write one LDS byte at one instruction
+```
+
+What counts as proof is narrow on purpose. The walk goes through
+conversions and stops at anything else. Arithmetic is left out: `fadd` is a
+function of its operands under the default floating-point environment, and
+nothing here has checked these kernels are compiled under one.
 
 ## Why UNDECIDED and not FAIL
 
-Every lane writing the **same** value to one address is a legal broadcast.
-Telling that from a real conflict needs the value written, and the KIR
-carries none: `ldsStore` has a site, a pointer and a width, and no value
-operand.
+Every lane writing the **same** value to one address is a legal broadcast,
+and that side is now proved rather than assumed: when the stored value
+reads no lane id, every lane stores one thing and the site passes.
 
-So P0-6 reports where the conflict is and says plainly that it cannot
-decide. A FAIL here would blame kernels that are correct; a PASS would hide
-ones that are not.
+The other side is not symmetric. Reading a lane id is not the same as
+writing a different value. `t / 1000` reads the lane id and is 0 for every
+lane of a 64-lane wavefront, and `t & 0` folds to zero. Calling that a FAIL
+would blame a kernel that is correct, so it stays UNDECIDED with the
+dependence in the brief.
+
+Deciding it needs the values compared rather than their dependence: carry
+the stored value in the KIR when it is an integer the slicer can translate,
+and evaluate it per lane. `ldsStore` has a site, a pointer and a width, and
+no value operand, so that is a contract widening. Float stores would stay
+UNDECIDED even then, because numerics are out of scope.
 
 ## Why it is opt-in
 

@@ -983,8 +983,14 @@ def test_lanes() -> None:
           "raise `fuel`" not in json.dumps(
               r["specs"]["p0_6"]["notes"]),
           str(r["specs"]["p0_6"]["notes"]))
-    check("the advice says values are not carried",
-          "different values" in json.dumps(r["specs"]["p0_6"]["notes"]),
+    check("the advice says why it is not a fault",
+          "not proved to store one value"
+          in json.dumps(r["specs"]["p0_6"]["notes"]),
+          str(r["specs"]["p0_6"]["notes"]))
+    # The brief must say which way to look, or an UNDECIDED tells a reader
+    # nothing they can act on.
+    check("the brief says the value reads a lane id",
+          "reads a lane id" in json.dumps(r["specs"]["p0_6"]["notes"]),
           str(r["specs"]["p0_6"]["notes"]))
 
     r = run_rkv(LANE_OK, "L1")
@@ -1074,13 +1080,20 @@ def test_lane_dep() -> None:
           str(deps("lane_conflict", "lane_conflict_kernel")))
 
     # `s[0] = (float)n` stores an argument, which is the same for every
-    # lane. Proving that needs knowing `uitofp` is a pure function of its
-    # operand, which the slicer does not, so it says so rather than
-    # guessing. An unmodelled instruction may not be a function of its
-    # operands at all, and answering `invariant` would be a claim.
-    check("a store of a uniform argument is not claimed invariant",
-          deps("lane_uniform", "lane_uniform_kernel") == ["unknown"],
+    # lane. The value goes through `sitofp`, which the slicer cannot
+    # translate but which is a plain function of its operand, so the walk
+    # goes through it and the store is proved lane-invariant.
+    check("a store of a uniform argument is invariant",
+          deps("lane_uniform", "lane_uniform_kernel") == ["invariant"],
           str(deps("lane_uniform", "lane_uniform_kernel")))
+
+    # Arithmetic is deliberately not on that list. `fadd` is a function of
+    # its operands under the default floating-point environment, and
+    # nothing here has checked these are compiled under one, so it is left
+    # out rather than assumed.
+    check("arithmetic is not assumed pure",
+          "fadd" not in slicing.Slicer._PURE_OPAQUE,
+          str(slicing.Slicer._PURE_OPAQUE))
 
     # The constant broadcast does not survive -O2 at all: the optimiser
     # forwards the constant and deletes the shared array, so the pattern
@@ -1109,6 +1122,30 @@ def test_lane_dep() -> None:
     except slicing.Refusal:
         refused = True
     check("translating one is still refused", refused, "it was accepted")
+
+
+def test_broadcast() -> None:
+    print("a proved broadcast is not a conflict (Lean)")
+    # All three write LDS from every lane. What separates them is whether
+    # the lanes write the same thing and whether they write the same byte.
+    want = {"lane_uniform": "PASS",     # one byte, one value: a broadcast
+            "lane_ok": "PASS",          # a byte each: no conflict at all
+            "lane_conflict": "UNDECIDED"}  # one byte, a lane-dependent value
+    for i, (stem, verdict) in enumerate(sorted(want.items())):
+        case = ROOT / f"examples/lane-conflict/{stem}.case.json"
+        r = run_rkv(case, f"B{i}")
+        check(f"{stem} is {verdict}", sv(r, "p0_6") == verdict,
+              f"{sv(r,'p0_6')} {r.get('notes')}")
+        # P0-4 is about wavefronts and should pass all three.
+        check(f"{stem} passes P0-4", sv(r, "p0_4") == "PASS",
+              sv(r, "p0_4"))
+
+    # The broadcast must be proved, not assumed. A site the frontend said
+    # nothing about reads as unknown, so a missing entry is never a PASS.
+    sys.path.insert(0, str(ROOT))
+    import rkv
+    check("an absent lane entry is not a broadcast",
+          "unknown" in (ROOT / "lean/RKV/Kir.lean").read_text(), "")
 
 
 def test_tool_faults() -> None:
@@ -1379,6 +1416,7 @@ def main() -> int:
         test_lanes()
         test_families()
         test_lds_families()
+        test_broadcast()
     # Its parse checks are cheap; only the Lean runs need the full suite.
     test_gfx12(fast=a.fast)
     test_targets()

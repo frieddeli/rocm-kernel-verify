@@ -44,6 +44,30 @@ single launch goes through. One `native_decide` covers the family, and
 is broken costs one launch rather than all of them. The counterexample
 carries the member's label.
 
+### Added, P0-6 proves a broadcast safe
+- A site where the stored value reads no lane id now **passes** instead of
+  being reported. Every lane stores one thing, so the byte holds it
+  whichever lane wins. `examples/lane-conflict/lane_uniform.hip` is one, and
+  P0-6 passes it.
+
+The two directions are not symmetric, and only one of them is closed.
+Lane-invariance settles the safe side outright. Lane-dependence settles
+nothing: `t / 1000` reads the lane id and is 0 for every lane of a 64-lane
+wavefront, so reading one is not writing a different one, and that site
+stays UNDECIDED with the dependence in its brief.
+
+What counts as proof is narrow on purpose. The walk goes through
+conversions, which are plain functions of their operands, and stops at
+everything else. Arithmetic is deliberately absent: `fadd` is a function of
+its operands under the default floating-point environment, and nothing here
+has checked these kernels are compiled under one, so it is not assumed. A
+site the frontend said nothing about reads as `unknown`, so a missing entry
+is never a pass.
+
+The parser keeps an unmodelled instruction's opcode name alongside its
+operands, which is what lets a conversion be told from something that may
+not be a function of its operands at all.
+
 ### Added, P0-6 says what the lanes store
 - A lane conflict's brief now ends with whether the stored value reads a
   lane id, which the frontend answers by walking the same def-use graph it
@@ -244,8 +268,8 @@ and a lemma, and the proofs became short. Behaviour is unchanged.
   opcode.
 
 ### Changed
-- 314 tests, up from 199.
-- CI is 24 steps.
+- 323 tests, up from 199.
+- CI is 25 steps.
 
 ## 0.7.0 — 2026-12-18
 

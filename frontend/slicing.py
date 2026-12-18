@@ -176,6 +176,16 @@ class Slicer:
     # straight through.
     _LANE_IDS = ("tx", "ty", "tz")
 
+    # Instructions this slicer does not translate but which are plain
+    # functions of their operands: the same operand always gives the same
+    # result. Reaching no lane id through only these does prove every lane
+    # stores one value. Arithmetic is deliberately absent. `fadd` is a
+    # function of its operands under the default floating-point
+    # environment, and nothing here has checked that it is compiled under
+    # one, so it is left out rather than assumed.
+    _PURE_OPAQUE = ("uitofp", "sitofp", "fptoui", "fptosi",
+                    "fpext", "fptrunc", "bitcast")
+
     def lane_dep(self, tok: str) -> str:
         """`invariant`, `varying` or `unknown` for one stored value.
 
@@ -231,7 +241,10 @@ class Slicer:
                     return "varying"
                 # A workgroup id is the same for every lane in the group.
                 continue
-            if ins.op in ("load", "opaque", "call"):
+            if ins.op == "opaque":
+                if ins.attrs.get("head") not in self._PURE_OPAQUE:
+                    impure = True
+            elif ins.op in ("load", "call"):
                 impure = True
             if not ins.args:
                 unknown = True

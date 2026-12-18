@@ -183,8 +183,15 @@ def scanLanes (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
           let i := epoch * m.total + base + d
           -- Same instruction, same wavefront, a different lane: the order
           -- of the two writes is not defined.
+          -- Two lanes of one wavefront on one byte at one instruction.
+          -- The hardware fixes no order between them, so this matters
+          -- only when they store different things. When the frontend has
+          -- proved the stored value reads no lane id, every lane stores
+          -- the same thing and the byte holds it whichever lane wins: a
+          -- legal broadcast, and nothing to report.
           if sh.site[i]! == e.site + 1 && sh.wave[i]! == wave + 1
-              && sh.item[i]! != item + 1 then
+              && sh.item[i]! != item + 1
+              && laneDepOf k e.site != .invariant then
             return .error (.laneConflict wg (siteName k e.site) c
                             (sh.item[i]! - 1) epoch e.buf (off + d)
                             (laneDepOf k e.site))

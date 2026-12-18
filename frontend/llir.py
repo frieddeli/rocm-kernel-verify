@@ -500,6 +500,10 @@ def _parse_instr(text: str, lineno: int, block: str) -> Instr:
     # value depends on the lane id, which is a question about the graph
     # rather than about the instruction: `uitofp i32 %tx to float` cannot be
     # translated and still carries the lane id straight through.
+    # Keep the opcode name too. The slicer still refuses to translate an
+    # opaque instruction, but it needs the name to tell a conversion, which
+    # is a function of its operand, from something that may not be.
+    instr.attrs["head"] = head
     # Read the operands from the right of the `=`, so the instruction's own
     # destination is not counted as one of its inputs.
     rhs = text.split("=", 1)[1] if "=" in text else text

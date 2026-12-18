@@ -216,9 +216,9 @@ _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 # kernel for the tool's budget.
 # Findings the tool cannot turn into a fault. `notSettled` and `badBlock`
 # are about the tool's own limits, not the kernel's. `laneConflict` is about
-# the contract's: two lanes writing one byte at one instruction is a fault
-# only if they write different values, and the KIR carries no stored value,
-# so the honest answer is UNDECIDED.
+# reported only when the lanes were not proved to store one value. Reading
+# a lane id is not the same as writing a different one, so it cannot be
+# called a fault either.
 _INCONCLUSIVE = ("notSettled", "badBlock", "laneConflict")
 
 # What to do about each. Telling someone to raise `fuel` over a lane
@@ -227,9 +227,10 @@ _INCONCLUSIVE_HINT = {
     "notSettled": "raise `fuel` in the case file and run again",
     "badBlock": "the graph names a block it does not hold; this is a tool "
                 "fault, not a kernel fault",
-    "laneConflict": "two lanes write one byte at one instruction. That is a "
-                    "fault only if they write different values, and this "
-                    "contract carries no stored value. Read the site and "
+    "laneConflict": "two lanes write one byte at one instruction, and the "
+                    "lanes were not proved to store one value. Reading a "
+                    "lane id is not the same as writing a different one, "
+                    "so this is not called a fault. Read the site and "
                     "decide.",
 }
 
