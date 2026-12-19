@@ -1102,3 +1102,20 @@ never give. Better to leave it precisely described than half proved.
    read became the total `getD`.
 6. Said plainly what is NOT done. The kernel walk still carries numbers,
    so P0-7 still enumerates. A range is decided by hand for now.
+
+## 0.20.0 — from a guard to a buffer
+
+1. Carried the reasoning the rest of the way, so the bounds are no longer
+   written by hand. A guard against an argument gives `i <= n - 1`, the
+   element size scales it to bytes, and the result is compared with the
+   buffer. `guardedAccessFits_sound` concludes with the argument, the
+   register file and the index all variables. The audit reads 114.
+2. Hit two more core-Lean gaps: `push_cast` is Mathlib, and omega reads
+   `i * scale` and `scale * i` as different atoms, so the products have
+   to be put in the same order first.
+3. Found a second panic of the same kind as 0.19.0's: `LinB.eval` read
+   its argument list with `vals[i]!`. Both reads are now `getD`.
+4. The suite refused an edit to v0.19.0's changelog section, which was
+   already released. Filed this work under 0.20.0 instead.
+5. Still not done, and still said so: nothing reads a kernel's IR and
+   proposes a range, so P0-7 enumerates and a range is stated by hand.

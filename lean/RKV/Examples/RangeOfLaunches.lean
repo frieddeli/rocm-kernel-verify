@@ -74,4 +74,36 @@ example : LinB.le { const := 0, coeff := #[2] }
 example : LinB.le { const := 100, coeff := #[1] }
     { const := 0, coeff := #[2] } = false := by native_decide
 
+/-! ## The whole claim, from the guard to the buffer
+
+The bounds above are written by hand. These read the kernel's own shape
+instead: argument 0 is `n`, the element is four bytes, the store is four
+bytes wide, and the buffer is `4 * n`. -/
+
+/-- `fill_ok`: `i < n`, four-byte elements, a four-byte store. Fits. -/
+example : guardedAccessFits 0 4 0 4 sizeN = true := by native_decide
+
+/-- Eight-byte elements in the same `4 * n` buffer do not fit, because
+    the buffer is sized in the smaller element. -/
+example : guardedAccessFits 0 8 0 8 sizeN = false := by native_decide
+
+/-- One element of slack past the start does not fit either: the guard
+    bounds the index, so a constant offset pushes the last byte out. -/
+example : guardedAccessFits 0 4 4 4 sizeN = false := by native_decide
+
+/-- Nor does a wide access at a narrow stride. -/
+example : guardedAccessFits 0 4 0 8 sizeN = false := by native_decide
+
+/-- The statement in full, for every launch at once.
+
+    Nothing here is fixed: `n` is a variable, the register file is a
+    variable, and so is the index. The hypotheses are the kernel's own
+    structure, and the conclusion is that the store stays in the buffer.
+    This is the claim `RKV.Spec.Range` cannot make. -/
+theorem in_bounds_for_every_n (n : Nat) (regs : Array Val)
+    (p : ArgPin) (idx : Nat) (hp : p.holds #[n] regs) (harg : p.arg = 0)
+    (hlt : regs[idx]!.v.toNat < regs[p.reg]!.v.toNat) :
+    ((regs[idx]!.v.toNat * 4 + 0 : Nat) : Int) + 4 ≤ sizeN.eval #[n] :=
+  guardedAccessFits_sound (by native_decide) #[n] hp harg hlt
+
 end RKV.Examples.RangeOfLaunches

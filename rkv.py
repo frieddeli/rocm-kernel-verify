@@ -167,6 +167,19 @@ CLASS_A = [
     "RKV.accessFits_sound",
     "RKV.accessFits_pos",
     "RKV.accessFits_last",
+    # The walk that turns a guard against an argument into a byte offset
+    # inside a buffer, for every argument value at once.
+    "RKV.LinB.eval_single",
+    "RKV.LinIv.holds_none",
+    "RKV.LinEnv.at_past",
+    "RKV.linOpd_sound",
+    "RKV.linIv_zx",
+    "RKV.guardBound_eval",
+    "RKV.guard_refines",
+    "RKV.gepBound_eval",
+    "RKV.gepBound_sound",
+    "RKV.guardedAccessFits_sound",
+    "RKV.guardedAccessFits_last",
     "RKV.runStepList_append",
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
@@ -176,7 +189,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.19.0"
+VERSION = "0.20.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

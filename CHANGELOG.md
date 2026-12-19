@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.20.0 — 2026-12-20
+
+### Added, the reasoning from a guard to a buffer
+Version 0.19.0 proved the comparison a range of launches needs. It did
+not prove how a kernel reaches the bounds being compared, so the example
+pair's bounds were written by hand.
+
+Three steps now carry it:
+
+1. `guard_refines` reads a guard against an argument. The kernel compared
+   the index with a register pinned to argument `n`, and the branch was
+   taken, so the index is at most `n - 1`.
+2. `gepBound_sound` scales that claim to bytes. An index bounded by `hi`
+   at an element size of `scale` reaches at most `hi * scale + off`.
+3. `accessFits` compares the result with the buffer.
+
+`guardedAccessFits` runs all three:
+
+```
+guardedAccessFits 0 4 0 4 (4n)  =  true   -- i < n, 4-byte store
+guardedAccessFits 0 8 0 8 (4n)  =  false  -- 8-byte elements
+guardedAccessFits 0 4 4 4 (4n)  =  false  -- one element of slack
+guardedAccessFits 0 4 0 8 (4n)  =  false  -- wide access, narrow stride
+```
+
+`guardedAccessFits_sound` concludes that the access stays inside the
+buffer, with the argument, the register file and the index all left as
+variables. The audit grew from 103 hand-written theorems to 114.
+
+### Fixed
+`LinB.eval` read its argument list with `vals[i]!`, which panics in
+compiled code when the list is shorter than the coefficients. Both reads
+are now the total `getD`, so a bound that mentions an argument the launch
+does not pass reads it as zero instead of aborting.
+
+### What this does not yet do
+The Lean side decides a range. Nothing reads a kernel's IR and proposes
+one: P0-7 still enumerates the launches a case file declares, so a range
+is stated by hand, as `RKV/Examples/RangeOfLaunches.lean` does, and
+`rkv.py check` cannot yet be asked for one. The README and
+`docs/specs.md` say so in those words.
+
 ## 0.19.0 — 2026-12-20
 
 ### Added, bounds that move with a launch's argument

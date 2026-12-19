@@ -511,9 +511,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.19. Seven specs, ten worked examples, three wait-counter
+Version 0.20. Seven specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and one hundred and
-three theorems in the Lean kernel. Every spec on the roadmap is built, a case
+fourteen theorems in the Lean kernel. Every spec on the roadmap is built, a case
 file may ask about a declared set of launches rather than one, and P0-6
 decides a lane write conflict for every stored value the frontend can
 translate.
@@ -536,11 +536,25 @@ Not done, in order:
    accessFits (4n)     4 (4n)  =  false    -- fill_bug, i <= n
    ```
 
-   **What is still missing is the walk.** The arithmetic a range needs is
-   proved; the kernel walk that produces those two bounds is not. P0-7
-   still enumerates. Until the walk carries linear bounds, a range is
-   decided by hand, as `RKV/Examples/RangeOfLaunches.lean` does, not by
-   `rkv.py check`.
+   The reasoning that reaches those bounds is proved too. A guard
+   against an argument gives `i ≤ n - 1`, the element size scales it to
+   bytes, and the result is compared with the buffer:
+
+   ```
+   guardedAccessFits 0 4 0 4 (4n)  =  true   -- i < n, 4-byte store
+   guardedAccessFits 0 8 0 8 (4n)  =  false  -- 8-byte elements
+   guardedAccessFits 0 4 4 4 (4n)  =  false  -- one element of slack
+   ```
+
+   `guardedAccessFits_sound` concludes that the store stays in the
+   buffer, with `n`, the register file and the index all left as
+   variables. That is the claim a range needs.
+
+   **What is still missing is the frontend.** The Lean side decides a
+   range; nothing reads a kernel's IR and proposes one. P0-7 still
+   enumerates the launches a case file declares, so a range is stated by
+   hand, as `RKV/Examples/RangeOfLaunches.lean` does, and `rkv.py check`
+   cannot yet be asked for one.
 
    Five of the other six verdicts are for the launches named in the case
    file, never for all of them; P0-5 is the exception, since it holds for

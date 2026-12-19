@@ -1755,10 +1755,18 @@ def test_bounds_that_move_with_an_argument() -> None:
         "#eval sizeN.eval #[100000]",
         "#eval LinB.le { const := 0, coeff := #[2] } "
         "{ const := 0, coeff := #[1] }",
-        "theorem for_every_n (n : Nat) (o : Nat)",
-        "    (ho : (o : Int) \u2264 offOk.eval #[n]) :",
-        "    (o : Int) + 4 \u2264 sizeN.eval #[n] :=",
-        "  accessFits_sound (by native_decide) #[n] o ho",
+        # The whole claim, read off the kernel's own shape: argument 0 is
+        # n, the element is four bytes, the store is four bytes wide.
+        "#eval guardedAccessFits 0 4 0 4 sizeN",
+        "#eval guardedAccessFits 0 8 0 8 sizeN",
+        "#eval guardedAccessFits 0 4 4 4 sizeN",
+        "theorem for_every_n (n : Nat) (regs : Array Val)",
+        "    (p : ArgPin) (idx : Nat) (hp : p.holds #[n] regs)",
+        "    (harg : p.arg = 0)",
+        "    (hlt : regs[idx]!.v.toNat < regs[p.reg]!.v.toNat) :",
+        "    ((regs[idx]!.v.toNat * 4 + 0 : Nat) : Int) + 4"
+        " \u2264 sizeN.eval #[n] :=",
+        "  guardedAccessFits_sound (by native_decide) #[n] hp harg hlt",
         "#print axioms for_every_n",
         "",
     ])
@@ -1786,6 +1794,13 @@ def test_bounds_that_move_with_an_argument() -> None:
           len(lines) > 3 and lines[3] == "400000", out[:300])
     check("a comparison it cannot read is declined",
           len(lines) > 4 and lines[4] == "false", out[:300])
+    # The guard, the element size and the buffer, read together.
+    check("a guarded four-byte store in a 4n buffer fits",
+          len(lines) > 5 and lines[5] == "true", out[:300])
+    check("eight-byte elements in the same buffer do not",
+          len(lines) > 6 and lines[6] == "false", out[:300])
+    check("nor does one element of slack past the start",
+          len(lines) > 7 and lines[7] == "false", out[:300])
     # The theorem quantifies over n. Only the evaluation of the
     # comparison may add an axiom; the reasoning may not.
     check("the theorem holds for every n, on native_decide alone",

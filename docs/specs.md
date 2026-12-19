@@ -597,11 +597,33 @@ when it can read the inequality term by term, so it declines `2n ≤ n * n`
 and `n + 100 ≤ 2n`, both of which are true for large `n`. Declining costs
 a verdict, never a wrong verdict.
 
-**What is not yet connected is the kernel walk.** The arithmetic is
-proved and the example pair is separated by hand in
-`RKV/Examples/RangeOfLaunches.lean`. P0-7 still enumerates the launches a
-case file declares. Until the walk carries linear bounds instead of
-numbers, `rkv.py check` cannot be asked about a range.
+### From the guard to the buffer
+
+The reasoning that reaches those bounds is proved as well. Three steps:
+
+1. `guard_refines` reads a guard against an argument. The kernel compared
+   the index with a register pinned to argument `n`, and the branch was
+   taken, so the index is at most `n - 1`.
+2. `gepBound_sound` scales that claim to bytes. An index bounded by `hi`
+   at an element size of `scale` reaches at most `hi * scale + off`.
+3. `accessFits` compares the result with the buffer.
+
+`guardedAccessFits` runs all three, and `guardedAccessFits_sound`
+concludes that the access stays inside the buffer, with the argument, the
+register file and the index all left as variables:
+
+```
+guardedAccessFits 0 4 0 4 (4n)  =  true   -- i < n, 4-byte store
+guardedAccessFits 0 8 0 8 (4n)  =  false  -- 8-byte elements
+guardedAccessFits 0 4 4 4 (4n)  =  false  -- one element of slack
+guardedAccessFits 0 4 0 8 (4n)  =  false  -- wide access, narrow stride
+```
+
+**What is not yet connected is the frontend.** The Lean side decides a
+range; nothing reads a kernel's IR and proposes one. P0-7 still
+enumerates the launches a case file declares, so a range is stated by
+hand, as `RKV/Examples/RangeOfLaunches.lean` does, and `rkv.py check`
+cannot yet be asked for one.
 
 ## Launch families
 
