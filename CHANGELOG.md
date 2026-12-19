@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.1 — 2026-12-19
+
+### Fixed
+Version 0.16.0's build was red. The suite checks that the README states
+the theorem count in words, and Markdown wraps at about 76 columns, so
+"ninety-three theorems" landed across a line break: absent as a literal
+while reading perfectly. The roadmap paragraph was edited after the last
+suite run, so nothing caught it before the tag.
+
+The checks now read the README with its line breaks flattened, so a phrase
+they grep for cannot be defeated by wrapping.
+
 ## 0.16.0 — 2026-12-19
 
 ### Added, P0-7 as a spec the tool can run

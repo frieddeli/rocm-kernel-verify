@@ -309,7 +309,12 @@ def test_docs() -> None:
     # the rest are checked against what is actually on disk rather than
     # trusted.
     tool = (ROOT / "rkv.py").read_text()
-    main_doc = (ROOT / "README.md").read_text()
+    # Read the prose with its line breaks flattened. The checks below look
+    # for phrases such as "ninety-three theorems", and Markdown wraps at
+    # about 76 columns, so a phrase can land across a line break and be
+    # absent as a literal while reading perfectly. Version 0.16.0 shipped
+    # a red build that way.
+    main_doc = " ".join((ROOT / "README.md").read_text().split())
     # Spelled out, because the README spells the numbers out. Written as
     # a table this grew by hand every release and broke the suite each
     # time the count passed its end, so it is built instead.
@@ -1008,7 +1013,9 @@ def test_probe() -> None:
     probe = ROOT / "docs/probes/range_probe.py"
     check("the probe is kept", probe.exists(), str(probe))
     doc = (ROOT / "docs/probes/README.md").read_text()
-    main_doc = (ROOT / "README.md").read_text()
+    # Flattened for the same reason as in `test_docs`: a phrase the
+    # check greps for must not be defeated by a line break.
+    main_doc = " ".join((ROOT / "README.md").read_text().split())
 
     # The two figures the argument turns on: what the kernel reaches, and
     # what intervals conclude. Both documents must quote the same pair.

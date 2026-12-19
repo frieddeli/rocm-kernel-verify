@@ -994,3 +994,16 @@ never give. Better to leave it precisely described than half proved.
    always sees.
 5. Wrote the P0-7 section of `docs/specs.md`, including what a false
    means and what the spec does not cover.
+
+## 0.16.1 — a phrase broken across a line break
+
+1. Version 0.16.0's build was red. The suite greps the README for
+   "ninety-three theorems"; Markdown wraps at about 76 columns, so the
+   phrase landed across a line break and was absent as a literal while
+   reading perfectly.
+2. The roadmap paragraph was edited after the last suite run, which is
+   why nothing caught it. **Run the suite after the last edit, not before
+   it.**
+3. The doc checks now read the README with its line breaks flattened, so
+   wrapping cannot defeat a phrase they look for. The paragraph was then
+   put back to its natural wrapping to prove the fix works.
