@@ -122,6 +122,21 @@ now does. A range of launches needs the offset related to the buffer size
 symbolically, which is the relational argument the roadmap entry named
 first. That part is untouched.
 
+## Why this is not a `rkv.py` subcommand
+
+The concrete half works well enough to be useful, and it is deliberately not
+offered as one. Every verdict this tool prints comes from Lean, and the
+refusal discipline is the reason anyone should trust the four verdicts at
+all. A Python analysis that reports bounds would read as a fifth, and it
+would be the one with no proof behind it.
+
+The cost of that is real: a user cannot easily run the off-by-one check that
+catches `fill_bug` at 260 against a 256-byte buffer. The alternative cost is
+a tool whose output means two different things depending on which part
+produced it, and that is worse. The probe stays a probe until its reasoning
+is in Lean, at which point it is a verdict and belongs in the table with the
+rest.
+
 **Still missing besides.** A probe written in Python proves nothing the Lean
 kernel has checked. Every transfer function would need its soundness argued
 there, and so would the edge refinement. The two loop-carried matrix loads
