@@ -46,11 +46,17 @@ read is in range" would have had to thread it through every proof, and
 demanding it up front costs the certificate nothing, since `none`
 satisfies it.
 
-Still missing, and this is not a verdict yet: the fold over a block, the
-certificate check across a control-flow graph, and the induction over a
-whole execution. The certificate design is why this is
-tractable at all. Verifying an abstract interpreter means proving a
-fixpoint correct; checking its output is one local test per step, which is
+`block_steps_sound` folds the step case over a block, and is stated
+against the `Array.foldlM` that `runBlock` performs rather than a
+list function defined nearby. That took a bridge lemma, `array_fold_eq`,
+and it was worth insisting on: without it the result would be about this
+file's own code instead of the tool's.
+
+Still missing, and this is not a verdict yet: the phis, the terminator's
+refinement on a branch, and the induction across blocks. The certificate
+design is why this is tractable at all. Verifying an abstract interpreter
+means proving a fixpoint correct; checking its output is one local test
+per step, which is
 what these theorems discharge.
 
 ### Counts

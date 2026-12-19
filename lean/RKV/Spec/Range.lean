@@ -532,4 +532,124 @@ theorem checkStep_sound {e : Env} {c : Ctx} {blk : Nat} {st st' : St}
     · rw [Array.getElem!_set!_ne _ _ _ _ hi]
       exact h i
 
+/-- Every step but an assignment leaves the registers alone: they push an
+    event and nothing else. A claim about registers therefore survives
+    them without any condition. -/
+theorem runStep_regs_of_not_assign {c : Ctx} {blk : Nat} {st st' : St}
+    {stp : Step} (hrun : runStep c blk st stp = .ok st')
+    (hne : ∀ dst op, stp ≠ .assign dst op) : st'.regs = st.regs := by
+  cases stp with
+  | assign dst op => exact absurd rfl (hne dst op)
+  | store site ptr bytes =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · simp only [Except.ok.injEq] at hrun; subst hrun; rfl
+  | load site ptr bytes =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · simp only [Except.ok.injEq] at hrun; subst hrun; rfl
+  | barrier site =>
+    simp only [runStep, Except.ok.injEq] at hrun; subst hrun; rfl
+  | ldsStore site ptr bytes val =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · simp only [Except.ok.injEq] at hrun; subst hrun; rfl
+  | ldsLoad site ptr bytes =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · simp only [Except.ok.injEq] at hrun; subst hrun; rfl
+
+/-- The step case for any step at all, which is what a fold needs. -/
+theorem runStep_sound {e : Env} {c : Ctx} {blk : Nat} {st st' : St}
+    (h : e.holds st.regs) {stp : Step}
+    (hchk : checkStep e stp = true)
+    (hrun : runStep c blk st stp = .ok st') :
+    e.holds st'.regs := by
+  by_cases ha : ∃ dst op, stp = .assign dst op
+  · obtain ⟨dst, op, rfl⟩ := ha
+    exact checkStep_sound h dst op hchk hrun
+  · have hne : ∀ dst op, stp ≠ .assign dst op := by
+      intro dst op heq
+      exact ha ⟨dst, op, heq⟩
+    rw [runStep_regs_of_not_assign hrun hne]
+    exact h
+
+/-! ## The fold over a block's steps
+
+`runBlock` folds `runStep` over the block's steps. With the step case in
+hand the fold is an induction, and the result is that a certificate every
+step of which checks survives the whole block.
+-/
+
+/-- Whether every step of a list is justified by the certificate. -/
+def checkSteps (e : Env) : List Step → Bool
+  | [] => true
+  | s :: rest => checkStep e s && checkSteps e rest
+
+/-- Running a list of steps, which is what the array fold unfolds to. -/
+def runStepList (c : Ctx) (blk : Nat) : St → List Step → Except Err St
+  | st, [] => .ok st
+  | st, s :: rest => do
+      let st' ← runStep c blk st s
+      runStepList c blk st' rest
+
+/-- A certificate that checks every step survives them all.
+
+    This is the induction the whole-program proof needs over a block. Each
+    step either writes a register whose claim was verified, or writes no
+    register at all. -/
+theorem runStepList_sound {e : Env} {c : Ctx} {blk : Nat} :
+    ∀ (steps : List Step) {st st' : St}, e.holds st.regs →
+      checkSteps e steps = true →
+      runStepList c blk st steps = .ok st' →
+      e.holds st'.regs
+  | [], st, st', h, _, hrun => by
+      simp only [runStepList, Except.ok.injEq] at hrun
+      subst hrun; exact h
+  | s :: rest, st, st', h, hchk, hrun => by
+      simp only [checkSteps, Bool.and_eq_true] at hchk
+      obtain ⟨h1, h2⟩ := hchk
+      simp only [runStepList, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hmid =>
+        exact runStepList_sound rest (runStep_sound h h1 hmid) h2 hrun
+
+/-- `runBlock` folds over an `Array`, and the theorem above is about a
+    `List`. Without this bridge the result would be about a function this
+    file defined rather than the one the tool runs. -/
+theorem foldlM_eq_runStepList (c : Ctx) (blk : Nat) :
+    ∀ (l : List Step) (st : St),
+      List.foldlM (fun s step => runStep c blk s step) st l
+        = runStepList c blk st l
+  | [], st => by simp [runStepList, pure, Except.pure]
+  | a :: rest, st => by
+    simp only [List.foldlM_cons, runStepList, bind, Except.bind]
+    cases h : runStep c blk st a with
+    | error e => simp
+    | ok st' => simp [foldlM_eq_runStepList c blk rest st']
+
+theorem array_fold_eq (c : Ctx) (blk : Nat) (steps : Array Step) (st : St) :
+    steps.foldlM (init := st) (fun s step => runStep c blk s step)
+      = runStepList c blk st steps.toList := by
+  rw [← Array.foldlM_toList, foldlM_eq_runStepList]
+
+/-- The block case, stated against the fold `runBlock` actually performs.
+
+    A certificate that justifies every step of a block survives running
+    that block's steps. What is still missing above this is the phis, the
+    terminator's refinement, and the induction across blocks. -/
+theorem block_steps_sound {e : Env} {c : Ctx} {blk : Nat}
+    (steps : Array Step) {st st' : St} (h : e.holds st.regs)
+    (hchk : checkSteps e steps.toList = true)
+    (hrun : steps.foldlM (init := st)
+              (fun s step => runStep c blk s step) = .ok st') :
+    e.holds st'.regs := by
+  rw [array_fold_eq] at hrun
+  exact runStepList_sound steps.toList h hchk hrun
+
 end RKV

@@ -717,3 +717,27 @@ loudly; the third cannot fail this way.
 31 hand-written theorems, no axiom beyond Lean's own. Still not a verdict:
 the fold over a block, the check across a control-flow graph, and the
 induction over a whole execution remain.
+
+## 0.10.2 — the block case, and insisting it be about the real fold
+
+The step case folds over a block. `runStepList_sound` is the induction, and
+it is short because `runStep_sound` already covers every kind of step: an
+assignment writes a register whose claim was checked, and everything else
+pushes an event and leaves the registers alone.
+
+The part worth recording is what nearly went wrong. `runBlock` folds with
+`Array.foldlM`, and the induction was written over a `List`. Those are
+different functions. A theorem about the list version would have looked
+like a proof about the tool and been a proof about a helper defined a few
+lines above it. `array_fold_eq` bridges them, through
+`Array.foldlM_toList`, and `block_steps_sound` is stated against the array
+fold the evaluator actually performs.
+
+That distinction is easy to lose and impossible to notice later: the
+statement reads the same either way. The habit that catches it is reading
+the evaluator rather than remembering it, which is the same habit that
+caught `evalBin` truncating to `w` bits and `gep` sign-extending its index.
+
+37 hand-written theorems, no axiom beyond Lean's own. Still not a verdict:
+the phis, the terminator's refinement on a branch, and the induction across
+blocks remain.
