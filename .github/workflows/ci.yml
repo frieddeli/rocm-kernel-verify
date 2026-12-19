@@ -145,6 +145,42 @@ jobs:
                 "and the buffer is 131072")
           PY
 
+      - name: A range of launches must still defeat the interval reading
+        run: |
+          set -e
+          for k in fill_ok fill_bug; do
+            python3 rkv.py extract --case examples/family/$k.case.json \
+              -o /tmp/$k.json
+            python3 docs/probes/range_probe.py /tmp/$k.json --guards \
+              --grid 2,1,1 --block 64,1,1 --arg n=64 > /tmp/$k.one.txt
+            python3 docs/probes/range_probe.py /tmp/$k.json --guards \
+              --grid 1024,1,1 --block 64,1,1 --arg n=1:100000 \
+              > /tmp/$k.many.txt
+          done
+          python3 - <<'PY'
+          import pathlib
+
+          def highest(path):
+              for line in pathlib.Path(path).read_text().splitlines():
+                  if line.startswith("highest offset"):
+                      return int(line.rsplit(":", 1)[1])
+              raise SystemExit(f"no figure in {path}")
+
+          # fill_ok guards with `i < n`, fill_bug with `i <= n`. At a
+          # concrete n the analysis is exact and catches the overrun: the
+          # buffer is 256 bytes and the buggy kernel writes to 260.
+          ok1, bug1 = highest("/tmp/fill_ok.one.txt"), highest("/tmp/fill_bug.one.txt")
+          assert (ok1, bug1) == (256, 260), (ok1, bug1)
+          # Over a range of n it cannot tell them apart, because the buffer
+          # is n elements: the bound and what it must beat move together.
+          # That is the relational half of the roadmap entry. If this ever
+          # starts separating them, the entry is out of date.
+          ok2, bug2 = highest("/tmp/fill_ok.many.txt"), highest("/tmp/fill_bug.many.txt")
+          assert ok2 == bug2 == 262144, (ok2, bug2)
+          print(f"concrete: {ok1} vs {bug1}, separated. "
+                f"range: {ok2} vs {bug2}, not separated.")
+          PY
+
       - name: The device trace the library produced must still join
         run: |
           set -e

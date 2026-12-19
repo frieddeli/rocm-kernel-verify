@@ -1010,13 +1010,18 @@ def test_probe() -> None:
           "if (r < M && c < N)" in doc, "")
     check("the roadmap names the guard as the cause",
           "if (r < M && c < N)" in main_doc, "")
-    # And neither may go back to blaming the domain, which is the claim
-    # that respecting the guard disproved.
+    # Both documents must keep the two halves apart. Respecting the guard
+    # bounds a CONCRETE launch, and that is settled. A RANGE of launches is
+    # a different question, which the same probe answers the other way: the
+    # two family kernels become indistinguishable, because the buffer is n
+    # elements and the bound moves with it. Collapsing the two is how this
+    # entry got a wrong reason twice, in both directions.
     for name, d in (("write-up", doc), ("roadmap", main_doc)):
-        check(f"the {name} does not blame the domain",
-              "non-relational limit" not in d
-              or "is not right" in d or "Neither is" in d
-              or "wrong twice over" in d, "")
+        check(f"the {name} keeps the concrete case apart from the range",
+              "262144" in d and ("two halves" in d or "range of launches" in d),
+              "")
+        check(f"the {name} does not call the domain the obstacle twice",
+              "131072" in d and "262144" in d, "")
     # The guard has to still be in the kernel, or the explanation is stale.
     src = (ROOT / "examples/splitk/splitk.hip").read_text()
     check("the kernel still guards its edge stores",
@@ -1082,6 +1087,57 @@ def _probe_run(probe: pathlib.Path, kir: pathlib.Path) -> None:
           and b < a, f"{a} -> {b}")
     check("the guarded answer still covers what the kernel reaches",
           b is not None and b >= 130292, str(b))
+
+
+def test_probe_range() -> None:
+    """The measurement that says what is left to build.
+
+    Respecting a guard bounds a concrete launch. It does not settle a range
+    of launches, and the family pair shows why: `fill_ok` guards with
+    `i < n`, `fill_bug` with `i <= n`, and over a range of `n` the analysis
+    cannot tell them apart. The buffer is `n` elements, so the bound and the
+    thing it must beat move together. This is the relational half, and it
+    is measured here rather than argued.
+    """
+    probe = ROOT / "docs/probes/range_probe.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        got = {}
+        for name in ("fill_ok", "fill_bug"):
+            kir = pathlib.Path(tmp) / f"{name}.json"
+            made = subprocess.run(
+                [sys.executable, "-I", "rkv.py", "extract", "--case",
+                 f"examples/family/{name}.case.json", "-o", str(kir)],
+                capture_output=True, text=True, cwd=ROOT)
+            check(f"{name} extracts", made.returncode == 0, made.stderr[-200:])
+            if made.returncode != 0:
+                return
+
+            def run(*extra):
+                out = subprocess.run(
+                    [sys.executable, "-I", str(probe), str(kir), "--guards",
+                     *extra], capture_output=True, text=True, cwd=ROOT)
+                for line in out.stdout.splitlines():
+                    if line.startswith("highest offset"):
+                        return int(line.rsplit(":", 1)[1])
+                return None
+
+            got[name] = (
+                run("--grid", "2,1,1", "--block", "64,1,1", "--arg", "n=64"),
+                run("--grid", "1024,1,1", "--block", "64,1,1",
+                    "--arg", "n=1:100000"))
+
+    # At a concrete n the analysis is exact and catches the off-by-one: the
+    # buffer is 256 bytes, the correct kernel stops there, the buggy one
+    # writes one element past.
+    check("a concrete launch separates the off-by-one guard",
+          got["fill_ok"][0] == 256 and got["fill_bug"][0] == 260,
+          f"{got['fill_ok'][0]} vs {got['fill_bug'][0]}")
+    # Over a range it cannot, and both land on the grid bound instead. If
+    # this ever starts separating them, the relational half has been solved
+    # and the roadmap is out of date.
+    check("a range of launches does not separate them",
+          got["fill_ok"][1] == got["fill_bug"][1] == 262144,
+          f"{got['fill_ok'][1]} vs {got['fill_bug'][1]}")
 
 
 def test_expcnt() -> None:
@@ -1796,6 +1852,7 @@ def main() -> int:
     test_isa()
     test_graph_runs()
     test_probe()
+    test_probe_range()
     test_expcnt()
     test_families_measured()
     if not a.fast:

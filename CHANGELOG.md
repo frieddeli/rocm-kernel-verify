@@ -81,9 +81,37 @@ not just the figures: the guard may only tighten the answer, and the result
 must stay at or above what the kernel really reaches. An analysis that dipped
 below 130292 would be calling an access safe that it had not accounted for.
 
+### Measured, the roadmap entry has two halves and one is still open
+Bounding a concrete launch is not a whole-range verdict, and the `family`
+pair measures the difference. `fill_ok` guards with `i < n`, `fill_bug` with
+`i <= n`, a one-element overrun.
+
+At a concrete `n = 64` the guarded analysis is exact and catches the bug:
+the buffer is 256 bytes, `fill_ok` stops at 256, `fill_bug` reaches 260.
+
+Over any `n` from 1 to 100000 both answer 262144. The analysis can no longer
+tell the correct kernel from the buggy one. The buffer is `n` elements, so
+the bound and the thing it must beat move together; intervals take `n` at
+its largest for the guard and leave the buffer symbolic, relating nothing to
+anything. At `n = 1` the buffer is four bytes and the guard admits one
+thread, and interval reasoning over a range keeps neither fact.
+
+So the entry splits cleanly. A concrete launch needs an interval analysis
+that respects branches, which now exists in the probe. A range of launches
+needs the offset related to the buffer size symbolically, which is the
+relational argument the entry named first and which is untouched.
+
+This also places the two wrong reasons. "Non-relational limit" was the wrong
+explanation of the 131840 figure, which was a skipped guard. It is the right
+description of the range half. Both readings were partly right and each was
+applied to the wrong half.
+
+The suite and CI run both measurements, so the day a range of launches does
+separate the pair, the roadmap is out of date and the tests say so.
+
 ### Counts
-- 429 tests, up from 416.
-- CI is 31 steps, up from 29.
+- 435 tests, up from 416.
+- CI is 32 steps, up from 29.
 
 ## 0.10.0 — 2026-12-19
 

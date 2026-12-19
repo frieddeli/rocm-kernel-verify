@@ -540,22 +540,32 @@ Not done, in order:
    | What the kernel does | 130292 | fits |
    | What intervals conclude | 131840 | 768 bytes over |
 
-   The cause was that the probe ignored branches. `splitk.hip` guards its
-   edge stores with `if (r < M && c < N)`, and reading them without that
-   guard is reading them as if the kernel never checked its indices.
+   The entry has two halves, and the probe in `docs/probes/` now separates
+   them.
 
+   **A concrete launch is solved.** The probe first read split-K's stores as
+   reaching byte 131840 of a 131072-byte buffer, and that was published as a
+   limit of non-relational analysis. It was not. `splitk.hip` guards its
+   edge stores with `if (r < M && c < N)`, and the probe ignored branches.
    Respect the guard and the same interval analysis bounds all sixteen
-   stores at 131072 of a 131072-byte buffer: **in bounds**. It stays an
-   over-approximation, which is what keeps it sound, because the kernel
-   really reaches 130292. The slack is now inside the buffer.
+   stores at 131072 of 131072: in bounds. It stays sound, since the kernel
+   really reaches 130292, so the slack is now inside the buffer. On the
+   `family` pair it is exact, separating a correct `i < n` from a buggy
+   `i <= n` at 256 against 260 bytes.
 
-   So intervals were never the obstacle, and this entry's original reason
-   was wrong twice over. What remains is the distance from a Python probe to
-   a Lean verdict: every transfer function needs its soundness argued in
-   Lean, and so does the edge refinement. That is ordinary work of a known
-   shape rather than a research question, and it is why this entry is still
-   open. The two accesses that do not bound at all are the loop-carried
-   matrix loads. See `docs/probes/` for the probe and how to repeat it.
+   **A range of launches is not.** Ask the same pair about any `n` from 1 to
+   100000 and both answer 262144. The analysis can no longer tell the
+   correct kernel from the buggy one, because the buffer is `n` elements:
+   the bound and the thing it must be compared against move together.
+   Intervals take `n` at its largest for the guard and leave the buffer
+   symbolic, relating nothing to anything.
+
+   That second half is the relational argument this entry named first, and
+   it is untouched. The first half also still has to cross from a Python
+   probe to a Lean verdict, which means arguing every transfer function and
+   the edge refinement sound there. The two accesses that do not bound at
+   all are the loop-carried matrix loads. See `docs/probes/` for the probe
+   and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.
    P0-6 decides the integer case both ways: it compares what two lanes
    store, passes them when equal and fails them when they differ, and it

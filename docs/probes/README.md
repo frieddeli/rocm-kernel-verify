@@ -68,10 +68,12 @@ It is still an over-approximation, which is what keeps it sound: the kernel
 really reaches 130292, and the analysis concludes 131068 plus a 4-byte
 store. The 780-byte gap is slack inside the buffer rather than outside it.
 
-**So intervals were never the problem.** The roadmap entry said a
-whole-range verdict needs a per-kernel symbolic argument, and the first
-reading of this probe was published as a non-relational limit. Neither is
-right. An interval analysis that respects a branch bounds this kernel.
+**So intervals were not the problem here.** The first reading of this probe
+was published as a non-relational limit, argued from the tile structure.
+That was the wrong explanation of this figure: an interval analysis that
+respects a branch bounds this kernel at a concrete launch. Whether intervals
+suffice for a whole *range* of launches is a separate question, and the
+section below answers it with a measurement rather than an argument.
 
 **What made the difference** is where the refinement goes. The first attempt
 decomposed the guard correctly — `r < M && c < N` does not survive
@@ -82,12 +84,48 @@ working version keeps an environment per block, refines on the **edge** out
 of a branch, and joins at merge points. A fact then holds only where it
 holds. No dominance computation is needed, because the join does that work.
 
-**Still missing, and this is the real distance to a verdict.** A probe
-written in Python proves nothing the Lean kernel has checked. Every transfer
-function would need its soundness argued there, and so would the edge
-refinement. That is the whole of the remaining work, and it is now ordinary
-work with a known shape rather than a research question. The two
-loop-carried matrix loads also do not bound at all.
+## The half intervals cannot do
+
+Bounding a concrete launch is not the same as a whole-range verdict, and the
+difference is measurable. `fill_ok` guards with `i < n` and `fill_bug` with
+`i <= n`, a one-element overrun. At a concrete `n = 64` the analysis
+separates them exactly:
+
+| kernel     | guard    | highest byte | buffer |
+|------------|----------|--------------|--------|
+| `fill_ok`  | `i < n`  | 256          | 256    |
+| `fill_bug` | `i <= n` | 260          | 256    |
+
+No slack at all, and the bug is caught. Now ask the same question over a
+range of `n`:
+
+```
+$ range_probe.py fill_ok.kir.json  --guards --grid 1024,1,1 \
+      --block 64,1,1 --arg n=1:100000
+highest offset reached, store width included: 262144
+$ range_probe.py fill_bug.kir.json --guards --grid 1024,1,1 \
+      --block 64,1,1 --arg n=1:100000
+highest offset reached, store width included: 262144
+```
+
+Identical. The analysis can no longer tell the correct kernel from the
+buggy one, and the reason is the heart of the problem: the buffer is `n`
+elements, so the bound and the thing it must be compared against move
+together. Intervals take `n` at its largest for the guard and leave the
+buffer symbolic, which relates nothing to anything. At `n = 1` the buffer is
+four bytes and the guard admits one thread; interval reasoning with a range
+keeps neither fact.
+
+**So the entry has two halves, and only one is solved.** A concrete launch
+is bounded by an interval analysis that respects branches, which this probe
+now does. A range of launches needs the offset related to the buffer size
+symbolically, which is the relational argument the roadmap entry named
+first. That part is untouched.
+
+**Still missing besides.** A probe written in Python proves nothing the Lean
+kernel has checked. Every transfer function would need its soundness argued
+there, and so would the edge refinement. The two loop-carried matrix loads
+also do not bound at all.
 
 **The fourth wrong reading**, and the one that cost most. The three above
 were about the figures. This one was about what they meant: 131840 was read

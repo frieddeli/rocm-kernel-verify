@@ -598,3 +598,38 @@ not only the figures: the guard may only tighten, and the result must stay
 at or above the 130292 the kernel really reaches. An analysis that dipped
 below that would be calling an access safe it had not accounted for.
 
+## 0.10.1 — and then the other half, which intervals really cannot do
+
+Bounding split-K at a concrete launch raised the obvious next question: does
+this settle the roadmap entry? It does not, and the `family` pair measures
+exactly how much is left.
+
+`fill_ok` guards with `i < n`, `fill_bug` with `i <= n`. At a concrete
+`n = 64` the guarded analysis is exact and catches the bug: the buffer is
+256 bytes, `fill_ok` stops at 256, `fill_bug` reaches 260. No slack.
+
+Over any `n` from 1 to 100000 both answer 262144. The analysis cannot tell
+the correct kernel from the buggy one. The buffer is `n` elements, so the
+bound and the thing it must beat move together. Intervals take `n` at its
+largest for the guard and leave the buffer symbolic, which relates nothing
+to anything; at `n = 1` the buffer is four bytes and the guard admits one
+thread, and interval reasoning over a range keeps neither fact.
+
+That measurement puts both wrong reasons in their place, and neither was
+simply wrong. "Non-relational limit" was the wrong explanation of the 131840
+figure, which was a guard the probe skipped. It is the right description of
+the range half. Each reading was applied to the wrong half of a problem that
+has two.
+
+The entry now reads as two halves: a concrete launch, solved in the probe,
+and a range of launches, untouched. That is more useful than either "open"
+or "closed", and it took three measurements rather than any amount of
+reasoning about the code's shape.
+
+A check across all fifteen example kernels confirmed the implementation is
+not tuned to split-K: the guard only ever tightens the answer, never loosens
+it, on every one.
+
+The suite and CI run both measurements. The day a range of launches does
+separate the pair, the roadmap is out of date and the tests will say so.
+
