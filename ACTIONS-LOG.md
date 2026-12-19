@@ -1074,3 +1074,12 @@ never give. Better to leave it precisely described than half proved.
    by putting a stale assertion back and watching it fail.
 4. Kept the rule narrow. The older steps assert verdicts too, but each is
    the only copy of its check, so none of them can drift from another.
+
+## 0.18.3 — two statements the releases had overtaken
+
+1. Searched the repository for claims the work had made false. Found two.
+2. The roadmap's first entry still said P0-7 was done "for one launch".
+   It has covered every launch a case file declares since 0.18.0.
+3. The probe write-up still said the Lean side could not find a
+   certificate and that split-K got no verdict. The frontend finds one,
+   and split-K gets an answer: a refusal naming the loop-carried load.

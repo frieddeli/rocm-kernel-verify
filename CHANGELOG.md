@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.18.3 — 2026-12-20
+
+### Fixed, two statements the releases had overtaken
+The roadmap's first entry still said P0-7 was done "for one launch". It
+covers every launch a case file declares, as of 0.18.0. What is not done
+is a *range*, such as every `n` from 1 to 100000, which is relational
+rather than a matter of enumeration.
+
+The probe write-up still said the Lean side could not find a certificate
+and that split-K got no verdict. The frontend finds one, and split-K gets
+an answer: a refusal naming the loop-carried load.
+
 ## 0.18.2 — 2026-12-20
 
 ### Fixed

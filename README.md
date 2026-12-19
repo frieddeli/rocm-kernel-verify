@@ -520,11 +520,15 @@ translate.
 
 Not done, in order:
 
-1. A whole-range proof, for a **range of launches**. Done for one launch:
-   P0-7 holds for every work item a launch admits, and `rkv.py check` can
-   ask for it. Five of the other six verdicts are for the launches named
-   in the case file, never for all of them; P0-5 is the exception, since
-   it holds for every input.
+1. A whole-range proof, for a **range of launches**. Done for every
+   launch a case file declares: P0-7 holds for every work item each of
+   them admits, and `rkv.py check` can ask for it. What is not done is a
+   range, such as every `n` from 1 to 100000, which is relational rather
+   than a matter of enumeration.
+
+   Five of the other six verdicts are for the launches named in the case
+   file, never for all of them; P0-5 is the exception, since it holds for
+   every input.
 
    A **launch family** narrows this without closing it: a case file may name
    a set of launches, and the verdict then covers every member of that set.
