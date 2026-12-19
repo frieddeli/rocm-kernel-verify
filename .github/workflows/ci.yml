@@ -631,5 +631,57 @@ jobs:
           print("the wrapping and sign-extended cases are refused")
           PY
 
+      - name: A checked kernel must leave no access outside its buffers
+        run: |
+          set -e
+          python3 rkv.py build
+          cat > /tmp/top.lean <<'LEAN'
+          import RKV.Spec.Range
+          #print axioms RKV.rangeSound
+          LEAN
+          LEAN_PATH=lean/.build lean /tmp/top.lean > /tmp/top.out
+          cat /tmp/top.out
+          python3 - <<'PY'
+          import pathlib
+          got = pathlib.Path("/tmp/top.out").read_text()
+          # The whole-range verdict must rest on Lean's kernel alone. A
+          # compiler axiom here would make it a per-input claim again, and
+          # a sorry would make it no claim at all.
+          assert "native_decide" not in got, got
+          assert "ofReduceBool" not in got, got
+          assert "sorryAx" not in got, got
+          assert "propext" in got, got
+          print("the whole-range verdict needs no compiler axiom")
+          PY
+
+      - name: The whole-range verdict must not be vacuous
+        run: |
+          set -e
+          python3 rkv.py build
+          cat > /tmp/sat.lean <<'LEAN'
+          import RKV.Examples.RangeFits
+          open RKV Examples
+          #eval checkInit kFits ivFits bufFits
+          #eval checkKernel kFits sbFits ivFits bufFits szFits
+          #eval checkKernel kFits sbFits ivFits bufFits #[252]
+          #eval checkKernel kFits sbFits #[some (0, 0), some (0, 63), some (0, 4)] bufFits szFits
+          LEAN
+          LEAN_PATH=lean/.build lean /tmp/sat.lean > /tmp/sat.out
+          cat /tmp/sat.out
+          python3 - <<'PY'
+          import pathlib
+          got = [l.strip() for l in
+                 pathlib.Path("/tmp/sat.out").read_text().splitlines()
+                 if l.strip()]
+          # A checker that answered false always would satisfy the theorem
+          # and verify nothing. The worked certificate must really check,
+          # and the broken variants must really fail.
+          assert got[0] == "true", got
+          assert got[1] == "true", got   # the certificate checks
+          assert got[2] == "false", got  # a buffer too small is refused
+          assert got[3] == "false", got  # an understated range is refused
+          print("a real certificate checks and broken ones do not")
+          PY
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

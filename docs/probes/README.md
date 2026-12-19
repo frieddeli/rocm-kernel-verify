@@ -137,10 +137,19 @@ produced it, and that is worse. The probe stays a probe until its reasoning
 is in Lean, at which point it is a verdict and belongs in the table with the
 rest.
 
-**Still missing besides.** A probe written in Python proves nothing the Lean
-kernel has checked. Every transfer function would need its soundness argued
-there, and so would the edge refinement. The two loop-carried matrix loads
-also do not bound at all.
+**What has since crossed into Lean.** Every transfer function the probe
+uses now has its soundness argued in `lean/RKV/Spec/Range.lean`, and so does
+the whole chain above them: the step, the block, the phis and the induction
+across blocks. `rangeSound` is the result, and it holds for every work item
+the launch admits.
+
+The probe is still a probe, for one reason. `rangeSound` rests on a single
+certificate for the whole kernel, which cannot say "and here `r` is below
+`M`". The probe's edge refinement is exactly that claim, and it has no Lean
+side yet, so split-K still gets no verdict even though the probe bounds 16
+of its 18 accesses. A kernel that bounds without a guard does get one.
+
+The two loop-carried matrix loads do not bound at all, in either place.
 
 **The fourth wrong reading**, and the one that cost most. The three above
 were about the figures. This one was about what they meant: 131840 was read

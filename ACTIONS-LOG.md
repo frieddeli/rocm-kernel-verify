@@ -800,3 +800,36 @@ the cross-block induction, and the buffer tags. The refinement in
 particular rests on an SSA fact about executions that has not been stated,
 and a shortcut there would produce exactly the unsound PASS this tool must
 never give. Better to leave it precisely described than half proved.
+
+## 0.11.0 — P0-7 gives a whole-range verdict
+
+1. Wrote `checkAccess` and proved `checkAccess_sound` against `checkEvent`
+   from the bounds spec, not a second definition of "in bounds".
+2. Found two conditions the first draft missed: a size that fits 64 bits,
+   and a positive width. A zero-width access would otherwise be allowed to
+   sit exactly at a buffer's end, which `checkEvent` rejects.
+3. Proved `EventsOk_push`, `checkStepFull_events` and `checkStepFull_buf`:
+   a fully checked step keeps the certificate true and every access in
+   bounds.
+4. Proved the phi case for the buffer half (`runPhis_buf`), the fold
+   (`block_full`), the cross-block step (`runBlock_full`), the induction
+   (`runFuel_full`) and the initial state (`checkInit_sound`).
+5. Proved `rangeSound`: a kernel whose certificate checks performs no
+   access outside its buffers, for every work item the launch admits.
+6. **Tested whether the checker is satisfiable at all.** It was not. A
+   hand-written kernel and certificate both failed. Two real faults:
+   - A buffer claim demanded exact equality at every state, so a claim
+     about any register that becomes a pointer was false before its first
+     assignment. Weakened to "where it points when it points at all",
+     which costs nothing because `runStep` refuses an access through a
+     plain integer before pushing any event.
+   - A symbol had no bound, because `transfer` returned `none` for it, and
+     quantifying over every `Ctx` the type allows gives none. Added
+     `SymBounds` and `Ctx.within`, so the theorem is about the work items
+     a launch admits. `Ctx.within_default` proves the default is honest.
+7. Re-tested: the worked certificate checks, and four broken variants do
+   not. Kept all six as `lean/RKV/Examples/RangeFits.lean`, labelled
+   Class B, plus a suite test and a CI step. Without them the theorem
+   could become vacuous without anything noticing.
+8. Audit 42 -> 64 hand-written theorems, no axiom beyond Lean's own.
+   Suite 450 -> 458 checks. Fast suite 325 -> 333. CI 33 -> 36 steps.

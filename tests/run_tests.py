@@ -322,7 +322,14 @@ def test_docs() -> None:
              34: "thirty-four", 35: "thirty-five", 36: "thirty-six",
              37: "thirty-seven", 38: "thirty-eight", 39: "thirty-nine",
              40: "forty", 41: "forty-one", 42: "forty-two",
-             43: "forty-three", 44: "forty-four", 45: "forty-five"}
+             43: "forty-three", 44: "forty-four", 45: "forty-five",
+             46: "forty-six", 47: "forty-seven", 48: "forty-eight",
+             49: "forty-nine", 50: "fifty", 51: "fifty-one",
+             52: "fifty-two", 53: "fifty-three", 54: "fifty-four",
+             55: "fifty-five", 56: "fifty-six", 57: "fifty-seven",
+             58: "fifty-eight", 59: "fifty-nine", 60: "sixty",
+             61: "sixty-one", 62: "sixty-two", 63: "sixty-three",
+             64: "sixty-four", 65: "sixty-five", 66: "sixty-six"}
     n_ex = len([d for d in (ROOT / "examples").iterdir() if d.is_dir()])
     check(f"the README says {words[n_ex]} worked examples",
           f"{words[n_ex]} worked examples" in main_doc,
@@ -1151,6 +1158,54 @@ def test_probe_range() -> None:
           f"{got['fill_ok'][1]} vs {got['fill_bug'][1]}")
 
 
+def test_range_whole_kernel() -> None:
+    """P0-7's whole-range verdict, and the proof that it is not vacuous.
+
+    `rangeSound` says a checked kernel never leaves its buffers, for every
+    work item the launch admits. A checker that answered `false` always
+    would satisfy that theorem and verify nothing, so the worked
+    certificate must really check, and the broken variants must really
+    fail. Both halves are asserted here.
+    """
+    mod = ROOT / "lean/RKV/Examples/RangeFits.lean"
+    check("the worked certificate is kept", mod.exists(), str(mod))
+    text = mod.read_text()
+    check("the worked certificate checks",
+          "checkKernel kFits sbFits ivFits bufFits szFits = true" in text, "")
+    check("a buffer too small is refused",
+          "bufFits #[252] = false" in text, "")
+    check("the example says it is Class B",
+          "native_decide" in text and "none of" in text, "")
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the whole-range check was skipped, no Lean build", True, "")
+        return
+
+    probe = "\n".join([
+        "import RKV.Examples.RangeFits",
+        "#print axioms RKV.rangeSound",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "top.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(build)
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+    check("the whole-range theorem loads", out.returncode == 0,
+          (out.stdout + out.stderr)[-400:])
+    if out.returncode != 0:
+        return
+    # The verdict must not rest on the compiler, only on Lean's kernel.
+    check("the whole-range theorem needs no compiler axiom",
+          "native_decide" not in out.stdout
+          and "ofReduceBool" not in out.stdout, out.stdout.strip())
+    check("the whole-range theorem is free of sorry",
+          "sorryAx" not in out.stdout, out.stdout.strip())
+
+
 def test_range_core() -> None:
     """P0-7's proof core: the transfer functions and their refusals.
 
@@ -1953,6 +2008,7 @@ def main() -> int:
     test_probe()
     test_probe_range()
     test_range_core()
+    test_range_whole_kernel()
     test_expcnt()
     test_families_measured()
     if not a.fast:

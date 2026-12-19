@@ -48,6 +48,7 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
            "RKV/Spec/Race.lean", "RKV/Spec/Family.lean",
            "RKV/Spec/Range.lean",
+    "RKV/Examples/RangeFits.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
@@ -99,12 +100,34 @@ CLASS_A = [
     "RKV.writeBack_sound",
     "RKV.phi_pairs_sound",
     "RKV.runPhis_sound",
+    "RKV.BufEnv.holds_at",
+    "RKV.bufOpd_sound",
+    "RKV.bufTransfer_sound",
+    "RKV.checkAccess_sound",
+    "RKV.EventsOk_push",
+    "RKV.checkStepFull_imp_checkStep",
+    "RKV.checkStepFull_events",
+    "RKV.BufEnv.holds_set",
+    "RKV.checkStepFull_buf",
+    "RKV.Env.holds_at",
+    "RKV.transfer_icmp",
+    "RKV.Ctx.within_default",
+    "RKV.bufOpd_exact",
+    "RKV.writeBack_buf",
+    "RKV.phi_pairs_buf",
+    "RKV.runPhis_buf",
+    "RKV.runStepList_full",
+    "RKV.block_full",
+    "RKV.runBlock_full",
+    "RKV.runFuel_full",
+    "RKV.checkInit_sound",
+    "RKV.rangeSound",
     # CLASS_A ends here. The suite patches this list to prove the audit can
     # fail, and anchors on this line: a name would move whenever a theorem
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.10.2"
+VERSION = "0.11.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

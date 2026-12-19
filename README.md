@@ -511,8 +511,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.10. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and forty-two theorems in the Lean
+Version 0.11. Six specs, ten worked examples, three wait-counter families,
+a host capture through nine entry points, and sixty-four theorems in the
+Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
 conflict for every stored value the frontend can translate.
@@ -566,7 +567,7 @@ Not done, in order:
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. Forty-two hand-written
+   the cases where its bound would not hold. Sixty-four hand-written
    theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
@@ -581,40 +582,69 @@ Not done, in order:
    accept a wrapping sum makes the module fail to build, because the
    theorem is stated against `evalBin` itself.
 
-   Above the per-operation lemmas the structure is three theorems.
+   Above the per-operation lemmas the structure reaches the whole kernel.
    `transfer_sound` says the claim for any operation contains whatever
    `evalOp` really produces, including the operations the transfer
    function does not model, which claim nothing. `checkStep_sound` is the
-   induction's step case: a checked assignment preserves the whole
-   certificate, because the write lands where the claim was verified and
-   every other register keeps the claim it already satisfied. And
-   `block_steps_sound` folds that over a block.
+   induction's step case. `block_full` folds that over a block,
+   `runBlock_full` adds the phis and the terminator, `runFuel_full` runs
+   the induction across blocks, and `rangeSound` is the result:
+
+       checkInit k e b = true →
+       checkKernel k sb e b sizes = true →
+       ∀ c, c.within sb → ∀ fuel evs,
+         run k c fuel = .ok evs →
+         ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok ()
+
+   A kernel whose certificate checks performs no access outside its
+   buffers, **for every work item the launch admits**. That is the
+   quantifier this entry asked for. It is one theorem, not one per input,
+   and it carries no compiler axiom.
+
+   Three details decide whether that statement means anything.
+
+   It is quantified over the work items of a launch, not over every
+   context the type allows. A kernel indexed by `lx` has no bound at all
+   if `lx` may be any 32-bit number, so the analysis carries one bound per
+   symbol and `Ctx.within` names the launch. `Ctx.within_default` proves
+   every context satisfies the default bounds, since `evalOp` truncates to
+   32 bits, so the default claims nothing it has not earned.
+
+   The access check needs a buffer tag as well as an interval, because an
+   interval bounds an offset and says nothing about which buffer it
+   reaches, while an access is in bounds only relative to one buffer's
+   size. `BufEnv` carries the tag, and `checkAccess_sound` is stated
+   against `checkEvent` from the bounds spec rather than a second
+   definition that might differ from it.
+
+   A buffer claim means "where this register points when it points at
+   all". Every register starts as a plain integer and only later becomes a
+   pointer, so demanding exact equality at every state would make any such
+   claim false before its first assignment, and no certificate could be
+   written. Allowing the integer costs nothing, because `runStep` refuses
+   an access through one before pushing any event.
 
    The fold is stated against the `Array.foldlM` that `runBlock` actually
    performs, not a list function defined nearby, which took a bridge
    lemma. Without it the result would have been about this file's own code
    rather than the tool's.
 
-   The phis are covered too. A certificate cannot know which predecessor
-   an execution arrived from, so `checkPhi` demands that every arm's claim
-   fit the destination's, and `runPhis_sound` is stated against `runPhis`
-   itself.
+   **A verdict that verifies nothing would satisfy the theorem.** A
+   `checkKernel` that answered `false` always makes `rangeSound` true and
+   useless. `lean/RKV/Examples/RangeFits.lean` is the evidence against
+   that reading: a worked kernel, launch and certificate that check, with
+   four variants that do not. Those are evaluations by `native_decide`,
+   Class B, and none is counted among the hand-written theorems.
 
-   What is still missing is three things, and writing the access check
-   found the third.
-
-   The terminator's refinement on a branch, which is where a guard enters.
-   That needs the certificate to become one environment per block, and it
-   needs the branch condition traced back to the comparison that defined
-   it, since a non-zero flag on its own bounds nothing.
-
-   The induction across blocks, over `runFuel`.
-
-   And a buffer tag per register. `Iv` bounds a `Val`'s offset and says
-   nothing about which buffer it points into, while an access is in bounds
-   or not only relative to one buffer's size. The certificate therefore
-   has to claim both, and the probe already tracks them separately. This
-   was not obvious until the access check was attempted.
+   What a single certificate still cannot express is a guard. It cannot
+   say "and here `r` is below `M`", so a kernel that needs its own guard
+   read to stay in bounds fails the check and gets no verdict rather than
+   a wrong one. Lifting that needs one environment per block and the
+   branch condition traced back to the comparison that defined it, since a
+   non-zero flag on its own bounds nothing. It is a precision
+   improvement, not a correctness prerequisite: the probe in
+   `docs/probes/` already does the per-block refinement, and what is
+   missing is the Lean side of it.
 
    The two accesses that do not bound at all are the loop-carried matrix
    loads. See `docs/probes/` for the probe and how to repeat it.

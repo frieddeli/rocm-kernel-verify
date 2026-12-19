@@ -1,4 +1,5 @@
 import RKV.Kir
+import RKV.Spec.Bounds
 
 /-! # P0-7, whole-range bounds from a checked certificate
 
@@ -394,12 +395,63 @@ theorem Iv.subset_sound {a b : Iv} {v : BitVec 64}
     obtain ⟨h3, h4⟩ := hv
     exact ⟨by omega, by omega⟩
 
-/-- What an operation can produce, read through the operands' claims.
+/-! ## What the launch says about a symbol
+
+A work-item id is bounded by the launch that started it, and by nothing
+else. The analysis therefore carries one bound per symbol, and the final
+theorem is quantified over the work items the launch admits rather than
+over every context the type allows.
+
+Without this the result would be true and useless: a kernel indexed by
+`lx` has no bound at all if `lx` may be any 32-bit number, so no
+certificate could ever check.
+-/
+
+/-- An upper bound for each symbol, from the launch geometry. The default
+    is what `evalOp` guarantees on its own, since it truncates to 32 bits. -/
+structure SymBounds where
+  gx : Nat := 4294967295
+  gy : Nat := 4294967295
+  gz : Nat := 4294967295
+  lx : Nat := 4294967295
+  ly : Nat := 4294967295
+  lz : Nat := 4294967295
+  deriving Repr, Inhabited
+
+def SymBounds.get (sb : SymBounds) : Sym → Nat
+  | .gx => sb.gx
+  | .gy => sb.gy
+  | .gz => sb.gz
+  | .lx => sb.lx
+  | .ly => sb.ly
+  | .lz => sb.lz
+
+/-- The work items a launch admits. Stated on the truncated value, which
+    is what `evalOp` actually reads. -/
+def Ctx.within (c : Ctx) (sb : SymBounds) : Prop :=
+  ∀ s, (zx 32 (c.get s)).toNat ≤ sb.get s
+
+/-- Every context is within the default bounds, because `evalOp`
+    truncates to 32 bits. This is what makes the default honest. -/
+theorem Ctx.within_default (c : Ctx) : c.within {} := by
+  intro s
+  have h : (zx 32 (c.get s)).toNat ≤ 4294967295 := by
+    simp only [zx, BitVec.toNat_and]
+    have := Nat.and_le_right (n := (c.get s).toNat) (m := (wmask 32).toNat)
+    have hm : (wmask 32).toNat = 4294967295 := by
+      have := wmask_toNat 32 (by omega) (by omega)
+      simpa using this
+    omega
+  simpa [SymBounds.get] using (by cases s <;> exact h)
+
+/-- What an operation can produce, read through the operands' claims and
+    the launch bounds.
 
     Anything this does not model returns `none`, which claims nothing. The
     list is deliberately short: it covers the address arithmetic a bounds
     question turns on, and refuses the rest rather than guessing. -/
-def transfer (e : Env) : Op → Iv
+def transfer (sb : SymBounds) (e : Env) : Op → Iv
+  | .sym s => some (0, sb.get s)
   | .const v => ivConst v
   | .bin .add w a b => ivAdd w (ivOpd e a) (ivOpd e b)
   | .bin .mul w a b => ivMul w (ivOpd e a) (ivOpd e b)
@@ -411,8 +463,8 @@ def transfer (e : Env) : Op → Iv
   | .sel _ a b => ivJoin (ivOpd e a) (ivOpd e b)
   | _ => none
 
-theorem transfer_icmp (e : Env) (op : CmpOp) (w : Nat) (a b : Opd) :
-    transfer e (.icmp op w a b) = some (0, 1) := rfl
+theorem transfer_icmp (sb : SymBounds) (e : Env) (op : CmpOp) (w : Nat) (a b : Opd) :
+    transfer sb e (.icmp op w a b) = some (0, 1) := rfl
 
 /-- A comparison really is 0 or 1, so the flag's interval is sound without
     knowing anything about what was compared. -/
@@ -433,12 +485,16 @@ claims `none`, which contains everything, so the theorem holds there
 without the operation being understood at all.
 -/
 
-theorem transfer_sound {e : Env} {regs : Array Val} {c : Ctx} {blk : Nat}
-    (h : e.holds regs) (op : Op) {v : Val}
+theorem transfer_sound {sb : SymBounds} {e : Env} {regs : Array Val} {c : Ctx} {blk : Nat}
+    (h : e.holds regs) (hc : c.within sb) (op : Op) {v : Val}
     (hev : evalOp c blk regs op = .ok v) :
-    (transfer e op).holds v.v := by
+    (transfer sb e op).holds v.v := by
   cases op with
-  | sym s => exact trivial
+  | sym s =>
+    -- The launch bounds the symbol, and `evalOp` truncates it.
+    simp only [evalOp, Except.ok.injEq] at hev
+    subst hev
+    exact ⟨Nat.zero_le _, hc s⟩
   | const w =>
     simp only [evalOp, Except.ok.injEq] at hev
     subst hev
@@ -493,8 +549,8 @@ once.
 /-- Whether the certificate's claim for a step's result is justified. A
     step that writes nothing is accepted without a condition, since it
     cannot invalidate a claim about registers. -/
-def checkStep (e : Env) : Step → Bool
-  | .assign dst op => (transfer e op).subset (e.at dst)
+def checkStep (sb : SymBounds) (e : Env) : Step → Bool
+  | .assign dst op => (transfer sb e op).subset (e.at dst)
   | _ => true
 
 /-- Writing one register preserves the certificate when the value written
@@ -522,9 +578,10 @@ theorem Env.holds_set {e : Env} {regs : Array Val} {dst : Nat} {v : Val}
     contains what `evalOp` produced. Every other register keeps its value,
     and with it the claim it already satisfied. Out of range the write is
     dropped entirely, and the old value stands. -/
-theorem checkStep_sound {e : Env} {c : Ctx} {blk : Nat} {st st' : St}
-    (h : e.holds st.regs) (dst : Nat) (op : Op)
-    (hchk : checkStep e (.assign dst op) = true)
+theorem checkStep_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
+    {st st' : St}
+    (h : e.holds st.regs) (hc : c.within sb) (dst : Nat) (op : Op)
+    (hchk : checkStep sb e (.assign dst op) = true)
     (hrun : runStep c blk st (.assign dst op) = .ok st') :
     e.holds st'.regs := by
   simp only [runStep, bind, Except.bind] at hrun
@@ -534,9 +591,9 @@ theorem checkStep_sound {e : Env} {c : Ctx} {blk : Nat} {st st' : St}
     simp only [Except.ok.injEq] at hrun
     subst hrun
     refine Env.holds_set h ?_
-    have hsub : (transfer e op).subset (e.at dst) = true := by
+    have hsub : (transfer sb e op).subset (e.at dst) = true := by
       simpa [checkStep] using hchk
-    exact Iv.subset_sound hsub (transfer_sound h op hev)
+    exact Iv.subset_sound hsub (transfer_sound h hc op hev)
 
 /-- Every step but an assignment leaves the registers alone: they push an
     event and nothing else. A claim about registers therefore survives
@@ -570,14 +627,15 @@ theorem runStep_regs_of_not_assign {c : Ctx} {blk : Nat} {st st' : St}
     · simp only [Except.ok.injEq] at hrun; subst hrun; rfl
 
 /-- The step case for any step at all, which is what a fold needs. -/
-theorem runStep_sound {e : Env} {c : Ctx} {blk : Nat} {st st' : St}
-    (h : e.holds st.regs) {stp : Step}
-    (hchk : checkStep e stp = true)
+theorem runStep_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
+    {st st' : St}
+    (h : e.holds st.regs) (hc : c.within sb) {stp : Step}
+    (hchk : checkStep sb e stp = true)
     (hrun : runStep c blk st stp = .ok st') :
     e.holds st'.regs := by
   by_cases ha : ∃ dst op, stp = .assign dst op
   · obtain ⟨dst, op, rfl⟩ := ha
-    exact checkStep_sound h dst op hchk hrun
+    exact checkStep_sound h hc dst op hchk hrun
   · have hne : ∀ dst op, stp ≠ .assign dst op := by
       intro dst op heq
       exact ha ⟨dst, op, heq⟩
@@ -592,9 +650,9 @@ step of which checks survives the whole block.
 -/
 
 /-- Whether every step of a list is justified by the certificate. -/
-def checkSteps (e : Env) : List Step → Bool
+def checkSteps (sb : SymBounds) (e : Env) : List Step → Bool
   | [] => true
-  | s :: rest => checkStep e s && checkSteps e rest
+  | s :: rest => checkStep sb e s && checkSteps sb e rest
 
 /-- Running a list of steps, which is what the array fold unfolds to. -/
 def runStepList (c : Ctx) (blk : Nat) : St → List Step → Except Err St
@@ -608,9 +666,10 @@ def runStepList (c : Ctx) (blk : Nat) : St → List Step → Except Err St
     This is the induction the whole-program proof needs over a block. Each
     step either writes a register whose claim was verified, or writes no
     register at all. -/
-theorem runStepList_sound {e : Env} {c : Ctx} {blk : Nat} :
+theorem runStepList_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
+    (hc : c.within sb) :
     ∀ (steps : List Step) {st st' : St}, e.holds st.regs →
-      checkSteps e steps = true →
+      checkSteps sb e steps = true →
       runStepList c blk st steps = .ok st' →
       e.holds st'.regs
   | [], st, st', h, _, hrun => by
@@ -623,7 +682,7 @@ theorem runStepList_sound {e : Env} {c : Ctx} {blk : Nat} :
       split at hrun
       · exact absurd hrun (by simp)
       · next mid hmid =>
-        exact runStepList_sound rest (runStep_sound h h1 hmid) h2 hrun
+        exact runStepList_sound hc rest (runStep_sound h hc h1 hmid) h2 hrun
 
 /-- `runBlock` folds over an `Array`, and the theorem above is about a
     `List`. Without this bridge the result would be about a function this
@@ -648,15 +707,17 @@ theorem array_fold_eq (c : Ctx) (blk : Nat) (steps : Array Step) (st : St) :
 
     A certificate that justifies every step of a block survives running
     that block's steps. What is still missing above this is the phis, the
-    terminator's refinement, and the induction across blocks. -/
-theorem block_steps_sound {e : Env} {c : Ctx} {blk : Nat}
+    terminator's refinement, and the induction across blocks. The full
+    version below, `block_full`, adds all three. -/
+theorem block_steps_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
+    (hc : c.within sb)
     (steps : Array Step) {st st' : St} (h : e.holds st.regs)
-    (hchk : checkSteps e steps.toList = true)
+    (hchk : checkSteps sb e steps.toList = true)
     (hrun : steps.foldlM (init := st)
               (fun s step => runStep c blk s step) = .ok st') :
     e.holds st'.regs := by
   rw [array_fold_eq] at hrun
-  exact runStepList_sound steps.toList h hchk hrun
+  exact runStepList_sound hc steps.toList h hchk hrun
 
 /-! ## The phis
 
@@ -764,5 +825,726 @@ theorem runPhis_sound {e : Env} {regs regs' : Array Val} {blk prev : Nat}
     refine phi_pairs_sound h phis.toList [] ?_ (by simp) hpairs
     intro q hq
     exact all_of_mem hchk (by simpa using hq)
+
+/-! ## Which buffer, which is the other half of a claim
+
+`Iv` bounds a `Val`'s offset and says nothing about the buffer it points
+into, while an access is in bounds only relative to one buffer's size. So
+a certificate claims two things per register, and this is the second.
+
+It is kept as a separate array rather than folded into `Iv` so that every
+theorem above stays about exactly what it was about. A claim about buffers
+and a claim about offsets are proved apart and used together.
+-/
+
+/-- Which buffer a register points into, if the certificate says. `none`
+    claims nothing, as everywhere else. Numbering follows `Val.buf`: 0 is
+    a plain integer and `k+1` points into buffer `k`. -/
+abbrev BufEnv := Array (Option Nat)
+
+def BufEnv.at (b : BufEnv) (i : Nat) : Option Nat :=
+  if h : i < b.size then b[i] else none
+
+/-- A buffer claim says where a register points *when it points at all*.
+
+    Every register starts at `⟨0, 0⟩`, a plain integer, and only later
+    becomes a pointer. Demanding exact equality at every state would make
+    a claim about any such register false before its first assignment, and
+    no useful certificate could be written. Allowing 0 costs nothing,
+    because an access through a plain integer is refused by `runStep`
+    before any event is pushed: the caller that needs the exact buffer
+    always knows the value is not an integer. -/
+def BufEnv.holds (b : BufEnv) (regs : Array Val) : Prop :=
+  ∀ i t, b.at i = some t → regs[i]!.buf = t ∨ regs[i]!.buf = 0
+
+theorem BufEnv.holds_at {b : BufEnv} {regs : Array Val} (h : b.holds regs)
+    (i t : Nat) (ht : b.at i = some t) :
+    regs[i]!.buf = t ∨ regs[i]!.buf = 0 := h i t ht
+
+/-- What an operand's buffer is claimed to be. An immediate is always a
+    plain integer, which is a fact rather than a claim. -/
+def bufOpd (b : BufEnv) : Opd → Option Nat
+  | .reg i => b.at i
+  | .imm _ => some 0
+
+theorem bufOpd_sound {b : BufEnv} {regs : Array Val} (h : b.holds regs)
+    (o : Opd) (t : Nat) (ht : bufOpd b o = some t) :
+    (rd regs o).buf = t ∨ (rd regs o).buf = 0 := by
+  cases o with
+  | imm v =>
+    simp only [bufOpd, Option.some.injEq] at ht
+    subst ht; exact Or.inl rfl
+  | reg i => simpa [rd] using BufEnv.holds_at h i t ht
+
+/-- When the value is known not to be a plain integer, the claim pins it
+    down exactly. -/
+theorem bufOpd_exact {b : BufEnv} {regs : Array Val} (h : b.holds regs)
+    (o : Opd) (t : Nat) (ht : bufOpd b o = some t)
+    (hnz : (rd regs o).buf ≠ 0) : (rd regs o).buf = t := by
+  rcases bufOpd_sound h o t ht with h1 | h2
+  · exact h1
+  · exact absurd h2 hnz
+
+/-- The buffer an operation's result points into.
+
+    Most operations produce a plain integer: `evalOp` builds `⟨0, _⟩` for
+    every arithmetic and comparison case, and refuses pointer arithmetic
+    outright. Only `gep` carries a buffer through, and `sel` passes one of
+    its arms along. -/
+def bufTransfer (b : BufEnv) : Op → Option Nat
+  | .const _ => some 0
+  | .bin _ _ _ _ => some 0
+  | .cast _ _ _ _ => some 0
+  | .icmp _ _ _ _ => some 0
+  | .sym _ => some 0
+  | .gep base _ _ _ _ => bufOpd b base
+  -- A select yields one arm or the other, so a claim is only safe when
+  -- both arms agree.
+  | .sel _ x y =>
+      match bufOpd b x, bufOpd b y with
+      | some p, some q => if p == q then some p else none
+      | _, _ => none
+
+theorem bufTransfer_sound {b : BufEnv} {regs : Array Val} {c : Ctx}
+    {blk : Nat} (h : b.holds regs) (op : Op) {v : Val} {t : Nat}
+    (ht : bufTransfer b op = some t)
+    (hev : evalOp c blk regs op = .ok v) : v.buf = t ∨ v.buf = 0 := by
+  cases op with
+  | sym s =>
+    simp only [bufTransfer, Option.some.injEq] at ht
+    simp only [evalOp, Except.ok.injEq] at hev
+    subst ht; subst hev; exact Or.inr rfl
+  | const w =>
+    simp only [bufTransfer, Option.some.injEq] at ht
+    simp only [evalOp, Except.ok.injEq] at hev
+    subst ht; subst hev; exact Or.inr rfl
+  | bin bop w x y =>
+    simp only [bufTransfer, Option.some.injEq] at ht
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst ht; subst hev; exact Or.inr rfl
+  | cast cop f w x =>
+    simp only [bufTransfer, Option.some.injEq] at ht
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst ht; subst hev; exact Or.inr rfl
+  | icmp cop w x y =>
+    simp only [bufTransfer, Option.some.injEq] at ht
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst ht; subst hev; exact Or.inr rfl
+  | sel cnd x y =>
+    simp only [bufTransfer] at ht
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst hev
+      -- Both arms had to agree for a claim to be made, so whichever the
+      -- condition selects carries the same buffer.
+      split at ht
+      · next q r hx hy =>
+        split at ht
+        · next heq =>
+          simp only [Option.some.injEq] at ht
+          subst ht
+          have hqr : q = r := by simpa using heq
+          split
+          · rcases bufOpd_sound h y r hy with h1 | h2
+            · exact Or.inl (by rw [h1, hqr])
+            · exact Or.inr h2
+          · exact bufOpd_sound h x q hx
+        · exact absurd ht (by simp)
+      · exact absurd ht (by simp)
+  | gep base idx idxw scale off =>
+    simp only [bufTransfer] at ht
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst hev
+      exact bufOpd_sound h base t ht
+
+/-! ## The access check, which is the point of all of it
+
+An access is in bounds when its offset plus its width fits the buffer it
+reaches. The certificate claims a buffer and an interval for the pointer,
+and those two together decide it without running anything.
+
+This is stated against `checkEvent` from the bounds spec, so a checked
+access is in bounds by the same definition P0-1 already uses rather than
+a second one that might differ.
+-/
+
+/-- Whether the certificate justifies one access.
+
+    Both halves of the claim are needed: an interval alone does not say
+    which buffer, and a buffer alone does not say where in it. Two further
+    conditions come from the bounds spec rather than from the analysis. An
+    access whose end does not fit in 64 bits wrapped, so the total is
+    required to fit. And a zero-width access would be allowed to sit
+    exactly at the end of a buffer, which `checkEvent` rejects, so the
+    width is required to be positive. -/
+def checkAccess (e : Env) (b : BufEnv) (sizes : BufSizes)
+    (ptr : Opd) (bytes : Nat) : Bool :=
+  match bufOpd b ptr, ivOpd e ptr with
+  | some (t + 1), some (_, hi) =>
+      -- `t + 1` because `Val.buf` reserves 0 for a plain integer, and an
+      -- integer is never a legal access.
+      t < sizes.size && 0 < bytes && hi + bytes ≤ sizes[t]!
+        && hi + bytes < 18446744073709551616
+  | _, _ => false
+
+/-- A checked access really is in bounds, by the bounds spec's own
+    definition rather than a second one that might differ from it. -/
+theorem checkAccess_sound {e : Env} {b : BufEnv} {regs : Array Val}
+    {sizes : BufSizes} {k : Kernel} {c : Ctx} {site bytes : Nat} {ptr : Opd}
+    {kind : EvKind}
+    (hiv : e.holds regs) (hbuf : b.holds regs)
+    (hchk : checkAccess e b sizes ptr bytes = true)
+    -- `runStep` refuses an access through a plain integer before pushing
+    -- any event, so a caller always has this.
+    (hnz : (rd regs ptr).buf ≠ 0)
+    (hkind : kind ≠ .barrier) :
+    checkEvent k sizes c ⟨kind, site, (rd regs ptr).buf - 1,
+                          (rd regs ptr).v, bytes, none⟩ = .ok () := by
+  unfold checkAccess at hchk
+  -- Both halves of the claim have to be present, or the check is false.
+  cases hb : bufOpd b ptr with
+  | none => rw [hb] at hchk; exact absurd hchk (by simp)
+  | some tv =>
+    cases tv with
+    | zero => rw [hb] at hchk; exact absurd hchk (by simp)
+    | succ t =>
+      cases hi : ivOpd e ptr with
+      | none => rw [hb, hi] at hchk; exact absurd hchk (by simp)
+      | some pr =>
+        obtain ⟨lo, hhi⟩ := pr
+        rw [hb, hi] at hchk
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hchk
+        obtain ⟨⟨⟨hsz, hpos⟩, hfit⟩, hnw⟩ := hchk
+        have hbv : (rd regs ptr).buf = t + 1 :=
+          bufOpd_exact hbuf ptr _ hb hnz
+        have hov : (rd regs ptr).v.toNat ≤ hhi := by
+          have hc := ivOpd_sound hiv ptr
+          rw [hi] at hc
+          exact hc.2
+        have hsize : sizes[t]! = sizes[t] := by simp [hsz]
+        rw [hsize] at hfit
+        have hkb : (kind == EvKind.barrier) = false := by simpa using hkind
+        simp only [checkEvent, hbv, Nat.add_sub_cancel, hkb,
+                   Bool.false_eq_true, ite_false]
+        have hge : ¬ (t ≥ sizes.size) := by omega
+        simp only [hge, ite_false, hsize]
+        -- No wrap, then inside the buffer, then not past its end. The
+        -- width being positive is what separates the first two.
+        have h1 : ¬ ((rd regs ptr).v.toNat + bytes
+            ≥ 18446744073709551616) := by omega
+        simp only [h1, ite_false]
+        have h2 : ¬ ((rd regs ptr).v.toNat ≥ sizes[t]) := by omega
+        simp only [h2, ite_false]
+        have h3 : ¬ ((rd regs ptr).v.toNat + bytes > sizes[t]) := by omega
+        simp only [h3, ite_false]
+
+/-! ## Every access a checked step performs is in bounds
+
+The register claims and the access claims come together here. A step is
+fully checked when the certificate justifies both the register it writes
+and the memory it touches, and the result is that the events a run
+accumulates all pass the bounds spec.
+-/
+
+/-- Every event accumulated so far is in bounds. -/
+def EventsOk (k : Kernel) (sizes : BufSizes) (c : Ctx)
+    (ev : Array Event) : Prop :=
+  ∀ i, i < ev.size → checkEvent k sizes c ev[i]! = .ok ()
+
+theorem EventsOk_push {k : Kernel} {sizes : BufSizes} {c : Ctx}
+    {ev : Array Event} {x : Event} (h : EventsOk k sizes c ev)
+    (hx : checkEvent k sizes c x = .ok ()) :
+    EventsOk k sizes c (ev.push x) := by
+  intro i hi
+  rw [Array.size_push] at hi
+  by_cases hlast : i = ev.size
+  · subst hlast
+    simpa [Array.getElem!_eq_getD, Array.getD, Array.getElem_push] using hx
+  · have hlt : i < ev.size := by omega
+    have hkeep : (ev.push x)[i]! = ev[i]! := by
+      rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD,
+          Array.getD, Array.getD]
+      simp only [Array.size_push]
+      rw [dite_eq_left_of_eq_true (by simp; omega),
+          dite_eq_left_of_eq_true (by simp [hlt])]
+      exact Array.getElem_push_lt hlt
+    rw [hkeep]
+    exact h i hlt
+
+/-- Whether the buffer claimed for a register is justified by the
+    operation that writes it. A register the certificate says nothing
+    about needs no justification. -/
+def bufOk (b : BufEnv) (dst : Nat) (op : Op) : Bool :=
+  match b.at dst with
+  | none => true
+  | some t => bufTransfer b op == some t
+
+/-- A step is fully checked when the certificate justifies the register it
+    writes and the memory it touches. -/
+def checkStepFull (sb : SymBounds) (e : Env) (b : BufEnv)
+    (sizes : BufSizes) : Step → Bool
+  | .assign dst op =>
+      (transfer sb e op).subset (e.at dst) && bufOk b dst op
+  | .store _ ptr bytes => checkAccess e b sizes ptr bytes
+  | .load _ ptr bytes => checkAccess e b sizes ptr bytes
+  | .ldsStore _ ptr bytes _ => checkAccess e b sizes ptr bytes
+  | .ldsLoad _ ptr bytes => checkAccess e b sizes ptr bytes
+  | .barrier _ => true
+
+theorem checkStepFull_imp_checkStep {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes} {stp : Step}
+    (h : checkStepFull sb e b sizes stp = true) :
+    checkStep sb e stp = true := by
+  cases stp <;> simp_all [checkStepFull, checkStep]
+
+/-- A fully checked step leaves every accumulated access in bounds.
+
+    An assignment pushes no event. A barrier pushes one the bounds spec
+    accepts outright. Every other step pushes exactly the access the
+    certificate justified. -/
+theorem checkStepFull_events {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes}
+    {k : Kernel} {c : Ctx} {blk : Nat} {st st' : St} {stp : Step}
+    (hiv : e.holds st.regs) (hbuf : b.holds st.regs)
+    (hev : EventsOk k sizes c st.ev)
+    (hchk : checkStepFull sb e b sizes stp = true)
+    (hrun : runStep c blk st stp = .ok st') :
+    EventsOk k sizes c st'.ev := by
+  cases stp with
+  | assign dst op =>
+    -- No event is pushed, so the old ones are still the only ones.
+    simp only [runStep, bind, Except.bind] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · simp only [Except.ok.injEq] at hrun; subst hrun; exact hev
+  | barrier site =>
+    simp only [runStep, Except.ok.injEq] at hrun
+    subst hrun
+    refine EventsOk_push hev ?_
+    simp [checkEvent]
+  | store site ptr bytes =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · rename_i hz
+      simp only [Except.ok.injEq] at hrun
+      subst hrun
+      exact EventsOk_push hev
+        (checkAccess_sound hiv hbuf (by simpa [checkStepFull] using hchk)
+          (by simpa using hz) (by simp))
+  | load site ptr bytes =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · rename_i hz
+      simp only [Except.ok.injEq] at hrun
+      subst hrun
+      exact EventsOk_push hev
+        (checkAccess_sound hiv hbuf (by simpa [checkStepFull] using hchk)
+          (by simpa using hz) (by simp))
+  | ldsStore site ptr bytes val =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · rename_i hz
+      simp only [Except.ok.injEq] at hrun
+      subst hrun
+      exact EventsOk_push hev
+        (checkAccess_sound hiv hbuf (by simpa [checkStepFull] using hchk)
+          (by simpa using hz) (by simp))
+  | ldsLoad site ptr bytes =>
+    simp only [runStep] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · rename_i hz
+      simp only [Except.ok.injEq] at hrun
+      subst hrun
+      exact EventsOk_push hev
+        (checkAccess_sound hiv hbuf (by simpa [checkStepFull] using hchk)
+          (by simpa using hz) (by simp))
+
+/-- The buffer claim's write lemma, matching `Env.holds_set`. -/
+theorem BufEnv.holds_set {b : BufEnv} {regs : Array Val} {dst : Nat}
+    {v : Val} (h : b.holds regs)
+    (hv : ∀ t, b.at dst = some t → v.buf = t ∨ v.buf = 0) :
+    b.holds (regs.set! dst v) := by
+  intro i t ht
+  by_cases hi : dst = i
+  · subst hi
+    by_cases hd : dst < regs.size
+    · rw [Array.getElem!_set!_self _ _ _ hd]; exact hv t ht
+    · have hsame : regs.set! dst v = regs := by
+        simp [Array.set!_eq_setIfInBounds, Array.setIfInBounds, hd]
+      rw [hsame]; exact h dst t ht
+  · rw [Array.getElem!_set!_ne _ _ _ _ hi]; exact h i t ht
+
+/-- A fully checked step preserves the buffer half of the certificate. -/
+theorem checkStepFull_buf {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes}
+    {c : Ctx} {blk : Nat} {st st' : St} {stp : Step}
+    (hbuf : b.holds st.regs)
+    (hchk : checkStepFull sb e b sizes stp = true)
+    (hrun : runStep c blk st stp = .ok st') :
+    b.holds st'.regs := by
+  by_cases ha : ∃ dst op, stp = .assign dst op
+  · obtain ⟨dst, op, rfl⟩ := ha
+    simp only [runStep, bind, Except.bind] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · next v hev =>
+      simp only [Except.ok.injEq] at hrun
+      subst hrun
+      refine BufEnv.holds_set hbuf ?_
+      intro t ht
+      have hb : bufOk b dst op = true :=
+        (by simpa [checkStepFull] using hchk :
+          (transfer sb e op).subset (e.at dst) = true ∧
+            bufOk b dst op = true).2
+      simp only [bufOk, ht, beq_iff_eq] at hb
+      exact bufTransfer_sound hbuf op hb hev
+  · have hne : ∀ dst op, stp ≠ .assign dst op := by
+      intro dst op heq; exact ha ⟨dst, op, heq⟩
+    rw [runStep_regs_of_not_assign hrun hne]
+    exact hbuf
+
+/-! ## The block, carrying all three invariants
+
+A block preserves three things at once: the interval claims, the buffer
+claims, and the fact that every access so far was in bounds. The first two
+are what make the third provable, so they travel together.
+-/
+
+def checkStepsFull (sb : SymBounds) (e : Env) (b : BufEnv)
+    (sizes : BufSizes) : List Step → Bool
+  | [] => true
+  | s :: rest =>
+      checkStepFull sb e b sizes s && checkStepsFull sb e b sizes rest
+
+/-- Running a fully checked list of steps keeps the certificate true and
+    every access in bounds. -/
+theorem runStepList_full {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes}
+    {k : Kernel} {c : Ctx} {blk : Nat} (hc : c.within sb) :
+    ∀ (steps : List Step) {st st' : St},
+      e.holds st.regs → b.holds st.regs → EventsOk k sizes c st.ev →
+      checkStepsFull sb e b sizes steps = true →
+      runStepList c blk st steps = .ok st' →
+      e.holds st'.regs ∧ b.holds st'.regs ∧ EventsOk k sizes c st'.ev
+  | [], st, st', hiv, hbuf, hev, _, hrun => by
+      simp only [runStepList, Except.ok.injEq] at hrun
+      subst hrun; exact ⟨hiv, hbuf, hev⟩
+  | s :: rest, st, st', hiv, hbuf, hev, hchk, hrun => by
+      simp only [checkStepsFull, Bool.and_eq_true] at hchk
+      obtain ⟨h1, h2⟩ := hchk
+      simp only [runStepList, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hmid =>
+        exact runStepList_full hc rest
+          (runStep_sound hiv hc (checkStepFull_imp_checkStep h1) hmid)
+          (checkStepFull_buf hbuf h1 hmid)
+          (checkStepFull_events hiv hbuf hev h1 hmid) h2 hrun
+
+/-- The same, stated against the `Array.foldlM` that `runBlock` performs. -/
+theorem block_full {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes}
+    {k : Kernel} {c : Ctx} {blk : Nat} (hc : c.within sb)
+    (steps : Array Step) {st st' : St}
+    (hiv : e.holds st.regs) (hbuf : b.holds st.regs)
+    (hev : EventsOk k sizes c st.ev)
+    (hchk : checkStepsFull sb e b sizes steps.toList = true)
+    (hrun : steps.foldlM (init := st)
+              (fun s step => runStep c blk s step) = .ok st') :
+    e.holds st'.regs ∧ b.holds st'.regs ∧ EventsOk k sizes c st'.ev := by
+  rw [array_fold_eq] at hrun
+  exact runStepList_full hc steps.toList hiv hbuf hev hchk hrun
+
+/-! ## The phis, buffer half
+
+`runPhis` moves values between registers, so a buffer claim has to survive
+it exactly as an interval claim does. The check is the same shape: every
+arm's claimed buffer must match the destination's.
+-/
+
+/-- Every arm of a phi must carry the buffer claimed for its destination. -/
+def checkPhiBuf (b : BufEnv) (p : Phi) : Bool :=
+  match b.at p.dst with
+  | none => true
+  | some t => p.arms.all (fun a => bufOpd b a.2 == some t)
+
+def checkPhisBuf (b : BufEnv) (phis : Array Phi) : Bool :=
+  phis.all (checkPhiBuf b)
+
+theorem writeBack_buf {b : BufEnv} :
+    ∀ (regs : Array Val) (pairs : List (Nat × Val)), b.holds regs →
+      (∀ d v, (d, v) ∈ pairs → ∀ t, b.at d = some t →
+        v.buf = t ∨ v.buf = 0) →
+      b.holds (writeBack regs pairs)
+  | regs, [], h, _ => h
+  | regs, (d, v) :: rest, h, hp => by
+      simp only [writeBack]
+      refine writeBack_buf _ rest ?_ ?_
+      · exact BufEnv.holds_set h (hp d v (by simp))
+      · intro d' v' hm
+        exact hp d' v' (by simp [hm])
+
+theorem phi_pairs_buf {b : BufEnv} {regs : Array Val} {blk prev : Nat}
+    (h : b.holds regs) :
+    ∀ (ps : List Phi) (acc : List (Nat × Val)),
+      (∀ p, p ∈ ps → checkPhiBuf b p = true) →
+      (∀ d v, (d, v) ∈ acc → ∀ t, b.at d = some t →
+        v.buf = t ∨ v.buf = 0) →
+      ∀ {out : List (Nat × Val)},
+        List.foldlM (m := Except Err) (fun acc p =>
+          match p.arms.find? (fun a => a.1 == prev) with
+          | none => .error (.noPhiArm blk prev)
+          | some a => .ok ((p.dst, rd regs a.2) :: acc)) acc ps = .ok out →
+        ∀ d v, (d, v) ∈ out → ∀ t, b.at d = some t →
+          v.buf = t ∨ v.buf = 0
+  | [], acc, _, hacc, out, hf => by
+      simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hf
+      subst hf; exact hacc
+  | p :: rest, acc, hps, hacc, out, hf => by
+      simp only [List.foldlM_cons, bind, Except.bind] at hf
+      split at hf
+      · exact absurd hf (by simp)
+      · rename_i mid hstep
+        split at hstep
+        · exact absurd hstep (by simp)
+        · rename_i arm hfind
+          simp only [Except.ok.injEq] at hstep
+          subst hstep
+          have hnew : ∀ d v, (d, v) ∈ (p.dst, rd regs arm.2) :: acc →
+              ∀ t, b.at d = some t → v.buf = t ∨ v.buf = 0 := by
+            intro d v hm
+            cases hm with
+            | head =>
+              intro t ht
+              have harm : arm ∈ p.arms := Array.mem_of_find?_eq_some hfind
+              have hp : p.arms.all (fun a => bufOpd b a.2 == some t) = true := by
+                have hc := hps p (by simp)
+                simpa [checkPhiBuf, ht] using hc
+              have : bufOpd b arm.2 = some t := by
+                simpa using all_of_mem hp harm
+              exact bufOpd_sound h arm.2 t this
+            | tail _ hrest => exact hacc d v hrest
+          exact phi_pairs_buf h rest _
+            (fun q hq => hps q (by simp [hq])) hnew hf
+
+/-- The phi case for the buffer half, stated against `runPhis`. -/
+theorem runPhis_buf {b : BufEnv} {regs regs' : Array Val} {blk prev : Nat}
+    (phis : Array Phi) (h : b.holds regs)
+    (hchk : checkPhisBuf b phis = true)
+    (hrun : runPhis blk prev regs phis = .ok regs') :
+    b.holds regs' := by
+  simp only [runPhis, bind, Except.bind] at hrun
+  split at hrun
+  · exact absurd hrun (by simp)
+  · rename_i pairs hpairs
+    simp only [Except.ok.injEq] at hrun
+    subst hrun
+    refine writeBack_buf _ pairs h ?_
+    rw [← Array.foldlM_toList] at hpairs
+    refine phi_pairs_buf h phis.toList [] ?_ (by simp) hpairs
+    intro q hq
+    exact all_of_mem hchk (by simpa using hq)
+
+/-! ## One block of the kernel, then all of them
+
+With a single certificate for the whole kernel, rather than one per block,
+the cross-block step is the phis plus the block case, and an induction over
+`runFuel` carries it to the end.
+
+A single certificate cannot express a guard, so this proves the kernels
+whose accesses bound without one and refuses the rest. That is the tool's
+usual bargain. The per-block refinement that would lift it is a precision
+improvement, not a correctness prerequisite.
+-/
+
+/-- Whether the certificate justifies every block of a kernel. -/
+def checkKernel (k : Kernel) (sb : SymBounds) (e : Env) (b : BufEnv)
+    (sizes : BufSizes) : Bool :=
+  k.blocks.all fun blk =>
+    checkPhis e blk.phis && checkPhisBuf b blk.phis
+      && checkStepsFull sb e b sizes blk.steps.toList
+
+/-- Running one block preserves all three invariants, whether it hands on
+    a state or returns the events. -/
+theorem runBlock_full {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes}
+    {k : Kernel} {c : Ctx} {st : St} {r : Sum St (Array Event)}
+    (hc : c.within sb)
+    (hiv : e.holds st.regs) (hbuf : b.holds st.regs)
+    (hev : EventsOk k sizes c st.ev)
+    (hchk : checkKernel k sb e b sizes = true)
+    (hrun : runBlock k c st = .ok r) :
+    (∀ st', r = .inl st' →
+        e.holds st'.regs ∧ b.holds st'.regs ∧ EventsOk k sizes c st'.ev)
+      ∧ (∀ evs, r = .inr evs → EventsOk k sizes c evs) := by
+  simp only [runBlock] at hrun
+  split at hrun
+  · next hcur =>
+    simp only [bind, Except.bind] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · next regs hphis =>
+      have hall := all_of_mem hchk (Array.getElem_mem hcur)
+      simp only [Bool.and_eq_true] at hall
+      obtain ⟨⟨hp1, hp2⟩, hs⟩ := hall
+      have hiv' : e.holds regs := runPhis_sound _ hiv hp1 hphis
+      have hbuf' : b.holds regs := runPhis_buf _ hbuf hp2 hphis
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hsteps =>
+        obtain ⟨hivm, hbufm, hevm⟩ :=
+          block_full hc (st := { st with regs := regs }) _ hiv' hbuf' hev hs
+            hsteps
+        -- The terminator moves to another block or returns. Neither
+        -- touches the registers or the events.
+        split at hrun
+        · simp only [Except.ok.injEq] at hrun
+          subst hrun
+          exact ⟨by simp, fun evs h => by
+            have heq := Sum.inr.inj h
+            subst heq
+            exact hevm⟩
+        · simp only [Except.ok.injEq] at hrun
+          subst hrun
+          exact ⟨fun st' h => by
+            have heq := Sum.inl.inj h
+            subst heq
+            exact ⟨hivm, hbufm, hevm⟩, by simp⟩
+        · split at hrun
+          · exact absurd hrun (by simp)
+          · simp only [Except.ok.injEq] at hrun
+            subst hrun
+            exact ⟨fun st' h => by
+              have heq := Sum.inl.inj h
+              subst heq
+              exact ⟨hivm, hbufm, hevm⟩, by simp⟩
+  · exact absurd hrun (by simp)
+
+/-- The induction over `runFuel`. Every access a checked kernel performs
+    is in bounds, however many blocks it runs. -/
+theorem runFuel_full {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes}
+    {k : Kernel} {c : Ctx} (hc : c.within sb)
+    (hchk : checkKernel k sb e b sizes = true) :
+    ∀ (fuel : Nat) {st : St} {evs : Array Event},
+      e.holds st.regs → b.holds st.regs → EventsOk k sizes c st.ev →
+      runFuel k c fuel st = .ok evs →
+      EventsOk k sizes c evs
+  | 0, st, evs, _, _, _, hrun => by
+      simp only [runFuel] at hrun; exact absurd hrun (by simp)
+  | n + 1, st, evs, hiv, hbuf, hev, hrun => by
+      simp only [runFuel, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next r hblk =>
+        obtain ⟨hinl, hinr⟩ := runBlock_full hc hiv hbuf hev hchk hblk
+        -- Either the block returned the events, or it handed on a state
+        -- that still satisfies the certificate.
+        cases r with
+        | inr evs' =>
+          simp only [Except.ok.injEq] at hrun
+          subst hrun
+          exact hinr evs' rfl
+        | inl st' =>
+          obtain ⟨h1, h2, h3⟩ := hinl st' rfl
+          exact runFuel_full hc hchk n h1 h2 h3 hrun
+
+/-! ## The whole kernel
+
+The initial register file is the kernel's own `init` list written over
+zeros, so the certificate has to be true of that before anything runs.
+Both halves are checked the same way: a register `init` sets must satisfy
+its claim, and a register it does not set holds zero.
+-/
+
+/-- Whether the certificate is true of the register file a run starts
+    from. A claim of `none` passes, as always. -/
+def checkInit (k : Kernel) (e : Env) (b : BufEnv) : Bool :=
+  let regs := writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList
+  (List.range (max e.size b.size)).all fun i =>
+    Iv.subset (ivConst regs[i]!.v) (e.at i)
+      && (match b.at i with
+          | none => true
+          -- The integer start is allowed, matching `BufEnv.holds`.
+          | some t => regs[i]!.buf == t || regs[i]!.buf == 0)
+
+theorem checkInit_sound {k : Kernel} {e : Env} {b : BufEnv}
+    (h : checkInit k e b = true) :
+    e.holds (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList)
+      ∧ b.holds (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList) := by
+  simp only [checkInit, List.all_eq_true] at h
+  generalize hregs :
+    writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList = regs at h ⊢
+  constructor
+  · intro i
+    by_cases hi : i < max e.size b.size
+    · have hm : i ∈ List.range (max e.size b.size) := by
+        simpa using hi
+      have := h i hm
+      simp only [Bool.and_eq_true] at this
+      exact Iv.subset_sound this.1 (ivConst_sound regs[i]!.v)
+    · -- Past both arrays the certificate claims nothing.
+      have : e.at i = none := by
+        simp only [Env.at]
+        split
+        · omega
+        · rfl
+      rw [this]; exact trivial
+  · intro i t ht
+    by_cases hi : i < max e.size b.size
+    · have hm : i ∈ List.range (max e.size b.size) := by
+        simpa using hi
+      have hb := h i hm
+      simp only [Bool.and_eq_true, ht] at hb
+      simpa using hb.2
+    · exfalso
+      have : b.at i = none := by
+        simp only [BufEnv.at]
+        split
+        · omega
+        · rfl
+      rw [this] at ht; simp at ht
+
+/-- **P0-7.** A kernel whose certificate checks performs no access
+    outside its buffers, for any work item and any amount of fuel.
+
+    This is the whole point. It is quantified over the context, so it is
+    not a statement about the launches somebody listed: it holds for every
+    work item the kernel admits. That is what a per-input `native_decide`
+    cannot give, and what the roadmap entry asked for.
+
+    What it does not cover is a kernel that needs its own guard read to
+    stay in bounds. One certificate for the whole kernel cannot say "and
+    here `r` is below `M`", so such a kernel fails the check and gets no
+    verdict rather than a wrong one. -/
+theorem rangeSound {k : Kernel} {sb : SymBounds} {e : Env} {b : BufEnv}
+    {sizes : BufSizes}
+    (hinit : checkInit k e b = true)
+    (hchk : checkKernel k sb e b sizes = true) :
+    ∀ (c : Ctx), c.within sb → ∀ (fuel : Nat) (evs : Array Event),
+      run k c fuel = .ok evs →
+      ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok () := by
+  intro c hc fuel evs hrun
+  obtain ⟨hiv, hbuf⟩ := checkInit_sound hinit
+  simp only [run] at hrun
+  exact runFuel_full hc hchk fuel hiv hbuf (by intro i hi; simp at hi) hrun
 
 end RKV

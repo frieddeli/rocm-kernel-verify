@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.11.0 — 2026-12-19
+
+### Added, P0-7 decides a whole range of launches
+`rangeSound` is proved. A kernel whose certificate checks performs no
+access outside its buffers, for every work item the launch admits:
+
+    checkInit k e b = true →
+    checkKernel k sb e b sizes = true →
+    ∀ c, c.within sb → ∀ fuel evs,
+      run k c fuel = .ok evs →
+      ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok ()
+
+This is the quantifier roadmap entry 1 asked for. It is one theorem rather
+than one `native_decide` per input, and the audit reports it with no axiom
+beyond Lean's own. The audit now passes 64 hand-written theorems, up
+from 42.
+
+Three parts had to be built for it.
+
+`BufEnv` carries a buffer tag per register. An interval bounds an offset
+and says nothing about which buffer it reaches, while an access is in
+bounds only relative to one buffer's size, so the certificate has to claim
+both. This was not visible until the access check was attempted.
+
+`SymBounds` and `Ctx.within` carry the launch. A kernel indexed by `lx`
+has no bound at all if `lx` may be any 32-bit number, so quantifying over
+every context the type allows would have produced a theorem that is true
+and verifies nothing. `Ctx.within_default` proves every context satisfies
+the default bounds, since `evalOp` truncates to 32 bits.
+
+`checkAccess_sound` is stated against `checkEvent` from the bounds spec,
+not a second definition of "in bounds" that might differ from it.
+
+### Added, evidence that the verdict is not vacuous
+A `checkKernel` that answered `false` always would satisfy `rangeSound`
+and verify nothing. `lean/RKV/Examples/RangeFits.lean` is the evidence
+against that reading: a worked kernel, launch and certificate that check,
+with four variants that do not, including a buffer one element too small
+and a certificate that understates its own range. Those are evaluations by
+`native_decide`, Class B, and none is counted among the hand-written
+theorems.
+
+### Changed, what a buffer claim means
+A buffer claim says where a register points *when it points at all*, so a
+register holding a plain integer satisfies any claim. Every register
+starts as an integer and only later becomes a pointer; demanding exact
+equality at every state made any such claim false before its first
+assignment, and no certificate could be written. Allowing the integer
+costs nothing, because `runStep` refuses an access through one before
+pushing any event.
+
+### Still open
+A single certificate cannot express a guard. A kernel that needs its own
+guard read to stay in bounds fails the check and gets no verdict rather
+than a wrong one. The probe in `docs/probes/` already does the per-block
+refinement; the Lean side of it is a precision improvement, not a
+correctness prerequisite.
+
 ## 0.10.2 — 2026-12-19
 
 ### Added, P0-7's proof core in Lean
