@@ -511,7 +511,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.16. Seven specs, ten worked examples, three wait-counter
+Version 0.17. Seven specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and ninety-three
 theorems in the Lean kernel. Every spec on the roadmap is built, a case
 file may ask about a declared set of launches rather than one, and P0-6
@@ -750,6 +750,22 @@ Not done, in order:
    to 100000 is still out of reach: the buffer is `n` elements, so the
    bound and the thing it must be compared against move together. That is
    the relational argument this entry named first, and it is untouched.
+
+   **The tool now says so itself.** Ask P0-7 about split-K and it reports
+
+       UNDECIDED  block 4, load: the offset is not bounded, which is what
+                  a loop-carried address looks like
+
+   rather than leaving the limitation to a document. It declines in the
+   frontend, before writing any Lean, because the certificate it would
+   otherwise emit is 40 blocks by 558 registers and Lean runs out of
+   recursion depth on that literal before deciding anything.
+
+   The walk settles on a kernel with a loop because a bound still rising
+   after 25 passes over one block is given up on. That number is measured:
+   at 3 passes the analysis gives up on 61% of its claims, at 25 on 3.7%,
+   and past 25 nothing improves but the cost. The 836 claims left are the
+   loop-carried addresses.
 
    The two accesses that do not bound at all are the loop-carried matrix
    loads. They need a relational claim between the loop counter and the

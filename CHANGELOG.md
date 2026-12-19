@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.17.0 — 2026-12-20
+
+### Added, widening, so the walk settles on a kernel with a loop
+The interval lattice has no finite height: a loop that adds one each round
+raises a bound forever. Without widening the walk spent its whole budget
+on the split-K kernel and concluded nothing.
+
+A bound still rising after 25 passes over one block is now given up on.
+That number is measured, not guessed. On split-K, 40 blocks and 22320
+claims:
+
+| Passes before giving up | Claims given up | Time |
+|---|---|---|
+| 3 | 61.4% | 0.14s |
+| 12 | 25.2% | 0.31s |
+| 25 | 3.7% | 0.61s |
+| 200 | 3.7% | 4.89s |
+
+Past 25 the precision stops improving and only the cost rises. The 836
+claims left are the loop-carried addresses, which no number of passes will
+bound.
+
+### Added, a refusal with a reason, before any Lean is written
+P0-7 now checks in the frontend whether the certificate it would propose
+can put every access inside a buffer, and declines with the reason when it
+cannot. On split-K the tool reports
+
+    UNDECIDED  block 4, load: the offset is not bounded, which is what a
+               loop-carried address looks like
+
+which is the limitation this project has documented all along, now
+reported by the tool rather than asserted in a document.
+
+Declining early also matters because the certificate it would otherwise
+emit is 40 blocks by 558 registers. Lean ran out of recursion depth on
+that literal before deciding anything, and reported ERROR rather than
+UNDECIDED, blaming the tool for a kernel it had merely declined to bound.
+
+### The flagship example does not ask for P0-7
+Asking would downgrade split-K's headline verdict from PASS to UNDECIDED,
+because a spec that declines outranks one that passes, and nothing is
+wrong with that kernel: P0-1, P0-2, P0-4 and P0-5 all pass on it. The
+suite and the workflow ask on a copy of the case file instead, so the
+refusal is still exercised on every run.
+
+### Fixed
+One spec refusing took every other spec down with it. A P0-7 refusal
+reported P0-1, P0-2, P0-4 and P0-5 as UNDECIDED too, which would have hid
+a real counterexample behind an analysis that merely declined. The tool
+now drops the spec the error names and emits the rest.
+
 ## 0.16.1 — 2026-12-19
 
 ### Fixed

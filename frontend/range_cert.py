@@ -95,6 +95,45 @@ def _lshr(a, b):
     return (0, a[1])
 
 
+# How many passes over one block before a bound that is still rising is
+# given up on. The interval lattice has no finite height, so a loop that
+# adds one each round raises a bound forever; without this the walk spends
+# its whole budget and settles on nothing. The split-K kernel, 40 blocks
+# and 22320 claims, measures it:
+#
+#     after  claims given up  time
+#         3           61.4%  0.14s
+#         6           49.1%  0.18s
+#        12           25.2%  0.31s
+#        25            3.7%  0.61s
+#        50            3.7%  1.23s
+#       200            3.7%  4.89s
+#
+# Past 25 the precision stops improving and only the cost rises: the 836
+# claims left are the loop-carried addresses, which no number of passes
+# will bound, because an interval cannot relate a loop counter to an
+# address.
+WIDEN_AFTER = 25
+
+
+def _widen(prev, out, hits):
+    """Merge an edge into a block's incoming claim, giving up on creep.
+
+    Jumping straight to "no claim" is sound: a register with no claim
+    cannot be used as an address, so an access through it reads as the
+    analysis declining, which is what a loop-carried address deserves.
+    """
+    if prev is None:
+        return list(out)
+    merged = []
+    for a, b in zip(prev, out):
+        j = _join(a, b)
+        rising = (hits >= WIDEN_AFTER and j is not None and a is not None
+                  and (j[1] > a[1] or j[0] < a[0]))
+        merged.append(None if rising else j)
+    return merged
+
+
 def _minmax(a, b):
     if a is None or b is None:
         return None
@@ -358,10 +397,12 @@ def analyse(kir, sym_bounds, scalars):
     envs = [None] * nblocks
     guards = [[] for _ in range(nblocks)]
     work = [entry]
+    hits = [0] * nblocks
     budget = 400 * max(nblocks, 1)
     while work and budget > 0:
         budget -= 1
         i = work.pop()
+        hits[i] += 1
         blk = kir["blocks"][i]
         env = _block_env(kir, sym_bounds, bufs, incoming[i], blk, nregs)
         if envs[i] == env:
@@ -379,8 +420,7 @@ def analyse(kir, sym_bounds, scalars):
             if nxt >= nblocks:
                 continue
             prev = incoming.get(nxt)
-            merged = list(out) if prev is None else \
-                [_join(x, y) for x, y in zip(prev, out)]
+            merged = _widen(prev, out, hits[nxt])
             if merged != prev:
                 incoming[nxt] = merged
                 work.append(nxt)
@@ -501,17 +541,26 @@ def emit(cert, sym_bounds, sizes, kernel="kernel"):
     ])
 
 
+class Declined(Exception):
+    """The analysis will not propose a certificate, and why.
+
+    This is never a fault in the kernel. It says the analysis could not
+    bound something, or the case file does not state what it needs.
+    """
+
+
 def from_case(kir, case):
     """The certificate for a kernel as a case file launches it.
 
-    Returns `None` when the case file does not say enough, which reads as
-    the analysis declining rather than as a fault in the kernel.
+    Raises `Declined` with a reason, rather than returning nothing, so the
+    tool can say what it could not do.
     """
     launch = case.get("launch") or {}
     grid = launch.get("grid")
     block = launch.get("block")
     if not grid or not block or len(grid) < 3 or len(block) < 3:
-        return None
+        raise Declined("the case file gives no grid and block to bound "
+                       "the launch symbols with")
     sym = {
         "gx": max(int(grid[0]) - 1, 0), "gy": max(int(grid[1]) - 1, 0),
         "gz": max(int(grid[2]) - 1, 0), "lx": max(int(block[0]) - 1, 0),
@@ -524,7 +573,8 @@ def from_case(kir, case):
             continue
         name = prm["name"]
         if name not in values:
-            return None
+            raise Declined(f"the case file gives no value for argument "
+                           f"{name!r}, so nothing bounds it")
         scalars[int(prm["reg"])] = int(values[name])
     buffers = case.get("buffers") or {}
     sizes = []
@@ -534,11 +584,57 @@ def from_case(kir, case):
             continue
         b = buffers.get(prm["name"])
         if b is None or "bytes" not in b:
-            return None
+            raise Declined(f"the case file gives no size for buffer "
+                           f"{prm['name']!r} to check against")
         sizes.append(int(b["bytes"]))
     for g in kir.get("lds", []):
         sizes.append(int(g["bytes"]))
     cert = analyse(kir, sym, scalars)
     if not cert["settled"]:
-        return None
+        raise Declined("the interval walk did not settle within its "
+                       "budget")
+    # Only propose a certificate the checker can accept. Emitting one that
+    # cannot be checked costs a large Lean literal and answers nothing,
+    # and on a kernel with loops that literal is tens of thousands of
+    # entries. The conditions below are the ones `checkAccess` asks about,
+    # so a kernel that fails any of them is declined here instead.
+    why = unbounded_access(kir, cert, sizes)
+    if why is not None:
+        raise Declined(why)
     return {"cert": cert, "sym": sym, "sizes": sizes}
+
+
+_ACCESS = ("store", "load", "ldsStore", "ldsLoad")
+
+
+def unbounded_access(kir, cert, sizes):
+    """The first access the certificate cannot put inside a buffer.
+
+    Returns a reason, or `None` when every access is covered. This mirrors
+    `checkAccess`: a pointer needs a buffer tag, a bounded offset, and the
+    highest byte it reaches must be inside that buffer.
+    """
+    envs = cert["envs"]
+    bufs = cert["bufs"]
+    for i, blk in enumerate(kir["blocks"]):
+        env = envs[i] if i < len(envs) else []
+        for st in blk["steps"]:
+            if st.get("op") not in _ACCESS:
+                continue
+            ptr = st["ptr"]
+            iv = _opd(env, ptr)
+            tag = _buf_opd(bufs, ptr)
+            where = f"block {i}, {st['op']}"
+            if tag is None or tag == 0:
+                return f"{where}: the pointer reaches no known buffer"
+            if iv is None:
+                return (f"{where}: the offset is not bounded, which is "
+                        f"what a loop-carried address looks like")
+            t = tag - 1
+            if t >= len(sizes):
+                return f"{where}: buffer {t} has no declared size"
+            bytes_ = int(st["bytes"])
+            if bytes_ <= 0 or iv[1] + bytes_ > sizes[t]:
+                return (f"{where}: reaches byte {iv[1] + bytes_} of a "
+                        f"{sizes[t]}-byte buffer")
+    return None

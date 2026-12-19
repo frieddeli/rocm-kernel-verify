@@ -877,5 +877,42 @@ jobs:
           print("p0_7 runs, and its scope is reported")
           PY
 
+      - name: P0-7 must decline a kernel it cannot bound, and say why
+        run: |
+          set -e
+          python3 rkv.py build
+          # The kept case file does not ask for p0_7: asking would
+          # downgrade this kernel's headline from PASS to UNDECIDED, and
+          # nothing is wrong with the kernel. Ask on a copy.
+          python3 - <<'PY'
+          import json
+          import pathlib
+          d = json.loads(pathlib.Path("examples/splitk/case.json").read_text())
+          assert "p0_7" not in d["spec"], d["spec"]
+          d["spec"]["p0_7"] = {}
+          pathlib.Path("/tmp/sk-case.json").write_text(json.dumps(d))
+          PY
+          python3 rkv.py check --case /tmp/sk-case.json \
+            --gen /tmp/sk-Case.lean --json > /tmp/sk.json || true
+          python3 - <<'PY'
+          import json
+          import pathlib
+          rep = json.loads(pathlib.Path("/tmp/sk.json").read_text())
+          got = rep["specs"]["p0_7"]
+          notes = " ".join(got["notes"])
+          # Split-K's inner loads are addressed through a loop-carried
+          # value. No interval bounds that, so P0-7 must decline, name the
+          # access, and emit no certificate: the one for this kernel is 40
+          # blocks by 558 registers, and Lean ran out of recursion depth on
+          # the literal before deciding anything.
+          assert got["verdict"] == "UNDECIDED", got
+          assert "not bounded" in notes, notes
+          # And one spec refusing must leave the others alone.
+          for other in ("p0_1", "p0_2", "p0_4", "p0_5"):
+              assert rep["specs"][other]["verdict"] == "PASS", \
+                  (other, rep["specs"][other])
+          print("p0_7 declines with a reason, and blocks nothing")
+          PY
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

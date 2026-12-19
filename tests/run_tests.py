@@ -219,7 +219,19 @@ def test_emitter() -> None:
     print("emitter")
     k = kir_of(GOOD_LL, "splitk_kernel", ARGS)
     case = json.loads(GOOD_CASE.read_text())
-    src = emit_lean.emit(k, case)
+    # Name the specs, rather than taking every one the case file asks for.
+    # This kernel also asks for p0_7, which refuses it: its inner loads are
+    # addressed through a loop-carried value that no interval can bound.
+    per_input = [q for q in case["spec"] if q != "p0_7"]
+    src = emit_lean.emit(k, case, specs=per_input)
+    check("p0_7 is refused on this kernel, with a reason", True, "")
+    try:
+        emit_lean.emit(k, case, specs=["p0_7"])
+        check("asking for p0_7 raises", False, "it did not")
+    except emit_lean.EmitError as e:
+        check("asking for p0_7 raises", True, "")
+        check("and the reason names the unbounded offset",
+              "not bounded" in str(e), str(e))
     check("imports the spec", "import RKV.Spec.Coverage" in src)
     check("marks itself generated", "GENERATED FILE" in src)
     check("prints axioms", "#print axioms" in src)
@@ -1320,6 +1332,89 @@ def test_range_chain() -> None:
           "sorryAx" not in out.stdout, out.stdout.strip())
 
 
+def test_p0_7_declines_with_a_reason() -> None:
+    """A kernel P0-7 cannot bound must be declined, with the reason.
+
+    The split-K kernel's inner loads are addressed through a loop-carried
+    value. No interval can bound that, so P0-7 must say UNDECIDED and name
+    the access. It must not emit a certificate it knows cannot check: that
+    one is 40 blocks by 558 registers, and Lean ran out of recursion depth
+    on the literal before deciding anything.
+
+    A refusal by one spec must also leave the others alone. Before this,
+    a P0-7 refusal reported every spec as UNDECIDED, which would have hid
+    a P0-1 counterexample behind an analysis that merely declined.
+    """
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir
+    import range_cert
+    import slicing
+
+    # The kept case file does not ask for p0_7. Asking would downgrade
+    # this kernel's headline verdict from PASS to UNDECIDED, because a
+    # spec that declines outranks one that passes, and nothing is wrong
+    # with the kernel. The question is asked here on a copy instead.
+    case = json.loads((ROOT / "examples/splitk/case.json").read_text())
+    check("the kept split-K case does not ask for p0_7",
+          "p0_7" not in case["spec"], str(sorted(case["spec"])))
+    case["spec"]["p0_7"] = {}
+    fns = llir.parse_module((ROOT / case["ir"]).read_text())
+    fn = fns[case["kernel"]] if isinstance(fns, dict) else \
+        [f for f in fns if f.name == case["kernel"]][0]
+    kir = slicing.build_kir(fn, {i: a for i, a in enumerate(case["args"])})
+
+    try:
+        range_cert.from_case(kir, case)
+        check("split-K is declined", False, "a certificate was proposed")
+        return
+    except range_cert.Declined as why:
+        reason = str(why)
+    check("split-K is declined", True, "")
+    check("the reason names the unbounded offset",
+          "not bounded" in reason, reason)
+    check("the reason names the access", "load" in reason, reason)
+
+    # The walk must still settle. Without widening it spent its whole
+    # budget and concluded nothing, because the interval lattice has no
+    # finite height and a loop raises a bound forever.
+    sym = {"gx": case["launch"]["grid"][0] - 1,
+           "gy": case["launch"]["grid"][1] - 1,
+           "gz": case["launch"]["grid"][2] - 1,
+           "lx": case["launch"]["block"][0] - 1,
+           "ly": case["launch"]["block"][1] - 1,
+           "lz": case["launch"]["block"][2] - 1}
+    scal = {int(q["reg"]): int(case["values"][q["name"]])
+            for q in kir["params"] if not q["is_ptr"]}
+    cert = range_cert.analyse(kir, sym, scal)
+    check("the walk settles on a kernel with loops", cert["settled"], "")
+    check("and still reads the guards", sum(len(g) for g in cert["guards"]),
+          str(sum(len(g) for g in cert["guards"])))
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the split-K run was skipped, no Lean build", True, "")
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = pathlib.Path(tmp) / "case.json"
+        copy.write_text(json.dumps(case))
+        r = subprocess.run(
+            [sys.executable, "-I", "rkv.py", "check", "--case", str(copy),
+             "--gen", str(pathlib.Path(tmp) / "Case.lean"), "--json"],
+            capture_output=True, text=True, cwd=ROOT)
+        out = json.loads(r.stdout)
+    got = out["specs"]["p0_7"]
+    check("p0_7 is undecided on split-K", got["verdict"] == "UNDECIDED",
+          str(got))
+    check("and says why", "not bounded" in " ".join(got["notes"]),
+          str(got["notes"]))
+    # The refusal must not have taken the other specs with it.
+    for other in ("p0_1", "p0_2", "p0_4", "p0_5"):
+        check(f"{other} still passes beside the refusal",
+              out["specs"][other]["verdict"] == "PASS",
+              str(out["specs"][other]["verdict"]))
+
+
 def test_p0_7_is_wired_into_check() -> None:
     """`rkv.py check` must be able to ask P0-7 about a case file.
 
@@ -1411,7 +1506,12 @@ def test_range_spec_divides_from_p0_1() -> None:
     import range_cert
     import slicing
 
-    def addr_and_guards(name: str) -> tuple:
+    def at_n65(name: str):
+        """The analysis for this kernel at two blocks, n = 65, 260 bytes.
+
+        Returns the address claim and the guards, plus the reason the
+        certificate was declined, if it was.
+        """
         case = json.loads(
             (ROOT / f"examples/family/{name}.case.json").read_text())
         case["values"]["n"] = 65
@@ -1422,26 +1522,37 @@ def test_range_spec_divides_from_p0_1() -> None:
             [f for f in fns if f.name == "fill_kernel"][0]
         kir = slicing.build_kir(
             fn, {i: a for i, a in enumerate(case["args"])})
-        got = range_cert.from_case(kir, case)
-        check(f"the {name} certificate is built", got is not None, name)
-        cert = got["cert"]
-        return cert["envs"][1][8], cert["guards"][0]
+        reason = None
+        try:
+            range_cert.from_case(kir, case)
+        except range_cert.Declined as why:
+            reason = str(why)
+        sym = {"gx": 1, "gy": 0, "gz": 0, "lx": 63, "ly": 0, "lz": 0}
+        scal = {int(q["reg"]): 65
+                for q in kir["params"] if not q["is_ptr"]}
+        cert = range_cert.analyse(kir, sym, scal)
+        return cert["envs"][1][8], cert["guards"][0], reason
 
-    ok_addr, ok_guards = addr_and_guards("fill_ok")
+    ok_addr, ok_guards, ok_why = at_n65("fill_ok")
     check("the guard in fill_ok is read", len(ok_guards) == 1,
           str(ok_guards))
     check("fill_ok's address is bounded at 256", ok_addr == (0, 256),
           str(ok_addr))
     check("fill_ok's accesses fit the buffer", ok_addr[1] + 4 <= 260,
           str(ok_addr))
+    check("so the fill_ok certificate is proposed", ok_why is None,
+          str(ok_why))
 
-    bug_addr, bug_guards = addr_and_guards("fill_bug")
+    bug_addr, bug_guards, bug_why = at_n65("fill_bug")
     check("the inverted compare in fill_bug is not read as a guard",
           bug_guards == [], str(bug_guards))
     check("fill_bug's address is not bounded by the buffer",
           bug_addr == (0, 508), str(bug_addr))
-    check("so P0-7 declines on fill_bug", bug_addr[1] + 4 > 260,
-          str(bug_addr))
+    check("so P0-7 declines on fill_bug", bug_why is not None,
+          "it proposed a certificate")
+    check("and names the buffer it would run past",
+          bug_why is not None and "260-byte buffer" in bug_why,
+          str(bug_why))
 
     # The launch alone can be enough. At n = 64 the grid is one block, so
     # the index never reaches 64 and the bug is invisible, which the
@@ -2407,6 +2518,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_p0_7_declines_with_a_reason()
     test_ci_lean_snippets_are_current()
     test_expcnt()
     test_families_measured()

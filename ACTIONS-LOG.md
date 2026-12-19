@@ -1007,3 +1007,30 @@ never give. Better to leave it precisely described than half proved.
 3. The doc checks now read the README with its line breaks flattened, so
    wrapping cannot defeat a phrase they look for. The paragraph was then
    put back to its natural wrapping to prove the fix works.
+
+## 0.17.0 — widening, and a refusal with a reason
+
+1. Asked P0-7 about split-K and found two faults. The interval walk never
+   settled, because the lattice has no finite height and a loop raises a
+   bound forever. Then the tool emitted a certificate anyway, 40 blocks by
+   558 registers, and Lean ran out of recursion depth on the literal and
+   reported ERROR, blaming the tool for a kernel it had merely declined to
+   bound.
+2. Added widening. A bound still rising after 25 passes over one block is
+   given up on. The number is measured, not guessed: at 3 passes the
+   analysis gives up on 61% of its claims, at 25 on 3.7%, and past 25
+   nothing improves but the cost.
+3. Added a check in the frontend for whether the certificate it would
+   propose can put every access inside a buffer, and a refusal with the
+   reason when it cannot. The tool now reports the loop-carried load by
+   name, which is the limitation this project has documented all along.
+4. **Fixed a refusal that took the other specs with it.** A P0-7 refusal
+   reported P0-1, P0-2, P0-4 and P0-5 as UNDECIDED too, which would have
+   hid a real counterexample behind an analysis that merely declined.
+5. Ran the fast suite as the last step before the commit, which is the
+   lesson from 0.16.0.
+6. Took P0-7 back out of split-K's kept case file. Asking downgraded the
+   kernel's headline from PASS to UNDECIDED, because a spec that declines
+   outranks one that passes, and nothing is wrong with that kernel. The
+   suite and the workflow ask on a copy, so the refusal is still
+   exercised on every run.

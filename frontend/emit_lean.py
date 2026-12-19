@@ -532,12 +532,12 @@ def emit(kir: dict, case: dict, module: str = "Case",
         # P0-7 reasons about every work item the launch admits, so it
         # needs a certificate rather than one context. `range_cert` builds
         # one; Lean alone decides whether it holds.
-        got = range_cert.from_case(kir, case)
-        if got is None:
+        try:
+            got = range_cert.from_case(kir, case)
+        except range_cert.Declined as why:
             raise EmitError(
-                "cannot emit spec p0_7: the range analysis refused this "
-                "kernel, or the case file does not give a launch, an "
-                "argument value or a buffer size it needs")
+                f"cannot emit spec p0_7: the range analysis refused this "
+                f"kernel: {why}") from why
         lines.append("")
         lines.append(range_cert.emit(got["cert"], got["sym"], got["sizes"]))
 

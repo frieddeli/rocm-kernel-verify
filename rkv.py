@@ -162,7 +162,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.16.1"
+VERSION = "0.17.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -486,15 +486,28 @@ def _check_ir(case: dict, case_path: pathlib.Path, args,
         return blocked
 
     gen = pathlib.Path(args.gen or (case_path.parent / "Case.lean"))
-    try:
-        gen.write_text(emit_lean.emit(kir, case, module=args.module,
-                                      specs=wanted))
-    except emit_lean.EmitError as e:
-        v = UNDECIDED if "refused" in str(e) else ERROR
-        out = {w: {"verdict": v, "title": SPEC_TITLE[w],
-                   "notes": [str(e)]} for w in wanted}
-        out.update(blocked)
-        return out
+    # One spec refusing must not take the others down with it. When the
+    # error names the spec it is about, drop that one and emit the rest:
+    # before this, a P0-7 refusal reported every spec as UNDECIDED, which
+    # hid a P0-1 counterexample behind an analysis that merely declined.
+    while True:
+        try:
+            gen.write_text(emit_lean.emit(kir, case, module=args.module,
+                                          specs=wanted))
+            break
+        except emit_lean.EmitError as e:
+            v = UNDECIDED if "refused" in str(e) else ERROR
+            named = re.search(r"spec (p0_\d)", str(e))
+            if named and named.group(1) in wanted and len(wanted) > 1:
+                one = named.group(1)
+                blocked[one] = {"verdict": v, "title": SPEC_TITLE[one],
+                                "notes": [str(e)]}
+                wanted = [w for w in wanted if w != one]
+                continue
+            out = {w: {"verdict": v, "title": SPEC_TITLE[w],
+                       "notes": [str(e)]} for w in wanted}
+            out.update(blocked)
+            return out
     report["generated"] = str(gen.relative_to(ROOT)) \
         if gen.is_relative_to(ROOT) else str(gen)
 
