@@ -1034,3 +1034,18 @@ never give. Better to leave it precisely described than half proved.
    outranks one that passes, and nothing is wrong with that kernel. The
    suite and the workflow ask on a copy, so the refusal is still
    exercised on every run.
+
+## 0.18.0 — P0-7 covers every launch a family declares
+
+1. Closed the scope gap 0.16.0 papered over with a note. A case file with
+   a `family` block declares several launches, and the verdict has to
+   cover each of them, not only the base launch.
+2. Each member now gets its own certificate, its own guards and its own
+   kernel, with that member's argument values. A member the analysis
+   cannot bound declines the whole spec and names it.
+3. **The two specs now agree.** On `fill_ok` both pass over 7 launches.
+   On `fill_bug` P0-1 fails at n=1 and P0-7 declines at n=1, pointing at
+   the same store. `fill_bug` is bounded only at n=64 and n=128, the
+   exact multiples of the block size where the bug is invisible.
+4. Removed the notes 0.16.0 added to explain that a P0-7 PASS and a P0-1
+   FAIL were about different launches. They are not any more.

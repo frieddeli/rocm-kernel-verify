@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.18.0 — 2026-12-20
+
+### Added, P0-7 covers every launch a family declares
+A case file with a `family` block declares several launches, and the
+verdict has to cover each of them. Version 0.16.0 built one certificate,
+for the base launch, and said so in a note. That was honest but thin: a
+P0-7 PASS could sit beside a P0-1 FAIL on one kernel, and the report had
+to explain that the two had decided different launches.
+
+Each member now gets its own certificate, its own guards and its own
+kernel, with that member's argument values. A member the analysis cannot
+bound declines the whole spec and names it, because a verdict over a
+declared set means every member of it.
+
+### The two specs now agree
+On the family pair this separates the two kernels exactly, which is what
+the roadmap has claimed all along.
+
+| | P0-1 | P0-7 |
+|---|---|---|
+| `fill_ok`, `i < n` | PASS, 7 launches | PASS, 7 launches |
+| `fill_bug`, `i <= n` | FAIL at n=1 | UNDECIDED at n=1 |
+
+Both point at the same launch and the same store. `fill_bug` is bounded
+only at n=64 and n=128, the exact multiples of the block size where the
+index never reaches the limit and the bug is invisible.
+
+### Removed
+The notes 0.16.0 added to explain that a P0-7 PASS and a P0-1 FAIL were
+about different launches. They are not about different launches any more.
+
 ## 0.17.0 — 2026-12-20
 
 ### Added, widening, so the walk settles on a kernel with a loop

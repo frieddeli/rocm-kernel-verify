@@ -540,21 +540,28 @@ P0-1 is the spec that runs the kernel and returns a real counterexample.
 | a value loaded from memory in an address | UNDECIDED | an interval cannot carry it |
 | the case file omits a buffer size or an argument value | UNDECIDED | nothing to check against |
 
-### The scope, which is one launch
+### The scope, which is every launch the case file declares
 
-A certificate is built for the launch the case file states: that grid,
-that block, those argument values. It says nothing about any other launch.
+A certificate is built per launch: that grid, that block, those argument
+values. A case file with a `family` block declares several, and each gets
+its own certificate, its own guards and its own kernel with that member's
+values. A member the analysis cannot bound declines the whole spec and
+names it, because a verdict over a declared set means every member of it.
 
-This matters most on a case file with a `family` block. The family's
-members are decided inside the Lean, one launch at a time, and P0-1 may
-fail on a member that P0-7 never looked at. A P0-7 PASS beside a P0-1
-FAIL on one kernel is **not** a contradiction, and the report says so on
-both verdicts, naming the launch each covers.
+Nothing is claimed for a launch outside the set. That is the same
+boundary every other spec has, and the report states it in those words.
 
-`examples/family/fill_bug.hip` shows it. At one block of 64 with `n = 64`
-the index never reaches 64, so the kernel is genuinely in bounds and P0-7
-passes. P0-1 fails on the same case file because the family also declares
-`n = 1`, where the kernel writes one element past a four-byte buffer.
+Because P0-7 covers the set P0-1 covers, the two agree. On the family
+pair:
+
+| | P0-1 | P0-7 |
+|---|---|---|
+| `fill_ok`, `i < n` | PASS, 7 launches | PASS, 7 launches |
+| `fill_bug`, `i <= n` | FAIL at n=1 | UNDECIDED at n=1 |
+
+Both point at the same launch and the same store. `fill_bug` is bounded
+only at `n = 64` and `n = 128`, the exact multiples of the block size
+where the index never reaches the limit and the bug is invisible.
 
 ### What it does not cover
 

@@ -1332,6 +1332,77 @@ def test_range_chain() -> None:
           "sorryAx" not in out.stdout, out.stdout.strip())
 
 
+def test_p0_7_covers_every_family_member() -> None:
+    """Every launch a family declares must get its own certificate.
+
+    A verdict over a declared set means every member of it. A certificate
+    for six of seven would claim more than was checked, so a member the
+    analysis cannot bound declines the whole spec, naming that member.
+
+    On the family pair this separates the two kernels exactly, which is
+    what the roadmap has claimed: `fill_ok` tests `i < n` and every member
+    is bounded, while `fill_bug` tests `i <= n` and five of seven are not.
+    The two that pass are n = 64 and n = 128, the exact multiples of the
+    block size where the index never reaches the limit and the bug is
+    invisible.
+    """
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import family
+    import llir
+    import range_cert
+    import slicing
+
+    def members_of(name: str) -> dict:
+        case = json.loads(
+            (ROOT / f"examples/family/{name}.case.json").read_text())
+        fns = llir.parse_module((ROOT / case["ir"]).read_text())
+        fn = fns["fill_kernel"] if isinstance(fns, dict) else \
+            [f for f in fns if f.name == "fill_kernel"][0]
+        kir = slicing.build_kir(
+            fn, {i: a for i, a in enumerate(case["args"])})
+        out = {}
+        for m in family.expand(case):
+            sub = dict(case)
+            sub["values"] = m["values"]
+            sub["buffers"] = m["buffers"]
+            sub["launch"] = m["launch"]
+            try:
+                range_cert.from_case(kir, sub)
+                out[m["label"]] = None
+            except range_cert.Declined as why:
+                out[m["label"]] = str(why)
+        return out
+
+    ok = members_of("fill_ok")
+    check("the fill_ok family has seven members", len(ok) == 7, str(ok))
+    check("every fill_ok member is bounded",
+          all(v is None for v in ok.values()),
+          str({k: v for k, v in ok.items() if v}))
+
+    bug = members_of("fill_bug")
+    bounded = sorted(k for k, v in bug.items() if v is None)
+    check("the buggy kernel is bounded only where the bug is invisible",
+          bounded == ["n=128", "n=64"], str(bounded))
+    check("and the rest name the buffer they would run past",
+          all("byte" in v for v in bug.values() if v),
+          str([v for v in bug.values() if v][:1]))
+
+    # The whole spec must decline when any member does, and name it.
+    case = json.loads(
+        (ROOT / "examples/family/fill_bug.case.json").read_text())
+    fns = llir.parse_module((ROOT / case["ir"]).read_text())
+    fn = fns["fill_kernel"] if isinstance(fns, dict) else \
+        [f for f in fns if f.name == "fill_kernel"][0]
+    kir = slicing.build_kir(fn, {i: a for i, a in enumerate(case["args"])})
+    try:
+        range_cert.from_family(kir, case, family.expand(case))
+        check("the buggy family is declined", False, "it was proposed")
+    except range_cert.Declined as why:
+        check("the buggy family is declined", True, "")
+        check("and the reason names the member",
+              "launch n=" in str(why), str(why))
+
+
 def test_p0_7_declines_with_a_reason() -> None:
     """A kernel P0-7 cannot bound must be declined, with the reason.
 
@@ -1430,8 +1501,8 @@ def test_p0_7_is_wired_into_check() -> None:
     import rkv
 
     check("the tool knows the spec", "p0_7" in rkv.SPEC_TITLE, "")
-    check("its title says one launch",
-          "one launch" in rkv.SPEC_TITLE["p0_7"], rkv.SPEC_TITLE["p0_7"])
+    check("its title says each launch",
+          "each launch" in rkv.SPEC_TITLE["p0_7"], rkv.SPEC_TITLE["p0_7"])
 
     for name in ("fill_ok", "fill_bug"):
         case = json.loads(
@@ -1443,6 +1514,11 @@ def test_p0_7_is_wired_into_check() -> None:
         check("the p0_7 run was skipped, no Lean build", True, "")
         return
 
+    # A family declares several launches, and P0-7 answers for every one
+    # of them, so its verdict covers the same set P0-1 does. The two must
+    # therefore agree: a correct kernel passes both, and on a buggy one
+    # P0-7 declines the launch P0-1 fails on.
+    reports = {}
     for name in ("fill_ok", "fill_bug"):
         r = subprocess.run(
             [sys.executable, "-I", "rkv.py", "check", "--case",
@@ -1451,41 +1527,37 @@ def test_p0_7_is_wired_into_check() -> None:
         check(f"the {name} run finishes", r.returncode in (0, 1),
               (r.stdout + r.stderr)[-300:])
         try:
-            out = json.loads(r.stdout)
+            reports[name] = json.loads(r.stdout)
         except json.JSONDecodeError:
             check(f"the {name} run prints JSON", False, r.stdout[:200])
-            continue
-        got = out["specs"].get("p0_7")
-        check(f"p0_7 answered for {name}", got is not None, str(out))
-        if got is None:
-            continue
-        # The base launch is one block of 64 with n = 64, where the index
-        # never reaches 64. Both kernels are in bounds there, which the
-        # repository's own notes say, so both must pass.
-        check(f"p0_7 passes on {name} at the base launch",
-              got["verdict"] == "PASS", str(got))
-        notes = " ".join(got["notes"])
-        check(f"the {name} report names the launch it covers",
-              "ONE launch only" in notes and "block [64, 1, 1]" in notes,
-              notes)
-        check(f"the {name} report says the family is not covered",
-              "NOT covered" in notes, notes)
 
-    # On the buggy kernel P0-1 fails, and the report must say plainly that
-    # this is a different launch, not a disagreement.
-    r = subprocess.run(
-        [sys.executable, "-I", "rkv.py", "check", "--case",
-         "examples/family/fill_bug.case.json", "--json"],
-        capture_output=True, text=True, cwd=ROOT)
-    out = json.loads(r.stdout)
-    check("p0_1 still fails on the buggy kernel",
-          out["specs"]["p0_1"]["verdict"] == "FAIL",
-          str(out["specs"]["p0_1"]["verdict"]))
-    for name in ("p0_1", "p0_7"):
-        notes = " ".join(out["specs"][name]["notes"])
-        check(f"the {name} notes explain the two are different launches",
-              "not a disagreement" in notes or "does not contradict" in notes,
-              notes)
+    ok = reports.get("fill_ok", {}).get("specs", {}).get("p0_7")
+    check("p0_7 answered for fill_ok", ok is not None, str(reports.get(
+        "fill_ok")))
+    if ok is not None:
+        check("p0_7 passes the whole fill_ok family",
+              ok["verdict"] == "PASS", str(ok))
+        notes = " ".join(ok["notes"])
+        check("and says how many launches it covered",
+              "covered 7 launches" in notes, notes)
+
+    bug = reports.get("fill_bug", {}).get("specs", {}).get("p0_7")
+    check("p0_7 answered for fill_bug", bug is not None,
+          str(reports.get("fill_bug")))
+    if bug is not None:
+        check("p0_7 declines the buggy family",
+              bug["verdict"] == "UNDECIDED", str(bug))
+        notes = " ".join(bug["notes"])
+        check("and names the launch it could not bound",
+              "launch n=1" in notes, notes)
+        check("and the buffer that launch would run past",
+              "4-byte buffer" in notes, notes)
+        # The two specs now cover the same set, so they must point at the
+        # same launch rather than at different ones.
+        p1 = " ".join(reports["fill_bug"]["specs"]["p0_1"]["notes"])
+        check("p0_1 fails on the same launch",
+              reports["fill_bug"]["specs"]["p0_1"]["verdict"] == "FAIL"
+              and "n=1:" in p1, p1)
 
 
 def test_range_spec_divides_from_p0_1() -> None:
@@ -2519,6 +2591,7 @@ def main() -> int:
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
     test_p0_7_declines_with_a_reason()
+    test_p0_7_covers_every_family_member()
     test_ci_lean_snippets_are_current()
     test_expcnt()
     test_families_measured()

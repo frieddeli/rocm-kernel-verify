@@ -529,17 +529,26 @@ def emit(kir: dict, case: dict, module: str = "Case",
     if want6:
         lines.append("#print axioms p0_6_lane_write_safe")
     if want7:
-        # P0-7 reasons about every work item the launch admits, so it
-        # needs a certificate rather than one context. `range_cert` builds
-        # one; Lean alone decides whether it holds.
+        # P0-7 reasons about every work item a launch admits, so it needs
+        # a certificate rather than one context. A case file with a family
+        # declares several launches, and the verdict has to cover each of
+        # them, so each gets its own certificate. `range_cert` builds
+        # them; Lean alone decides whether they hold.
         try:
-            got = range_cert.from_case(kir, case)
+            if members:
+                entries = range_cert.from_family(kir, case, members)
+                inits = [_init(kir, e["case"]) for e in entries]
+                body = range_cert.emit_family(entries, inits)
+            else:
+                got = range_cert.from_case(kir, case)
+                body = range_cert.emit(got["cert"], got["sym"],
+                                       got["sizes"])
         except range_cert.Declined as why:
             raise EmitError(
                 f"cannot emit spec p0_7: the range analysis refused this "
                 f"kernel: {why}") from why
         lines.append("")
-        lines.append(range_cert.emit(got["cert"], got["sym"], got["sizes"]))
+        lines.append(body)
 
     lines += ["", f"end RKV.{module}", ""]
     return "\n".join(lines)

@@ -511,7 +511,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.17. Seven specs, ten worked examples, three wait-counter
+Version 0.18. Seven specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and ninety-three
 theorems in the Lean kernel. Every spec on the roadmap is built, a case
 file may ask about a declared set of launches rather than one, and P0-6
@@ -732,11 +732,22 @@ Not done, in order:
    counterexample**: it says the analysis could not bound every access,
    so the verdict is UNDECIDED, and P0-1 is what returns a real one.
 
-   A certificate covers **one launch**: that grid, that block, those
-   argument values. On a case file with a `family` block, P0-1 may fail
-   on a member P0-7 never looked at, so a P0-7 PASS can sit beside a
-   P0-1 FAIL on one kernel without contradicting it. Each verdict names
-   the launch it covers, and both say the other decided a different one.
+   **It covers every launch a case file declares.** A `family` block
+   declares several, and each gets its own certificate, its own guards
+   and its own kernel with that member's argument values. A member the
+   analysis cannot bound declines the whole spec and names it, because a
+   verdict over a declared set means every member of it.
+
+   On the family pair that separates the two kernels exactly:
+
+   | | P0-1 | P0-7 |
+   |---|---|---|
+   | `fill_ok`, `i < n` | PASS, 7 launches | PASS, 7 launches |
+   | `fill_bug`, `i <= n` | FAIL at n=1 | UNDECIDED at n=1 |
+
+   Both point at the same launch and the same store. `fill_bug` is
+   bounded only at n=64 and n=128, the exact multiples of the block size
+   where the index never reaches the limit and the bug is invisible.
    `docs/specs.md` has the full section.
 
    That is why both width conditions are stated against the sign bit

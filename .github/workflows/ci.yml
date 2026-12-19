@@ -914,5 +914,35 @@ jobs:
           print("p0_7 declines with a reason, and blocks nothing")
           PY
 
+      - name: P0-7 must cover every launch a family declares
+        run: |
+          set -e
+          python3 rkv.py build
+          for c in fill_ok fill_bug; do
+            python3 rkv.py check --case examples/family/$c.case.json \
+              --json > /tmp/$c.json || true
+          done
+          python3 - <<'PY'
+          import json
+          import pathlib
+          ok = json.loads(pathlib.Path("/tmp/fill_ok.json").read_text())
+          bug = json.loads(pathlib.Path("/tmp/fill_bug.json").read_text())
+          # A family declares several launches and P0-7 answers for each,
+          # so it covers the same set P0-1 does and the two must agree.
+          got = ok["specs"]["p0_7"]
+          assert got["verdict"] == "PASS", got
+          assert "covered 7 launches" in " ".join(got["notes"]), got
+          got = bug["specs"]["p0_7"]
+          notes = " ".join(got["notes"])
+          assert got["verdict"] == "UNDECIDED", got
+          assert "launch n=1" in notes, notes
+          assert "4-byte buffer" in notes, notes
+          # P0-1 must fail on the same launch, not a different one.
+          p1 = bug["specs"]["p0_1"]
+          assert p1["verdict"] == "FAIL", p1
+          assert "n=1:" in " ".join(p1["notes"]), p1
+          print("p0_7 covers the family, and agrees with p0_1")
+          PY
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

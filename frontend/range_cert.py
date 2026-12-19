@@ -638,3 +638,137 @@ def unbounded_access(kir, cert, sizes):
                 return (f"{where}: reaches byte {iv[1] + bytes_} of a "
                         f"{sizes[t]}-byte buffer")
     return None
+
+
+def from_family(kir, case, members):
+    """One certificate per launch the case file declares.
+
+    A family's members are the launches the verdict must cover, so P0-7
+    has to answer for each of them, not only for the base launch. Any
+    member the analysis cannot bound declines the whole spec, naming that
+    member: a verdict over a declared set means every member, and a
+    certificate for six of seven would claim more than was checked.
+    """
+    out = []
+    for m in members:
+        sub = dict(case)
+        sub["values"] = m["values"]
+        sub["buffers"] = m["buffers"]
+        sub["launch"] = m["launch"]
+        try:
+            got = from_case(kir, sub)
+        except Declined as why:
+            raise Declined(f"launch {m['label']}: {why}") from why
+        got["label"] = m["label"]
+        got["case"] = sub
+        out.append(got)
+    return out
+
+
+def _join_and(names, indent="    ", width=76):
+    """Lay a conjunction out, wrapping before the operator."""
+    out = []
+    line = indent + names[0]
+    for name in names[1:]:
+        if len(line) + 4 + len(name) > width:
+            out.append(line)
+            line = indent + "  && " + name
+        else:
+            line += " && " + name
+    out.append(line)
+    return "\n".join(out)
+
+
+def emit_family(entries, inits, kernel="kernel"):
+    """Write one certificate per member, and what each one proves.
+
+    Each member's claim is conditional on its own check, so the file
+    compiles whatever the checks say and `#eval verdict7` reports whether
+    every one of them came out true.
+    """
+    lines = []
+    for i, (got, init) in enumerate(zip(entries, inits)):
+        cert = got["cert"]
+        w = cert["width"]
+        lines += [
+            f"/-- Launch {got['label']}: the kernel as this member",
+            "    starts it. -/",
+            f"def rangeKernel_{i} : Kernel :=",
+            f"  {{ {kernel} with init := #[{init}] }}",
+            "",
+            f"/-- Launch {got['label']}: one claim per register per block."
+            " -/",
+            f"def rangeEnvs_{i} : Envs :=",
+            "  #[" + ",\n    ".join(_env(e) for e in cert["envs"]) + "]",
+            "",
+            f"def rangeBufs_{i} : BufEnv :=",
+            "  #[" + _wrap([f"some {t}" for t in cert["bufs"]],
+                           "      ") + "]",
+            "",
+            f"def rangeGuards_{i} : GuardTab :=",
+            "  #[" + ",\n    ".join(
+                "[" + _wrap([_guard(g) for g in gs], "       ") + "]"
+                for gs in cert["guards"]) + "]",
+            "",
+            f"def rangeSym_{i} : SymBounds :=",
+            f"  {_sym_bounds(got['sym'])}",
+            "",
+            f"def rangeSizes_{i} : BufSizes :=",
+            "  #[" + ", ".join(str(n) for n in got["sizes"]) + "]",
+            "",
+            f"def verdict7_{i} : Bool :=",
+            f"  checkInit rangeKernel_{i}",
+            f"      (rangeEnvs_{i}.at rangeKernel_{i}.entry) rangeBufs_{i}",
+            f"    && checkKernelAt rangeKernel_{i} rangeSym_{i}"
+            f" rangeEnvs_{i}",
+            f"         rangeGuards_{i} rangeBufs_{i} rangeSizes_{i} {w}",
+            "",
+            f"/-- Launch {got['label']}: every access, for every work item"
+            " this",
+            "    launch admits, is inside a buffer. -/",
+            f"theorem p0_7_member_{i} (h : verdict7_{i} = true) :",
+            f"    ∀ (c : Ctx), c.within rangeSym_{i} → ∀ fuel evs,",
+            f"      run rangeKernel_{i} c fuel = Except.ok evs →",
+            "      ∀ i, i < evs.size →",
+            f"        checkEvent rangeKernel_{i} rangeSizes_{i} c evs[i]!",
+            "          = Except.ok () := by",
+            f"  simp only [verdict7_{i}, Bool.and_eq_true] at h",
+            f"  exact rangeSoundAt (es := rangeEnvs_{i})",
+            f"    (gt := rangeGuards_{i}) (b := rangeBufs_{i})"
+            f" (width := {w})",
+            "    (envsWidthOk_sound (by native_decide)) h.1 h.2",
+            "",
+        ]
+    n = len(entries)
+    lines += [
+        "/-- True when every member's certificate holds. A false names no",
+        "    member: the frontend declines before writing this file when a",
+        "    member cannot be bounded, so a false here means the check and",
+        "    the analysis disagree. -/",
+        "def verdict7 : Bool :=",
+        _join_and([f"verdict7_{i}" for i in range(n)]),
+        "",
+        "/-- What this file proves, one implication per launch. Each is",
+        "    conditional on that launch's own check, which is why the file",
+        "    compiles whatever the checks say. -/",
+        "theorem p0_7_accesses_in_bounds_by_range :",
+    ]
+    for i in range(n):
+        head = "    " if i == 0 else "  ∧ "
+        lines += [
+            f"{head}(verdict7_{i} = true →",
+            f"      ∀ (c : Ctx), c.within rangeSym_{i} → ∀ fuel evs,",
+            f"        run rangeKernel_{i} c fuel = Except.ok evs →",
+            "        ∀ i, i < evs.size →",
+            f"          checkEvent rangeKernel_{i} rangeSizes_{i} c evs[i]!",
+            "            = Except.ok ())",
+        ]
+    lines += [
+        "    :=",
+        "  ⟨" + _wrap([f"p0_7_member_{i}" for i in range(n)], "   ") + "⟩",
+        "",
+        '#eval IO.println ("RKV p0_7 " ++ rangeBriefOf verdict7)',
+        "#print axioms p0_7_accesses_in_bounds_by_range",
+        "",
+    ]
+    return "\n".join(lines)

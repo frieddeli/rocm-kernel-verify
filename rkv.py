@@ -162,7 +162,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -303,7 +303,7 @@ SPEC_TITLE = {
     "p0_4": "P0-4 LDS accesses are ordered by a barrier",
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
-    "p0_7": "P0-7 in bounds for every work item of one launch",
+    "p0_7": "P0-7 in bounds for every work item of each launch",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -378,7 +378,7 @@ def _classify_range(thm: str, ax: list[str] | None,
     return PASS, [
         "trust base: the evaluator decided the certificate, and the Lean "
         "kernel proved it sufficient",
-        "covers every work item the launch admits, not one input"]
+        "covers every work item each launch admits, not one input"]
 
 
 def _classify_spec(out: str, spec: str, briefs: dict[str, str],
@@ -532,49 +532,12 @@ def _check_ir(case: dict, case_path: pathlib.Path, args,
         shown = ", ".join(labels[:8])
         if len(labels) > 8:
             shown += f", and {len(labels) - 8} more"
-        for name, spec in per.items():
-            if name == "p0_7":
-                # The family members are decided inside the Lean, one
-                # launch at a time. P0-7 is not: its certificate is built
-                # for the launch the case file states, and says nothing
-                # about the others. Saying it covered seven launches
-                # would claim more than was checked.
-                base = case.get("launch", {})
-                vals = ", ".join(f"{k}={v}" for k, v in
-                                 sorted((case.get("values") or {}).items()))
-                spec["notes"].append(
-                    f"covers ONE launch only: grid {base.get('grid')}, "
-                    f"block {base.get('block')}"
-                    + (f", {vals}" if vals else ""))
-                spec["notes"].append(
-                    "the family's other launches are NOT covered; each "
-                    "needs its own certificate")
-                continue
+        for spec in per.values():
             spec["notes"].append(
                 f"covered {len(labels)} launches: {shown}")
             spec["notes"].append(
                 "a declared set, not a range: nothing is claimed for a "
                 "launch outside it")
-    # A PASS beside a FAIL on one kernel reads as a contradiction and is
-    # not one: the two specs decided different launches. Say so, on both,
-    # rather than leaving the reader to work it out.
-    if per.get("p0_7", {}).get("verdict") == PASS:
-        clashing = [n for n, v in per.items()
-                    if n != "p0_7" and v["verdict"] == FAIL]
-        if clashing:
-            base = case.get("launch", {})
-            vals = ", ".join(f"{k}={v}" for k, v in
-                             sorted((case.get("values") or {}).items()))
-            where = (f"grid {base.get('grid')}, block {base.get('block')}"
-                     + (f", {vals}" if vals else ""))
-            per["p0_7"]["notes"].append(
-                f"{', '.join(sorted(clashing))} failed on a DIFFERENT "
-                f"launch; this PASS is about {where} and does not "
-                f"contradict it")
-            for name in clashing:
-                per[name]["notes"].append(
-                    f"p0_7 passed, on one launch only ({where}); that is "
-                    f"not a disagreement with this counterexample")
     return per
 
 
