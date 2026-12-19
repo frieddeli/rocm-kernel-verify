@@ -512,7 +512,7 @@ the right finding.
 ## Status and roadmap
 
 Version 0.10. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and twelve theorems in the Lean
+a host capture through nine entry points, and twenty-six theorems in the Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
 conflict for every stored value the frontend can translate.
@@ -561,9 +561,29 @@ Not done, in order:
    symbolic, relating nothing to anything.
 
    That second half is the relational argument this entry named first, and
-   it is untouched. The first half also still has to cross from a Python
-   probe to a Lean verdict, which means arguing every transfer function and
-   the edge refinement sound there. The two accesses that do not bound at
+   it is untouched.
+
+   **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
+   the proof core: a transfer function per operation, each with the theorem
+   that makes it sound against the KIR's own semantics, and each refusing
+   the cases where its bound would not hold. Twenty-six hand-written
+   theorems now pass the axiom audit, up from twelve.
+
+   The refusals are the substance, since an under-approximation is the one
+   error this tool must never make. A 32-bit add whose sum reaches 2^32 is
+   refused, because it really wraps to zero and no interval over the
+   naturals holds a value below its own operands. A `gep` whose index
+   reaches its sign bit is refused, because `sx` reads such an index as a
+   value near 2^64. Both cases are paired in the suite with the evaluation
+   that shows the refusal is needed rather than cautious.
+
+   Soundness is enforced by Lean, not by the tests: weakening `ivAdd` to
+   accept a wrapping sum makes the module fail to build, because the
+   theorem is stated against `evalBin` itself.
+
+   What is still missing is the checker that applies these to a whole
+   kernel, and the induction over an execution that turns a checked
+   certificate into a verdict. The two accesses that do not bound at
    all are the loop-carried matrix loads. See `docs/probes/` for the probe
    and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.

@@ -602,5 +602,34 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A transfer function must refuse what it cannot bound
+        run: |
+          set -e
+          python3 rkv.py build
+          cat > /tmp/core.lean <<'LEAN'
+          import RKV.Spec.Range
+          open RKV
+          #eval ivAdd 32 (some (0, 4294967295)) (some (0, 1))
+          #eval (evalBin .add 32 (BitVec.ofNat 64 4294967295) (BitVec.ofNat 64 1)).toNat
+          #eval ivGep 32 4 0 (some (0, 0)) (some (0, 2147483648))
+          #eval (sx 32 (BitVec.ofNat 64 2147483648)).toNat
+          LEAN
+          LEAN_PATH=lean/.build lean /tmp/core.lean > /tmp/core.out
+          cat /tmp/core.out
+          python3 - <<'PY'
+          import pathlib
+          got = [l.strip() for l in
+                 pathlib.Path("/tmp/core.out").read_text().splitlines()
+                 if l.strip()]
+          # The KIR's arithmetic wraps, so a transfer function that did not
+          # refuse these would be the unsound PASS this tool must never
+          # give. Each refusal is paired with what the value really does.
+          assert got[0] == "none", got
+          assert got[1] == "0", got            # the sum wraps to zero
+          assert got[2] == "none", got
+          assert got[3] == "18446744071562067968", got  # sx goes near 2^64
+          print("the wrapping and sign-extended cases are refused")
+          PY
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

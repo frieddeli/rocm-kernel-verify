@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.10.2 — 2026-12-19
+
+### Added, P0-7's proof core in Lean
+The range analysis has started crossing from a Python probe into Lean.
+`lean/RKV/Spec/Range.lean` holds a transfer function per operation, each
+with the theorem that makes it sound against the KIR's own semantics. The
+audit now passes 26 hand-written theorems, up from 12.
+
+The refusals are the substance, because an under-approximation is the one
+error this tool must never make, and the KIR's arithmetic wraps:
+
+- `evalBin` truncates to `w` bits, so a bound proved against 2^64 says
+  nothing. A 32-bit add whose sum reaches 2^32 is refused. It really wraps
+  to zero, and no interval over the naturals holds a value below its own
+  operands.
+- A width past 64 is refused too. `zx` is the identity there, so the result
+  still wraps at 2^64 and a bound below 2^w proves nothing.
+- `gep` sign-extends its index. An index reaching its sign bit is refused,
+  because `sx` reads it as a value near 2^64. Taking 2^31 as an index and a
+  scale of 4 really gives 18446744065119617024.
+
+Each refusal is paired in the suite with the evaluation showing it is
+needed rather than cautious. Soundness is enforced by Lean itself, not by
+the tests: weakening `ivAdd` to accept a wrapping sum makes the module fail
+to build, since the theorem is stated against `evalBin`.
+
+Proved, with no axiom beyond Lean's own: `wmask_toNat`, `zx_id`, `sx_id`,
+`ivAdd_sound`, `ivMul_sound`, `ivConst_sound`, `ivMeet_sound`,
+`ivJoin_sound_left`, `ivJoin_sound_right`, `ivLtRefine_sound`,
+`ivGep_sound`, `ivOpd_sound`, `Iv.holds_none`, `toNat_lt`.
+
+Still missing, and this is not a verdict yet: the checker that applies
+these to a whole kernel, and the induction over an execution that turns a
+checked certificate into a verdict. The certificate design is why this is
+tractable at all. Verifying an abstract interpreter means proving a
+fixpoint correct; checking its output is one local test per step, which is
+what these theorems discharge.
+
+### Counts
+- 450 tests, up from 435.
+- CI is 33 steps, up from 32.
+
 ## 0.10.1 — 2026-12-19
 
 ### Fixed, the range probe's write-up named the wrong cause

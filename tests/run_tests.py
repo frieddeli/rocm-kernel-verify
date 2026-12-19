@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import os
 import pathlib
 import shutil
 import subprocess
@@ -311,7 +312,11 @@ def test_docs() -> None:
     main_doc = (ROOT / "README.md").read_text()
     words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
              6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
-             11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen"}
+             11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen",
+             15: "fifteen", 16: "sixteen", 17: "seventeen",
+             18: "eighteen", 19: "nineteen", 20: "twenty",
+             24: "twenty-four", 25: "twenty-five", 26: "twenty-six",
+             27: "twenty-seven", 28: "twenty-eight"}
     n_ex = len([d for d in (ROOT / "examples").iterdir() if d.is_dir()])
     check(f"the README says {words[n_ex]} worked examples",
           f"{words[n_ex]} worked examples" in main_doc,
@@ -1140,6 +1145,79 @@ def test_probe_range() -> None:
           f"{got['fill_ok'][1]} vs {got['fill_bug'][1]}")
 
 
+def test_range_core() -> None:
+    """P0-7's proof core: the transfer functions and their refusals.
+
+    An over-approximation is sound and an under-approximation is not, so
+    the interesting cases are the ones each transfer function refuses. A
+    bound that silently survived a wrap, or read a sign-extended index as
+    small, would be exactly the unsound PASS this tool must never give.
+    Each refusal below is paired with the evaluation that shows why it is
+    needed.
+    """
+    mod = ROOT / "lean/RKV/Spec/Range.lean"
+    check("the proof core is kept", mod.exists(), str(mod))
+
+    probe = "\n".join([
+        "import RKV.Spec.Range",
+        "open RKV",
+        "#eval ivAdd 32 (some (0, 100)) (some (0, 200))",
+        "#eval ivAdd 32 (some (0, 4294967295)) (some (0, 1))",
+        "#eval (evalBin .add 32 (BitVec.ofNat 64 4294967295)"
+        " (BitVec.ofNat 64 1)).toNat",
+        "#eval ivAdd 128 (some (0, 1)) (some (0, 1))",
+        "#eval ivAdd 0 (some (0, 1)) (some (0, 1))",
+        "#eval ivMul 32 (some (0, 65536)) (some (0, 65536))",
+        "#eval ivMul 32 (some (0, 1000)) (some (0, 1000))",
+        "#eval ivGep 32 4 0 (some (0, 0)) (some (0, 1023))",
+        "#eval ivGep 32 4 0 (some (0, 0)) (some (0, 2147483648))",
+        "#eval (sx 32 (BitVec.ofNat 64 2147483648)).toNat",
+        "#eval ivGep 32 18446744073709551615 0 (some (0, 0))"
+        " (some (0, 1023))",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "probe.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(ROOT / "lean/.build")
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+        check("the proof core loads", out.returncode == 0,
+              (out.stdout + out.stderr)[-400:])
+        if out.returncode != 0:
+            return
+        got = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+
+    want = [
+        # A sum that fits is bounded.
+        ("a 32-bit sum inside the width is bounded", "some (0, 300)"),
+        # A sum that reaches 2^32 must be refused...
+        ("a 32-bit sum that would wrap is refused", "none"),
+        # ...because it really wraps to zero, and no interval over the
+        # naturals holds a value smaller than its own operands.
+        ("that sum really wraps to zero", "0"),
+        # A width past 64 cannot be saved by truncation, so it is refused.
+        ("a width past 64 is refused", "none"),
+        ("a zero width is refused", "none"),
+        ("a 32-bit product that would wrap is refused", "none"),
+        ("a 32-bit product inside the width is bounded", "some (0, 1000000)"),
+        ("an index below the sign bit gives a bounded gep", "some (0, 4092)"),
+        # The sign bit is the subtle one: `sx` reads such an index as a
+        # value near 2^64, so a small interval would be badly unsound.
+        ("an index reaching the sign bit is refused", "none"),
+        ("that index really sign-extends to near 2^64",
+         "18446744071562067968"),
+        ("a scale that would wrap the total is refused", "none"),
+    ]
+    check("the proof core answered every case", len(got) == len(want),
+          f"{len(got)} answers, {len(want)} cases: {got}")
+    if len(got) != len(want):
+        return
+    for (name, expect), actual in zip(want, got):
+        check(name, actual == expect, f"got {actual!r}, want {expect!r}")
+
+
 def test_expcnt() -> None:
     print("expcnt is refused, not read as a wait for nothing")
     # expcnt orders a write's DATA register against reuse. That is not the
@@ -1334,9 +1412,14 @@ def test_audit() -> None:
         proofs.write_text(keep_p.replace(
             "end RKV",
             "theorem audit_probe : cap = 64 := by native_decide\n\nend RKV"))
+        # Anchor on the end of the list, and insist the patch landed. A
+        # `str.replace` that matches nothing fails open: the probe theorem
+        # would never reach CLASS_A and the audit would pass, which looks
+        # like the gate working when it is the test that broke.
+        anchor = '    "RKV.toNat_lt",\n]'
+        assert keep_t.count(anchor) == 1, "CLASS_A's end moved"
         tool.write_text(keep_t.replace(
-            '    "RKV.bumpReg_wf",\n]',
-            '    "RKV.bumpReg_wf",\n    "RKV.audit_probe",\n]'))
+            anchor, '    "RKV.toNat_lt",\n    "RKV.audit_probe",\n]', 1))
         bad = rkv("audit")
         check("the audit fails on a native_decide theorem",
               bad.returncode != 0, (bad.stdout + bad.stderr)[-300:])
@@ -1853,6 +1936,7 @@ def main() -> int:
     test_graph_runs()
     test_probe()
     test_probe_range()
+    test_range_core()
     test_expcnt()
     test_families_measured()
     if not a.fast:

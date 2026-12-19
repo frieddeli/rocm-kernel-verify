@@ -633,3 +633,51 @@ it, on every one.
 The suite and CI run both measurements. The day a range of launches does
 separate the pair, the roadmap is out of date and the tests will say so.
 
+## 0.10.2 — P0-7's proof core, and what the KIR's own arithmetic demands
+
+The range analysis started crossing from the Python probe into Lean. What
+the crossing actually costs turned out to be the interesting part, and it is
+not the analysis: it is that the KIR's arithmetic wraps and the probe's does
+not.
+
+`evalBin` truncates to `w` bits with `zx`. A bound proved against 2^64
+therefore says nothing about a 32-bit add. The first version of `ivAdd` was
+written against 2^64 and had to be rewritten the moment `evalBin` was read
+properly. A second gap followed: `w > 64` also has to be refused, since `zx`
+is the identity there and the result still wraps at 2^64.
+
+`gep` is worse, and this is the one that would have been a silent disaster.
+It sign-extends its index with `sx`. An index whose interval reaches the
+sign bit is read as a value near 2^64: taking 2^31 with a scale of 4 really
+gives 18446744065119617024. A transfer function that read that index as
+small would report a tiny offset for an access near the top of the address
+space. It is refused, and the suite pairs the refusal with the evaluation.
+
+Three masking lemmas carry all of it: `wmask_toNat`, `zx_id` and `sx_id`.
+Each says truncation or sign extension changes nothing for a value that
+already fits, which is what lets a transfer function prove its bound before
+the operation and keep it after.
+
+The audit now passes 26 hand-written theorems, up from 12, with no axiom
+beyond Lean's own.
+
+Worth recording: the soundness guard here is Lean, not the tests.
+Weakening `ivAdd` to accept a wrapping sum makes the module fail to build,
+because the theorem is stated against `evalBin` itself. That was checked by
+doing it, and the build failed at the `split` with no `if` left to split.
+
+Two of my own guards fired during this work. The released-tag guard caught
+the proof core being filed under 0.10.1, which was already published; it
+was split into 0.10.2 and 0.10.1 restored byte for byte. And the audit's
+negative test went green when it should have failed: it patches CLASS_A by
+`str.replace` on a line I had changed, so the injection silently did
+nothing. A `replace` that matches nothing fails open, which looks exactly
+like the gate working. It now anchors on the list's end and asserts the
+patch landed.
+
+Still not a verdict. What remains is the checker that applies these to a
+whole kernel and the induction over an execution. The certificate design is
+why that is tractable: verifying an abstract interpreter means proving a
+fixpoint correct, while checking its output is one local test per step,
+which is what these theorems discharge.
+

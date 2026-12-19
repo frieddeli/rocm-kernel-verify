@@ -47,6 +47,7 @@ BUILD_DIR = LEAN_DIR / ".build"
 MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
            "RKV/Spec/Race.lean", "RKV/Spec/Family.lean",
+           "RKV/Spec/Range.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
@@ -66,9 +67,25 @@ CLASS_A = [
     "RKV.bumpIf_le",
     "RKV.bumpReg_isClear",
     "RKV.bumpReg_wf",
+    # P0-7's proof core: each transfer function with the lemma that makes
+    # it sound against the KIR's own wrapping semantics.
+    "RKV.wmask_toNat",
+    "RKV.zx_id",
+    "RKV.sx_id",
+    "RKV.ivAdd_sound",
+    "RKV.ivMul_sound",
+    "RKV.ivConst_sound",
+    "RKV.ivMeet_sound",
+    "RKV.ivJoin_sound_left",
+    "RKV.ivJoin_sound_right",
+    "RKV.ivLtRefine_sound",
+    "RKV.ivGep_sound",
+    "RKV.ivOpd_sound",
+    "RKV.Iv.holds_none",
+    "RKV.toNat_lt",
 ]
 
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -496,7 +513,7 @@ def cmd_audit(args) -> int:
     if cmd_build(args) != 0:
         print(f"{ERROR}: the Lean library did not build", file=sys.stderr)
         return 1
-    lines = ["import RKV.WirProofs"]
+    lines = ["import RKV.WirProofs", "import RKV.Spec.Range"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
