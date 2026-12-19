@@ -511,8 +511,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.13. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and eighty-four theorems in the
+Version 0.15. Six specs, ten worked examples, three wait-counter families,
+a host capture through nine entry points, and ninety-three theorems in the
 Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
@@ -692,6 +692,37 @@ Not done, in order:
    the default: clang emits `icmp slt` for a plain `int` index, and across
    this repository's examples the IR holds 44 `slt` and no `ult`. An
    unsigned-only guard would never have fired on a real kernel.
+
+   **The limit is a register, not a literal.** A kernel guards its indices
+   against its own arguments, so `if (i < n)` compares a register against
+   a register, and every `icmp slt` in this repository's examples does. A
+   guard may name that register, and the certificate must pin it to
+   exactly one value; otherwise the comparison would be against whatever
+   it happened to hold. `lean/RKV/Examples/ArgFits.lean` is the worked
+   case, with the unpinned register beside it, refused.
+
+   **It runs on a kernel this repository compiled.**
+   `examples/family/fill_ok.hip` is two lines of HIP. Clang turns the
+   index into a shift, an add, a signed compare against the argument `n`,
+   a sign extension and a `getelementptr`, which is why `transfer` covers
+   a subtraction, a bitwise and, or, a left shift, a right shift, the four
+   minimum and maximum operations and the three casts, each with its
+   soundness theorem. `lean/RKV/Examples/FillOk.lean` carries the
+   frontend's own KIR for that file, register numbering and all, and
+   `checkKernelAt` accepts its certificate: every access the kernel can
+   perform, for every work item two blocks of 64 admit, is inside `out`.
+
+   `frontend/range_cert.py` builds that certificate from the KIR and the
+   launch. **Lean alone decides whether it holds.** The emitter only
+   proposes, so a mistake in it cannot become a wrong PASS: a proposal
+   Lean rejects reads as the analysis declining to answer. A `false` from
+   P0-7 is never a counterexample. Finding a real out-of-bounds access is
+   P0-1's job, which runs the kernel.
+
+   The same kernel with `i <= n` instead of `i < n` compiles to `icmp
+   sgt` with the branch inverted, which this checker does not read as a
+   guard, so P0-7 refuses rather than answering. That refusal is the
+   discipline, not a gap: the off-by-one is P0-1's to find.
 
    That is why both width conditions are stated against the sign bit
    rather than the width. A value at or above `2 ^ (w - 1)` is negative to

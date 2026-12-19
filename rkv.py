@@ -51,6 +51,8 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
     "RKV/Examples/RangeFits.lean",
     "RKV/Examples/GuardFits.lean",
     "RKV/Examples/ChainFits.lean",
+    "RKV/Examples/ArgFits.lean",
+    "RKV/Examples/FillOk.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
@@ -140,6 +142,17 @@ CLASS_A = [
     "RKV.runBlock_at",
     "RKV.runFuel_at",
     "RKV.rangeSoundAt",
+    # 0.15.0: the rest of the address arithmetic, each bound with its own
+    # soundness theorem, plus the width side-condition as a check.
+    "RKV.zx_le",
+    "RKV.ivAnd_sound",
+    "RKV.ivOr_sound",
+    "RKV.ivShl_sound",
+    "RKV.ivLshr_sound",
+    "RKV.ivSub_sound",
+    "RKV.ivMinMax_sound",
+    "RKV.ivCast_sound",
+    "RKV.envsWidthOk_sound",
     "RKV.runStepList_append",
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
@@ -149,7 +162,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.13.0"
+VERSION = "0.15.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

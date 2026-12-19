@@ -1,0 +1,544 @@
+"""Build a range certificate for a kernel, for P0-7 to check.
+
+The Lean checker `checkKernelAt` takes a certificate and says whether it
+holds. Nothing produced one, so P0-7 could not be asked about a real
+kernel. This module produces one.
+
+The division of labour matters. This module only *proposes* a
+certificate. Lean alone decides whether it holds, by `native_decide` on
+`checkKernelAt`. So a mistake here cannot turn into a wrong PASS: a
+proposal Lean rejects reads as UNDECIDED, which is the analysis declining
+to answer. A `false` from P0-7 is never a counterexample. Finding a real
+out-of-bounds access is P0-1's job, which runs the kernel.
+
+The analysis is a forward interval walk over the blocks. KIR is in static
+single assignment form, so applying a block's steps in order gives one
+environment that is correct for every step at once, which is the shape
+`checkStepFull` wants.
+"""
+
+TOP = None
+MAX64 = 1 << 64
+
+
+def _meet(a, b):
+    """The tighter of two claims."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return (max(a[0], b[0]), min(a[1], b[1]))
+
+
+def _join(a, b):
+    """The looser of two claims, for a block with several entries."""
+    if a is None or b is None:
+        return None
+    return (min(a[0], b[0]), max(a[1], b[1]))
+
+
+def _add(w, a, b):
+    if a is None or b is None:
+        return None
+    if not (0 < w <= 64) or a[1] + b[1] >= (1 << w):
+        return None
+    return (a[0] + b[0], a[1] + b[1])
+
+
+def _mul(w, a, b):
+    if a is None or b is None:
+        return None
+    if not (0 < w <= 64) or a[1] * b[1] >= (1 << w):
+        return None
+    return (a[0] * b[0], a[1] * b[1])
+
+
+def _sub(a, b):
+    if a is None or b is None or b[1] > a[0]:
+        return None
+    return (0, a[1])
+
+
+def _and(a, b):
+    if a is None and b is None:
+        return None
+    if a is None:
+        return (0, b[1])
+    if b is None:
+        return (0, a[1])
+    return (0, min(a[1], b[1]))
+
+
+def _or(a, b):
+    if a is None or b is None:
+        return None
+    return (0, a[1] + b[1])
+
+
+def _shl(a, b):
+    if a is None or b is None:
+        return None
+    if b[1] >= 64 or a[1] * (1 << b[1]) >= MAX64:
+        return None
+    return (0, a[1] * (1 << b[1]))
+
+
+def _lshr(a, b):
+    """A right shift never raises a value, so the bound stands.
+
+    It does not divide the bound by a constant shift amount: the shift
+    amount is itself truncated to the operation's width, so a claim of
+    "shift by `k`" does not mean the hardware shifts by `k`.
+    """
+    if a is None:
+        return None
+    return (0, a[1])
+
+
+def _minmax(a, b):
+    if a is None or b is None:
+        return None
+    return (0, max(a[1], b[1]))
+
+
+def _cast(kind, frm, a):
+    if a is None:
+        return None
+    if kind in ("zext", "trunc"):
+        return (0, a[1])
+    if kind == "sext":
+        if frm > 0 and a[1] < (1 << (frm - 1)):
+            return (0, a[1])
+    return None
+
+
+def _gep(base, idx, scale, off):
+    if base is None or idx is None:
+        return None
+    return (base[0] + idx[0] * scale + off,
+            base[1] + idx[1] * scale + off)
+
+
+_BIN = {
+    "add": lambda w, a, b: _add(w, a, b),
+    "mul": lambda w, a, b: _mul(w, a, b),
+    "sub": lambda w, a, b: _sub(a, b),
+    "and": lambda w, a, b: _and(a, b),
+    "or": lambda w, a, b: _or(a, b),
+    "shl": lambda w, a, b: _shl(a, b),
+    "lshr": lambda w, a, b: _lshr(a, b),
+    "smin": lambda w, a, b: _minmax(a, b),
+    "smax": lambda w, a, b: _minmax(a, b),
+    "umin": lambda w, a, b: _minmax(a, b),
+    "umax": lambda w, a, b: _minmax(a, b),
+}
+
+_SYMBOUND = {"bx": "gx", "by": "gy", "bz": "gz",
+             "tx": "lx", "ty": "ly", "tz": "lz"}
+
+
+def _opd(env, o):
+    """What a claim says about an operand."""
+    if "r" in o:
+        r = int(o["r"])
+        return env[r] if r < len(env) else None
+    return (int(o["i"]), int(o["i"]))
+
+
+def _buf_opd(bufs, o):
+    if "r" in o:
+        r = int(o["r"])
+        return bufs[r] if r < len(bufs) else None
+    return 0
+
+
+def _transfer(sym_bounds, env, s):
+    """One step's claim, mirroring Lean's `transfer`."""
+    op = s["op"]
+    if op == "sym":
+        return (0, sym_bounds[_SYMBOUND[s["sym"]]])
+    if op == "const":
+        return (0, (1 << int(s["w"])) - 1) if 0 < int(s["w"]) <= 64 else None
+    if op == "bin":
+        f = _BIN.get(s["kind"])
+        if f is None:
+            return None
+        return f(int(s["w"]), _opd(env, s["a"]), _opd(env, s["b"]))
+    if op == "cast":
+        return _cast(s["kind"], int(s["frm"]), _opd(env, s["a"]))
+    if op == "icmp":
+        return (0, 1)
+    if op == "sel":
+        return _join(_opd(env, s["a"]), _opd(env, s["b"]))
+    if op == "gep":
+        return _gep(_opd(env, s["base"]), _opd(env, s["idx"]),
+                    int(s["scale"]), int(s["off"]))
+    return None
+
+
+def _buf_transfer(bufs, s):
+    """Which buffer a step's result points into."""
+    if s["op"] == "gep":
+        return _buf_opd(bufs, s["base"])
+    if s["op"] == "sel":
+        a = _buf_opd(bufs, s["a"])
+        b = _buf_opd(bufs, s["b"])
+        return a if a == b else None
+    return 0
+
+
+def _forced_nz(nregs, flag, steps):
+    """Which flags a non-zero branch flag forces to be non-zero.
+
+    `if (a && b)` compiles to `sel(a, b, 0)` feeding one branch, so taking
+    that branch says both comparisons held, not only the register the
+    branch reads. This walks the chain backwards, as Lean's `growForced`
+    does, and must agree with it or Lean rejects the guard.
+    """
+    acc = {flag}
+    for s in reversed(steps):
+        if s.get("op") != "sel":
+            continue
+        d = int(s["dst"])
+        b = s["b"]
+        if d not in acc or "i" not in b or int(b["i"]) != 0:
+            continue
+        cc = s["c"].get("r")
+        aa = s["a"].get("r")
+        if cc is None or aa is None:
+            continue
+        if d in (cc, aa) or d >= nregs:
+            continue
+        acc.add(int(cc))
+        acc.add(int(aa))
+    return acc
+
+
+def _leaves(reg, steps):
+    """Whether no step writes the register."""
+    return all(int(s["dst"]) != reg for s in steps if "dst" in s)
+
+
+def _guards(kir, blk, env, nregs):
+    """The guards a block's branch really proves.
+
+    Only a comparison this checker can read becomes a guard: `slt` or
+    `ult` of a register against a literal or another register, whose claim
+    pins it to one value. Everything else is left out, which costs an
+    answer, never soundness.
+    """
+    term = blk["term"]
+    if term["t"] != "br" or "r" not in term["c"]:
+        return []
+    steps = blk["steps"]
+    defs = {int(s["dst"]): s for s in steps if "dst" in s}
+    forced = _forced_nz(nregs, int(term["c"]["r"]), steps)
+    out = []
+    for cond in sorted(forced):
+        d = defs.get(cond)
+        if d is None or d["op"] != "icmp" or d["kind"] not in ("slt", "ult"):
+            continue
+        if "r" not in d["a"]:
+            continue
+        reg = int(d["a"]["r"])
+        w = int(d["w"])
+        rest = steps[steps.index(d) + 1:]
+        lim_reg = None
+        if "i" in d["b"]:
+            lim = int(d["b"]["i"])
+        else:
+            lim_reg = int(d["b"]["r"])
+            pin = env[lim_reg] if lim_reg < len(env) else None
+            if pin is None or pin[0] != pin[1]:
+                continue
+            lim = pin[0]
+        hi = env[reg][1] if reg < len(env) and env[reg] is not None else None
+        # Every condition `guardOk` and `provesGuard` will ask about. A
+        # guard that fails one of them is left out rather than emitted,
+        # so Lean is never handed a certificate that cannot check.
+        if hi is None or not (0 < w <= 64) or lim <= 0:
+            continue
+        if hi >= (1 << (w - 1)) or lim >= (1 << (w - 1)):
+            continue
+        if cond >= nregs or reg >= nregs or cond == reg:
+            continue
+        if lim_reg is not None and cond == lim_reg:
+            continue
+        reads = [cond, reg] + ([lim_reg] if lim_reg is not None else [])
+        if not all(_leaves(r, rest) for r in reads):
+            continue
+        out.append({"cond": cond, "reg": reg, "w": w, "lim": lim,
+                    "limReg": lim_reg, "signed": d["kind"] == "slt"})
+    return out
+
+
+def _refine(env, guards):
+    """Tighten the claims a taken branch justifies."""
+    out = list(env)
+    for g in guards:
+        r = g["reg"]
+        if r < len(out):
+            out[r] = _meet(out[r], (0, g["lim"] - 1))
+    return out
+
+
+def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs):
+    """One environment that is true of the whole block.
+
+    `checkStepFull` checks every step against a single environment, and a
+    predecessor's edge must also fit inside it, so the environment has to
+    cover both what enters the block and what its steps produce. Static
+    single assignment makes one pass over the steps enough in the common
+    case; the loop repeats it until nothing moves, so a register that
+    enters with a value of its own still converges.
+    """
+    env = list(incoming)
+    for _ in range(nregs + 2):
+        nxt = list(incoming)
+        for ph in blk.get("phis", []):
+            d = int(ph["dst"])
+            claim = None
+            first = True
+            for arm in ph["arms"]:
+                v = _opd(env, arm[1])
+                claim = v if first else _join(claim, v)
+                first = False
+            if d < nregs:
+                nxt[d] = _join(incoming[d], claim)
+        for s in blk["steps"]:
+            if "dst" not in s:
+                continue
+            d = int(s["dst"])
+            if d < nregs:
+                nxt[d] = _join(incoming[d], _transfer(sym_bounds, nxt, s))
+        if nxt == env:
+            return env
+        env = nxt
+    return env
+
+
+def analyse(kir, sym_bounds, scalars):
+    """Walk the blocks to a fixpoint and return the certificate.
+
+    `sym_bounds` gives the largest value each launch symbol can take.
+    `scalars` gives the value of each scalar argument, by register.
+    """
+    nregs = int(kir["nregs"])
+    nblocks = len(kir["blocks"])
+
+    start = [(0, 0)] * nregs
+    bufs = [0] * nregs
+    # An LDS block is a buffer too, and its register starts pointing at it.
+    for g in kir.get("lds", []):
+        reg = int(g["reg"])
+        if reg < nregs:
+            bufs[reg] = int(g["buf"]) + 1
+    for prm in kir["params"]:
+        reg = int(prm["reg"])
+        if reg >= nregs:
+            continue
+        if prm["is_ptr"]:
+            bufs[reg] = int(prm["index"]) + 1
+        elif reg in scalars:
+            start[reg] = (scalars[reg], scalars[reg])
+
+    # Which buffer each register points into does not depend on the walk,
+    # so it is settled once, in block order.
+    for blk in kir["blocks"]:
+        for s in blk["steps"]:
+            if "dst" not in s:
+                continue
+            d = int(s["dst"])
+            if d < nregs:
+                t = _buf_transfer(bufs, s)
+                bufs[d] = t if t is not None else 0
+
+    entry = int(kir["entry"])
+    incoming = {entry: list(start)}
+    envs = [None] * nblocks
+    guards = [[] for _ in range(nblocks)]
+    work = [entry]
+    budget = 400 * max(nblocks, 1)
+    while work and budget > 0:
+        budget -= 1
+        i = work.pop()
+        blk = kir["blocks"][i]
+        env = _block_env(kir, sym_bounds, bufs, incoming[i], blk, nregs)
+        if envs[i] == env:
+            continue
+        envs[i] = env
+        guards[i] = _guards(kir, blk, env, nregs)
+        term = blk["term"]
+        edges = []
+        if term["t"] == "jmp":
+            edges.append((int(term["b"]), env))
+        elif term["t"] == "br":
+            edges.append((int(term["then"]), _refine(env, guards[i])))
+            edges.append((int(term["else"]), env))
+        for nxt, out in edges:
+            if nxt >= nblocks:
+                continue
+            prev = incoming.get(nxt)
+            merged = list(out) if prev is None else \
+                [_join(x, y) for x, y in zip(prev, out)]
+            if merged != prev:
+                incoming[nxt] = merged
+                work.append(nxt)
+
+    # A block the walk never entered is unreachable. Claim nothing about
+    # it: `checkKernelAt` still has to find its steps checkable, and a
+    # claim of nothing is what an unreachable block deserves.
+    for i in range(nblocks):
+        if envs[i] is None:
+            envs[i] = [None] * nregs
+    return {"envs": envs, "bufs": bufs, "guards": guards,
+            "width": nregs, "entry_env": start, "settled": not work}
+
+
+def _iv(v):
+    return "none" if v is None else f"some ({v[0]}, {v[1]})"
+
+
+def _wrap(parts, indent, width=76):
+    """Lay items out one per line only as far as the width needs."""
+    out = []
+    line = ""
+    for i, part in enumerate(parts):
+        piece = part + ("" if i == len(parts) - 1 else ",")
+        if line and len(indent) + len(line) + 1 + len(piece) > width:
+            out.append(indent + line)
+            line = piece
+        else:
+            line = (line + " " + piece) if line else piece
+    if line:
+        out.append(indent + line)
+    return "\n".join(out).lstrip()
+
+
+def _env(e, indent="      "):
+    return "#[" + _wrap([_iv(v) for v in e], indent) + "]"
+
+
+def _guard(g, indent="        "):
+    lim = "none" if g["limReg"] is None else f"some {g['limReg']}"
+    fields = [f"cond := {g['cond']}", f"reg := {g['reg']}",
+              f"w := {g['w']}", f"lim := {g['lim']}",
+              f"limReg := {lim}",
+              "signed := " + ("true" if g["signed"] else "false")]
+    return "{ " + _wrap(fields, indent) + " }"
+
+
+def _sym_bounds(sb):
+    fields = [f"{k} := {sb[k]}"
+              for k in ("gx", "gy", "gz", "lx", "ly", "lz")]
+    return "{ " + _wrap(fields, "    ") + " }"
+
+
+def emit(cert, sym_bounds, sizes, kernel="kernel"):
+    """Write the certificate as Lean, with the verdict that checks it.
+
+    Only `verdict7` decides anything. Lean evaluates it; this module's
+    claims are an input to that check, never a substitute for it.
+    """
+    envs = ",\n    ".join(_env(e) for e in cert["envs"])
+    guards = ",\n    ".join(
+        "[" + _wrap([_guard(g) for g in gs], "       ") + "]"
+        for gs in cert["guards"])
+    bufs = "#[" + _wrap([f"some {t}" for t in cert["bufs"]],
+                        "      ") + "]"
+    szs = "#[" + ", ".join(str(n) for n in sizes) + "]"
+    return "\n".join([
+        "/-- One interval claim per register, per block. -/",
+        "def rangeEnvs : Envs :=",
+        "  #[" + envs + "]",
+        "",
+        "/-- Which buffer each pointer register reaches. -/",
+        "def rangeBufs : BufEnv :=",
+        f"  {bufs}",
+        "",
+        "/-- The guards each branch proves, read back out of the IR. -/",
+        "def rangeGuards : GuardTab :=",
+        "  #[" + guards + "]",
+        "",
+        "/-- What the launch admits. -/",
+        "def rangeSym : SymBounds :=",
+        f"  {_sym_bounds(sym_bounds)}",
+        "",
+        "/-- The buffers, in bytes. -/",
+        f"def rangeSizes : BufSizes := {szs}",
+        "",
+        "/-- True when the certificate holds. False means the analysis",
+        "    could not bound every access, never that an access is out of",
+        "    bounds: a false reads as UNDECIDED, and finding a real",
+        "    out-of-bounds access is P0-1's job, which runs the kernel. -/",
+        "def verdict7 : Bool :=",
+        f"  checkInit {kernel} (rangeEnvs.at {kernel}.entry) rangeBufs",
+        f"    && checkKernelAt {kernel} rangeSym rangeEnvs rangeGuards",
+        f"         rangeBufs rangeSizes {cert['width']}",
+        "",
+        "/-- Every access this kernel can perform, for every work item the",
+        "    launch admits, is inside a buffer.",
+        "",
+        "    The statement is conditional on the certificate checking, so",
+        "    this file compiles either way and `#eval verdict7` carries the",
+        "    verdict. The condition is not a weakening: `rangeSoundAt` is",
+        "    hand-written and proved, and what it needs is exactly that the",
+        "    certificate holds. -/",
+        "theorem p0_7_accesses_in_bounds_by_range (h : verdict7 = true) :",
+        "    ∀ (c : Ctx), c.within rangeSym → ∀ fuel evs,",
+        f"      run {kernel} c fuel = Except.ok evs →",
+        "      ∀ i, i < evs.size →",
+        f"        checkEvent {kernel} rangeSizes c evs[i]!",
+        "          = Except.ok () := by",
+        "  simp only [verdict7, Bool.and_eq_true] at h",
+        "  exact rangeSoundAt (es := rangeEnvs) (gt := rangeGuards)",
+        f"    (b := rangeBufs) (width := {cert['width']})",
+        "    (envsWidthOk_sound (by native_decide)) h.1 h.2",
+        "",
+        "#eval verdict7",
+        f"#print axioms p0_7_accesses_in_bounds_by_range",
+        "",
+    ])
+
+
+def from_case(kir, case):
+    """The certificate for a kernel as a case file launches it.
+
+    Returns `None` when the case file does not say enough, which reads as
+    the analysis declining rather than as a fault in the kernel.
+    """
+    launch = case.get("launch") or {}
+    grid = launch.get("grid")
+    block = launch.get("block")
+    if not grid or not block or len(grid) < 3 or len(block) < 3:
+        return None
+    sym = {
+        "gx": max(int(grid[0]) - 1, 0), "gy": max(int(grid[1]) - 1, 0),
+        "gz": max(int(grid[2]) - 1, 0), "lx": max(int(block[0]) - 1, 0),
+        "ly": max(int(block[1]) - 1, 0), "lz": max(int(block[2]) - 1, 0),
+    }
+    values = case.get("values") or {}
+    scalars = {}
+    for prm in kir["params"]:
+        if prm["is_ptr"]:
+            continue
+        name = prm["name"]
+        if name not in values:
+            return None
+        scalars[int(prm["reg"])] = int(values[name])
+    buffers = case.get("buffers") or {}
+    sizes = []
+    for prm in kir["params"]:
+        if not prm["is_ptr"]:
+            sizes.append(0)
+            continue
+        b = buffers.get(prm["name"])
+        if b is None or "bytes" not in b:
+            return None
+        sizes.append(int(b["bytes"]))
+    for g in kir.get("lds", []):
+        sizes.append(int(g["bytes"]))
+    cert = analyse(kir, sym, scalars)
+    if not cert["settled"]:
+        return None
+    return {"cert": cert, "sym": sym, "sizes": sizes}

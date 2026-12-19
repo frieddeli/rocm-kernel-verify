@@ -395,6 +395,245 @@ theorem Iv.subset_sound {a b : Iv} {v : BitVec 64}
     obtain ⟨h3, h4⟩ := hv
     exact ⟨by omega, by omega⟩
 
+/-! ## The rest of the address arithmetic
+
+The four operations above cover a textbook index. Real addresses do not
+use them: across this repository's examples the split-K kernel's addresses
+are built from 13 shifts, 11 ors, 3 right shifts, 3 ands and 24 sign
+extensions, and only 5 adds. A transfer function that stopped at add and
+multiply claimed nothing about any of them.
+
+Every function here leans on one fact: truncation only ever shrinks, so an
+upper bound on the untruncated value is an upper bound on the result. That
+is why most of them need no width guard. The exceptions are the two that
+can wrap before truncation, a left shift and a subtraction, and both are
+refused where they would.
+-/
+
+/-- Truncating never raises a value. -/
+theorem zx_le (w : Nat) (x : BitVec 64) : (zx w x).toNat ≤ x.toNat := by
+  simp only [zx, BitVec.toNat_and]
+  exact Nat.and_le_left
+
+/-- A bitwise and is at most either operand, so one bounded operand is
+    enough. -/
+def ivAnd : Iv → Iv → Iv
+  | some (_, ha), some (_, hb) => some (0, min ha hb)
+  | some (_, ha), none => some (0, ha)
+  | none, some (_, hb) => some (0, hb)
+  | none, none => none
+
+/-- A bitwise or is at most the sum, which is how a compiler's disjoint
+    `or` for an add is bounded without knowing the bits are disjoint. -/
+def ivOr : Iv → Iv → Iv
+  | some (_, ha), some (_, hb) => some (0, ha + hb)
+  | _, _ => none
+
+/-- A left shift multiplies, and it wraps before truncation, so the
+    product must fit 64 bits. The shift amount is only bounded above,
+    which is enough: a smaller shift multiplies by less. -/
+def ivShl : Iv → Iv → Iv
+  | some (_, ha), some (_, hb) =>
+      if ha * 2 ^ hb < 18446744073709551616 then some (0, ha * 2 ^ hb)
+      else none
+  | _, _ => none
+
+/-- A right shift never raises a value, so the operand's bound stands.
+
+    An earlier version divided the bound by a constant shift amount. That
+    was wrong: the shift amount is itself truncated to the operation's
+    width, so a claim of "shift by `k`" does not mean the hardware shifts
+    by `k`, and a smaller shift divides by less. -/
+def ivLshr : Iv → Iv → Iv
+  | some (_, ha), _ => some (0, ha)
+  | none, _ => none
+
+/-- A subtraction wraps when it would go below zero, and truncation then
+    makes the wrapped value small rather than large, so it is refused
+    unless the result cannot be negative. -/
+def ivSub : Iv → Iv → Iv
+  | some (la, ha), some (_, hb) =>
+      if hb ≤ la then some (0, ha) else none
+  | _, _ => none
+
+/-- A minimum or maximum is one operand or the other. -/
+def ivMinMax : Iv → Iv → Iv
+  | some (_, ha), some (_, hb) => some (0, max ha hb)
+  | _, _ => none
+
+/-- Widening and narrowing. A zero extension and a truncation never raise
+    the value. A sign extension does, unless the value is below the sign
+    bit, so it is refused otherwise. -/
+def ivCast (op : CastOp) (frm : Nat) : Iv → Iv
+  | some (_, ha) =>
+      match op with
+      | .zext => some (0, ha)
+      | .trunc => some (0, ha)
+      | .sext => if 0 < frm ∧ ha < 2 ^ (frm - 1) then some (0, ha) else none
+  | none => none
+
+theorem ivAnd_sound {w : Nat} {ia ib : Iv} {a b : BitVec 64}
+    (ha : ia.holds a) (hb : ib.holds b) :
+    (ivAnd ia ib).holds (evalBin .and_ w a b) := by
+  have hle : (evalBin .and_ w a b).toNat ≤ min a.toNat b.toNat := by
+    simp only [evalBin]
+    refine Nat.le_trans (zx_le w _) ?_
+    rw [BitVec.toNat_and]
+    exact Nat.le_min.mpr ⟨Nat.and_le_left, Nat.and_le_right⟩
+  cases ia with
+  | none =>
+    cases ib with
+    | none => exact trivial
+    | some r =>
+      obtain ⟨lb, hb'⟩ := r
+      simp only [Iv.holds] at hb
+      exact ⟨Nat.zero_le _, by omega⟩
+  | some q =>
+    obtain ⟨la, ha'⟩ := q
+    simp only [Iv.holds] at ha
+    cases ib with
+    | none => exact ⟨Nat.zero_le _, by omega⟩
+    | some r =>
+      obtain ⟨lb, hb'⟩ := r
+      simp only [Iv.holds] at hb
+      exact ⟨Nat.zero_le _, by omega⟩
+
+theorem ivOr_sound {w : Nat} {ia ib : Iv} {a b : BitVec 64}
+    (ha : ia.holds a) (hb : ib.holds b) :
+    (ivOr ia ib).holds (evalBin .or_ w a b) := by
+  cases ia with
+  | none => exact trivial
+  | some q =>
+    cases ib with
+    | none => exact trivial
+    | some r =>
+      obtain ⟨la, ha'⟩ := q
+      obtain ⟨lb, hb'⟩ := r
+      simp only [Iv.holds] at ha hb
+      refine ⟨Nat.zero_le _, ?_⟩
+      simp only [evalBin]
+      refine Nat.le_trans (zx_le w _) ?_
+      rw [BitVec.toNat_or]
+      exact Nat.le_trans Nat.or_le_add (by omega)
+
+theorem ivShl_sound {w : Nat} {ia ib : Iv} {a b : BitVec 64}
+    (ha : ia.holds a) (hb : ib.holds b) :
+    (ivShl ia ib).holds (evalBin .shl w a b) := by
+  cases ia with
+  | none => exact trivial
+  | some q =>
+    cases ib with
+    | none => exact trivial
+    | some r =>
+      obtain ⟨la, ha'⟩ := q
+      obtain ⟨lb, hb'⟩ := r
+      simp only [Iv.holds] at ha hb
+      simp only [ivShl]
+      split
+      · next hfit =>
+        -- The shift amount is at most `hb'`, so the product is at most
+        -- `ha' * 2 ^ hb'`, which the guard keeps inside 64 bits.
+        have hsa : (zx w a).toNat ≤ ha' := Nat.le_trans (zx_le w a) ha.2
+        have hsb : (zx w b).toNat ≤ hb' := Nat.le_trans (zx_le w b) hb.2
+        have hpow : (2 : Nat) ^ (zx w b).toNat ≤ 2 ^ hb' :=
+          Nat.pow_le_pow_right (by omega) hsb
+        have hprod : (zx w a).toNat * 2 ^ (zx w b).toNat ≤ ha' * 2 ^ hb' :=
+          Nat.mul_le_mul hsa hpow
+        refine ⟨Nat.zero_le _, ?_⟩
+        simp only [evalBin]
+        refine Nat.le_trans (zx_le w _) ?_
+        rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq,
+            Nat.mod_eq_of_lt (by omega)]
+        exact hprod
+      · exact trivial
+
+theorem ivLshr_sound {w : Nat} {ia ib : Iv} {a b : BitVec 64}
+    (ha : ia.holds a) (_hb : ib.holds b) :
+    (ivLshr ia ib).holds (evalBin .lshr w a b) := by
+  cases ia with
+  | none => exact trivial
+  | some q =>
+    obtain ⟨la, ha'⟩ := q
+    simp only [Iv.holds] at ha
+    refine ⟨Nat.zero_le _, ?_⟩
+    have hbase : (evalBin .lshr w a b).toNat ≤ (zx w a).toNat := by
+      simp only [evalBin]
+      refine Nat.le_trans (zx_le w _) ?_
+      rw [BitVec.toNat_ushiftRight]
+      exact Nat.shiftRight_le _ _
+    exact Nat.le_trans hbase (Nat.le_trans (zx_le w a) ha.2)
+
+theorem ivSub_sound {w : Nat} {ia ib : Iv} {a b : BitVec 64}
+    (ha : ia.holds a) (hb : ib.holds b) :
+    (ivSub ia ib).holds (evalBin .sub w a b) := by
+  cases ia with
+  | none => exact trivial
+  | some q =>
+    cases ib with
+    | none => exact trivial
+    | some r =>
+      obtain ⟨la, ha'⟩ := q
+      obtain ⟨lb, hb'⟩ := r
+      simp only [Iv.holds] at ha hb
+      simp only [ivSub]
+      split
+      · -- The result cannot be negative, so the subtraction does not
+        -- wrap, and truncation only shrinks what is left.
+        next hge =>
+        have hble : b.toNat ≤ a.toNat := by omega
+        refine ⟨Nat.zero_le _, ?_⟩
+        have : (evalBin .sub w a b).toNat ≤ (a - b).toNat := zx_le w _
+        rw [BitVec.toNat_sub_of_le hble] at this
+        omega
+      · exact trivial
+
+theorem ivMinMax_sound {w : Nat} {ia ib : Iv} {v a b : BitVec 64}
+    (ha : ia.holds a) (hb : ib.holds b)
+    (hv : v = zx w a ∨ v = zx w b) :
+    (ivMinMax ia ib).holds v := by
+  cases ia with
+  | none => exact trivial
+  | some q =>
+    cases ib with
+    | none => exact trivial
+    | some r =>
+      obtain ⟨la, ha'⟩ := q
+      obtain ⟨lb, hb'⟩ := r
+      simp only [Iv.holds] at ha hb
+      have hza := zx_le w a
+      have hzb := zx_le w b
+      refine ⟨Nat.zero_le _, ?_⟩
+      rcases hv with h | h <;> subst h <;> omega
+
+theorem ivCast_sound {w frm : Nat} {op : CastOp} {ia : Iv} {a : BitVec 64}
+    (ha : ia.holds a) :
+    (ivCast op frm ia).holds (evalCast op frm w a) := by
+  cases ia with
+  | none => exact trivial
+  | some q =>
+    obtain ⟨la, ha'⟩ := q
+    simp only [Iv.holds] at ha
+    cases op with
+    | zext =>
+      refine ⟨Nat.zero_le _, ?_⟩
+      simp only [evalCast]
+      exact Nat.le_trans (zx_le w _) (Nat.le_trans (zx_le frm a) ha.2)
+    | trunc =>
+      refine ⟨Nat.zero_le _, ?_⟩
+      simp only [evalCast]
+      exact Nat.le_trans (zx_le w a) ha.2
+    | sext =>
+      simp only [ivCast]
+      split
+      · next hok =>
+        -- Below the sign bit a sign extension changes nothing.
+        obtain ⟨hfrm, hlt⟩ := hok
+        have hid : sx frm a = a := sx_id frm hfrm a (by omega)
+        refine ⟨Nat.zero_le _, ?_⟩
+        simp only [evalCast, hid]
+        exact Nat.le_trans (zx_le w a) ha.2
+      · exact trivial
+
 /-! ## What the launch says about a symbol
 
 A work-item id is bounded by the launch that started it, and by nothing
@@ -455,6 +694,16 @@ def transfer (sb : SymBounds) (e : Env) : Op → Iv
   | .const v => ivConst v
   | .bin .add w a b => ivAdd w (ivOpd e a) (ivOpd e b)
   | .bin .mul w a b => ivMul w (ivOpd e a) (ivOpd e b)
+  | .bin .sub _ a b => ivSub (ivOpd e a) (ivOpd e b)
+  | .bin .and_ _ a b => ivAnd (ivOpd e a) (ivOpd e b)
+  | .bin .or_ _ a b => ivOr (ivOpd e a) (ivOpd e b)
+  | .bin .shl _ a b => ivShl (ivOpd e a) (ivOpd e b)
+  | .bin .lshr _ a b => ivLshr (ivOpd e a) (ivOpd e b)
+  | .bin .smin _ a b => ivMinMax (ivOpd e a) (ivOpd e b)
+  | .bin .smax _ a b => ivMinMax (ivOpd e a) (ivOpd e b)
+  | .bin .umin _ a b => ivMinMax (ivOpd e a) (ivOpd e b)
+  | .bin .umax _ a b => ivMinMax (ivOpd e a) (ivOpd e b)
+  | .cast op frm _ a => ivCast op frm (ivOpd e a)
   | .gep base idx idxw scale off =>
       ivGep idxw scale off (ivOpd e base) (ivOpd e idx)
   -- A comparison is a flag, so it is 0 or 1 whatever it compares.
@@ -463,7 +712,8 @@ def transfer (sb : SymBounds) (e : Env) : Op → Iv
   | .sel _ a b => ivJoin (ivOpd e a) (ivOpd e b)
   | _ => none
 
-theorem transfer_icmp (sb : SymBounds) (e : Env) (op : CmpOp) (w : Nat) (a b : Opd) :
+theorem transfer_icmp (sb : SymBounds) (e : Env) (op : CmpOp)
+    (w : Nat) (a b : Opd) :
     transfer sb e (.icmp op w a b) = some (0, 1) := rfl
 
 /-- A comparison really is 0 or 1, so the flag's interval is sound without
@@ -485,7 +735,8 @@ claims `none`, which contains everything, so the theorem holds there
 without the operation being understood at all.
 -/
 
-theorem transfer_sound {sb : SymBounds} {e : Env} {regs : Array Val} {c : Ctx} {blk : Nat}
+theorem transfer_sound {sb : SymBounds} {e : Env} {regs : Array Val}
+    {c : Ctx} {blk : Nat}
     (h : e.holds regs) (hc : c.within sb) (op : Op) {v : Val}
     (hev : evalOp c blk regs op = .ok v) :
     (transfer sb e op).holds v.v := by
@@ -510,8 +761,49 @@ theorem transfer_sound {sb : SymBounds} {e : Env} {regs : Array Val} {c : Ctx} {
       cases bop with
       | add => exact ivAdd_sound (ivOpd_sound h a) (ivOpd_sound h b)
       | mul => exact ivMul_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | sub => exact ivSub_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | and_ => exact ivAnd_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | or_ => exact ivOr_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | shl => exact ivShl_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | lshr => exact ivLshr_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | smin =>
+        -- A minimum or maximum is one operand or the other,
+        -- each truncated to the operation's width.
+        refine ivMinMax_sound (w := w) (ivOpd_sound h a)
+          (ivOpd_sound h b) ?_
+        simp only [evalBin]
+        split
+        · exact Or.inl rfl
+        · exact Or.inr rfl
+      | smax =>
+        refine ivMinMax_sound (w := w) (ivOpd_sound h a)
+          (ivOpd_sound h b) ?_
+        simp only [evalBin]
+        split
+        · exact Or.inr rfl
+        · exact Or.inl rfl
+      | umin =>
+        refine ivMinMax_sound (w := w) (ivOpd_sound h a)
+          (ivOpd_sound h b) ?_
+        simp only [evalBin]
+        split
+        · exact Or.inl rfl
+        · exact Or.inr rfl
+      | umax =>
+        refine ivMinMax_sound (w := w) (ivOpd_sound h a)
+          (ivOpd_sound h b) ?_
+        simp only [evalBin]
+        split
+        · exact Or.inr rfl
+        · exact Or.inl rfl
       | _ => exact trivial
-  | cast cop f w a => exact trivial
+  | cast cop f w a =>
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst hev
+      exact ivCast_sound (ivOpd_sound h a)
   | icmp cop w a b =>
     simp only [evalOp] at hev
     split at hev
@@ -1335,7 +1627,8 @@ theorem phi_pairs_buf {b : BufEnv} {regs : Array Val} {blk prev : Nat}
             | head =>
               intro t ht
               have harm : arm ∈ p.arms := Array.mem_of_find?_eq_some hfind
-              have hp : p.arms.all (fun a => bufOpd b a.2 == some t) = true := by
+              have hp : p.arms.all
+                  (fun a => bufOpd b a.2 == some t) = true := by
                 have hc := hps p (by simp)
                 simpa [checkPhiBuf, ht] using hc
               have : bufOpd b arm.2 = some t := by
@@ -1489,7 +1782,8 @@ def checkInit (k : Kernel) (e : Env) (b : BufEnv) : Bool :=
 theorem checkInit_sound {k : Kernel} {e : Env} {b : BufEnv}
     (h : checkInit k e b = true) :
     e.holds (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList)
-      ∧ b.holds (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList) := by
+      ∧ b.holds
+          (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList) := by
   simp only [checkInit, List.all_eq_true] at h
   generalize hregs :
     writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList = regs at h ⊢
@@ -1664,6 +1958,12 @@ structure Guard where
   reg  : Nat
   w    : Nat
   lim  : Nat
+  /-- Where the limit comes from. `none` means the kernel compared
+      against a literal. `some m` means it compared against register `m`,
+      whose claim must pin it to exactly `lim`: a kernel guards its
+      indices against its own arguments, not against constants, so this is
+      the case that matters. -/
+  limReg : Option Nat := none
   /-- Whether the kernel compared signed. Clang emits `icmp slt` for a
       plain `int` index, which is what kernels are written with, so an
       unsigned-only guard would never fire on real IR. -/
@@ -1673,13 +1973,36 @@ structure Guard where
 /-- The comparison a guard expects to find. -/
 def Guard.cmpOp (g : Guard) : CmpOp := if g.signed then .slt else .ult
 
+/-- The value the comparison's right side really held. -/
+def Guard.limOperand (g : Guard) (regs : Array Val) : BitVec 64 :=
+  match g.limReg with
+  | none => BitVec.ofNat 64 g.lim
+  | some m => regs[m]!.v
+
+/-- Every register the guard reads, so the block can be checked for
+    writing any of them after the comparison. -/
+def Guard.regs (g : Guard) : List Nat :=
+  match g.limReg with
+  | none => [g.cond, g.reg]
+  | some m => [g.cond, g.reg, m]
+
+/-- The comparison writes its flag, so the flag must not be one of the
+    registers it reads. -/
+def Guard.distinct (g : Guard) : Bool :=
+  match g.limReg with
+  | none => g.cond != g.reg
+  | some m => g.cond != g.reg && g.cond != m
+
 /-- Whether a step is the comparison a guard names. Written as a match on
     the shape rather than an equality, because `Step` carries no
     `DecidableEq`. -/
 def isGuardStep (g : Guard) : Step → Bool
-  | .assign d (.icmp op w (.reg r) (.imm v)) =>
+  | .assign d (.icmp op w (.reg r) b) =>
       op == g.cmpOp && d == g.cond && r == g.reg && w == g.w
-        && v == BitVec.ofNat 64 g.lim
+        && (match g.limReg, b with
+            | none, .imm v => v == BitVec.ofNat 64 g.lim
+            | some m, .reg r2 => r2 == m
+            | _, _ => false)
   | _ => false
 
 /-- Whether a block's steps really prove the guard: the comparison occurs,
@@ -1688,8 +2011,8 @@ def isGuardStep (g : Guard) : Step → Bool
 def provesGuard (g : Guard) : List Step → Bool
   | [] => false
   | s :: rest =>
-      (isGuardStep g s && g.cond != g.reg
-        && leaves g.cond rest && leaves g.reg rest)
+      (isGuardStep g s && g.distinct
+        && g.regs.all (fun r => leaves r rest))
         || provesGuard g rest
 
 /-- At the branch, the flag is the comparison's result and the operand is
@@ -1703,22 +2026,21 @@ theorem provesGuard_sound {c : Ctx} {blk : Nat} {g : Guard} :
       st'.regs[g.cond]!.buf = 0
         ∧ st'.regs[g.cond]!.v
             = evalCmp g.cmpOp g.w st'.regs[g.reg]!.v
-                (BitVec.ofNat 64 g.lim)
+                (g.limOperand st'.regs)
   | [], st, st', _, hg, _ => by simp [provesGuard] at hg
   | s :: rest, st, st', hsz, hg, hrun => by
       simp only [runStepList, bind, Except.bind] at hrun
       split at hrun
       · exact absurd hrun (by simp)
       · next mid hmid =>
-        simp only [provesGuard, Bool.or_eq_true, Bool.and_eq_true,
-                   bne_iff_ne, ne_eq] at hg
-        rcases hg with ⟨⟨⟨hs, hne⟩, hk1⟩, hk2⟩ | hlater
+        simp only [provesGuard, Bool.or_eq_true, Bool.and_eq_true] at hg
+        rcases hg with ⟨⟨hs, hdist⟩, hkeep⟩ | hlater
         · -- This step is the comparison. Read its shape back out.
           match s, hs with
-          | .assign d (.icmp op w (.reg r) (.imm v)), hs =>
+          | .assign d (.icmp op w (.reg r) b), hs =>
             simp only [isGuardStep, Bool.and_eq_true, beq_iff_eq] at hs
-            obtain ⟨⟨⟨⟨hop, hd⟩, hr⟩, hw⟩, hv⟩ := hs
-            subst hop; subst hd; subst hr; subst hw; subst hv
+            obtain ⟨⟨⟨⟨hop, hd⟩, hr⟩, hw⟩, hb⟩ := hs
+            subst hop; subst hd; subst hr; subst hw
             simp only [runStep, bind, Except.bind] at hmid
             split at hmid
             · exact absurd hmid (by simp)
@@ -1730,25 +2052,63 @@ theorem provesGuard_sound {c : Ctx} {blk : Nat} {g : Guard} :
               · exact absurd hev (by simp)
               · simp only [Except.ok.injEq] at hev
                 subst hev
-                -- After the write, the flag holds the comparison and the
-                -- operand is untouched, so both survive to the branch.
-                have hcv : (st.regs.set! g.cond
-                    ⟨0, evalCmp g.cmpOp g.w (rd st.regs (.reg g.reg)).v
-                      (rd st.regs (.imm (BitVec.ofNat 64 g.lim))).v⟩)[g.cond]!
-                    = ⟨0, evalCmp g.cmpOp g.w st.regs[g.reg]!.v
-                        (BitVec.ofNat 64 g.lim)⟩ := by
-                  rw [Array.getElem!_set!_self _ _ _ hsz]
-                  simp [rd]
-                have hrv : (st.regs.set! g.cond
-                    ⟨0, evalCmp g.cmpOp g.w (rd st.regs (.reg g.reg)).v
-                      (rd st.regs (.imm (BitVec.ofNat 64 g.lim))).v⟩)[g.reg]!
-                    = st.regs[g.reg]! :=
-                  Array.getElem!_set!_ne _ _ _ _ (fun h => hne h)
-                rw [runStepList_untouched rest
-                      (by simpa [leaves] using hk1) hrun,
-                    runStepList_untouched rest
-                      (by simpa [leaves] using hk2) hrun,
-                    hcv, hrv]
+                -- Every register the guard reads survives to the branch.
+                have hkeepAll : ∀ x ∈ g.regs, leaves x rest = true := by
+                  simpa using hkeep
+                have hmemc : g.cond ∈ g.regs := by
+                  simp only [Guard.regs]; cases g.limReg <;> simp
+                have hmemr : g.reg ∈ g.regs := by
+                  simp only [Guard.regs]; cases g.limReg <;> simp
+                have hkc := hkeepAll g.cond hmemc
+                have hkr := hkeepAll g.reg hmemr
+                -- The flag is not a register the comparison reads, so the
+                -- write does not disturb them.
+                have hdr : g.cond ≠ g.reg := by
+                  cases hl : g.limReg with
+                  | none =>
+                    simp only [Guard.distinct, hl, bne_iff_ne,
+                               ne_eq] at hdist
+                    exact hdist
+                  | some m =>
+                    simp only [Guard.distinct, hl, Bool.and_eq_true,
+                               bne_iff_ne, ne_eq] at hdist
+                    exact hdist.1
+                have hcv := Array.getElem!_set!_self st.regs g.cond
+                  (⟨0, evalCmp g.cmpOp g.w (rd st.regs (Opd.reg g.reg)).v
+                    (rd st.regs b).v⟩ : Val) hsz
+                have hrv := Array.getElem!_set!_ne st.regs g.cond g.reg
+                  (⟨0, evalCmp g.cmpOp g.w (rd st.regs (Opd.reg g.reg)).v
+                    (rd st.regs b).v⟩ : Val) hdr
+                -- The right operand, whichever kind the kernel wrote.
+                have hlim : g.limOperand st'.regs = (rd st.regs b).v := by
+                  cases hl : g.limReg with
+                  | none =>
+                    simp only [hl] at hb
+                    cases b with
+                    | imm vv =>
+                      simp only [beq_iff_eq] at hb
+                      subst hb
+                      simp [Guard.limOperand, hl, rd]
+                    | reg r2 => exact absurd hb (by simp)
+                  | some m =>
+                    simp only [hl] at hb
+                    cases b with
+                    | imm vv => exact absurd hb (by simp)
+                    | reg r2 =>
+                      simp only [beq_iff_eq] at hb
+                      subst hb
+                      have hdm : g.cond ≠ r2 := by
+                        simp only [Guard.distinct, hl, Bool.and_eq_true,
+                                   bne_iff_ne, ne_eq] at hdist
+                        exact hdist.2
+                      have hkm : leaves r2 rest = true :=
+                        hkeepAll r2 (by simp [Guard.regs, hl])
+                      simp only [Guard.limOperand, hl, rd]
+                      rw [runStepList_untouched rest hkm hrun]
+                      exact congrArg Val.v
+                        (Array.getElem!_set!_ne _ _ _ _ hdm)
+                rw [runStepList_untouched rest hkc hrun,
+                    runStepList_untouched rest hkr hrun, hcv, hrv, hlim]
                 exact ⟨rfl, rfl⟩
         · refine provesGuard_sound rest ?_ hlater hrun
           rw [runStep_size hmid]; exact hsz
@@ -1834,6 +2194,25 @@ abbrev Envs := Array Env
 
 def Envs.at (es : Envs) (i : Nat) : Env :=
   if h : i < es.size then es[i] else #[]
+
+/-- Whether every stored environment fits the width.
+
+    `rangeSoundAt` needs this as a statement about every index, which is
+    not decidable as written. Checking the stored ones is, and a table
+    says nothing past its end. -/
+def envsWidthOk (es : Envs) (width : Nat) : Bool :=
+  (List.range es.size).all fun i => (es.at i).size ≤ width
+
+theorem envsWidthOk_sound {es : Envs} {width : Nat}
+    (h : envsWidthOk es width = true) :
+    ∀ j, (es.at j).size ≤ width := by
+  intro j
+  by_cases hj : j < es.size
+  · have : ∀ x ∈ List.range es.size, ((es.at x).size ≤ width) = true := by
+      simpa [envsWidthOk] using h
+    have := this j (List.mem_range.mpr hj)
+    simpa using this
+  · simp [Envs.at, hj]
 
 /-- Whether one environment's claims all fit another's, register by
     register. `width` is how far to look; past it both claim nothing. -/
@@ -2142,19 +2521,30 @@ def guardOk (nregs width : Nat) (e : Env) (g : Guard) : Bool :=
   | some (_, hi) =>
       g.cond < nregs && g.reg < width && 0 < g.w && g.w ≤ 64 && 0 < g.lim
         && hi < 2 ^ (g.w - 1) && g.lim < 2 ^ (g.w - 1)
+        -- A limit held in a register is only a limit if the certificate
+        -- pins that register to exactly one value.
+        && (match g.limReg with
+            | none => true
+            | some m => e.at m == some (g.lim, g.lim))
   | none => false
 
 theorem guardOk_parts {nregs width : Nat} {e : Env} {g : Guard}
     (h : guardOk nregs width e g = true) :
     ∃ lo hi, e.at g.reg = some (lo, hi) ∧ g.cond < nregs ∧ g.reg < width
       ∧ 0 < g.w ∧ g.w ≤ 64 ∧ 0 < g.lim ∧ hi < 2 ^ (g.w - 1)
-      ∧ g.lim < 2 ^ (g.w - 1) := by
+      ∧ g.lim < 2 ^ (g.w - 1)
+      ∧ ∀ m, g.limReg = some m → e.at m = some (g.lim, g.lim) := by
   unfold guardOk at h
   split at h
   · next lo hi hat =>
     refine ⟨lo, hi, hat, ?_⟩
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    omega
+    obtain ⟨hrest, hpin⟩ := h
+    refine ⟨by omega, by omega, by omega, by omega, by omega, by omega,
+            by omega, ?_⟩
+    intro m hm
+    rw [hm] at hpin
+    simpa using hpin
   · exact absurd h (by simp)
 
 def guardsOk (nregs width : Nat) (e : Env) (gs : List Guard) : Bool :=
@@ -2337,7 +2727,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
                           simpa [provesGuards] using hpgs
                         exact hp' g hg
                       obtain ⟨lo, hi, hat, hcn, hrw, hw, hw64, hlimpos,
-                              hhi, hlimw⟩ := guardOk_parts hok
+                              hhi, hlimw, hpin⟩ := guardOk_parts hok
                       obtain ⟨_, heqf⟩ := provesGuard_sound
                         (st := { regs := regs, ev := st.ev, cur := st.cur,
                                  prev := st.prev })
@@ -2348,9 +2738,29 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
                       have hfnz : mid.regs[g.cond]!.v ≠ 0 :=
                         forcedNz_sound (by simp [hsz']) _
                           hstepsL hcg (by simpa [rd] using hz)
+                      -- A limit held in a register is the value the
+                      -- certificate pinned it to.
+                      have hlimv : g.limOperand mid.regs
+                          = BitVec.ofNat 64 g.lim := by
+                        cases hl : g.limReg with
+                        | none => simp [Guard.limOperand, hl]
+                        | some m =>
+                          have hm := hpin m hl
+                          have hcl := hivm m
+                          rw [hm] at hcl
+                          obtain ⟨hlb, hub⟩ := hcl
+                          have hlt63 : 2 ^ (g.w - 1) ≤ 2 ^ 63 :=
+                            Nat.pow_le_pow_right (by omega) (by omega)
+                          have h64 : (2 : Nat) ^ 63 < 2 ^ 64 :=
+                            Nat.pow_lt_pow_right (by omega) (by omega)
+                          simp only [Guard.limOperand, hl]
+                          refine BitVec.eq_of_toNat_eq ?_
+                          rw [BitVec.toNat_ofNat,
+                              Nat.mod_eq_of_lt (by omega)]
+                          omega
                       have hflag : evalCmp g.cmpOp g.w mid.regs[g.reg]!.v
                           (BitVec.ofNat 64 g.lim) ≠ 0 := by
-                        rw [← heqf]; exact hfnz
+                        rw [← hlimv, ← heqf]; exact hfnz
                       have hfit : mid.regs[g.reg]!.v.toNat
                           < 2 ^ (g.w - 1) := by
                         have hcl := hivm g.reg

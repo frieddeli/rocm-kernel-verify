@@ -310,35 +310,28 @@ def test_docs() -> None:
     # trusted.
     tool = (ROOT / "rkv.py").read_text()
     main_doc = (ROOT / "README.md").read_text()
-    words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
-             6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
-             11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen",
-             15: "fifteen", 16: "sixteen", 17: "seventeen",
-             18: "eighteen", 19: "nineteen", 20: "twenty",
-             24: "twenty-four", 25: "twenty-five", 26: "twenty-six",
-             27: "twenty-seven", 28: "twenty-eight",
-             29: "twenty-nine", 30: "thirty", 31: "thirty-one",
-             32: "thirty-two", 33: "thirty-three",
-             34: "thirty-four", 35: "thirty-five", 36: "thirty-six",
-             37: "thirty-seven", 38: "thirty-eight", 39: "thirty-nine",
-             40: "forty", 41: "forty-one", 42: "forty-two",
-             43: "forty-three", 44: "forty-four", 45: "forty-five",
-             46: "forty-six", 47: "forty-seven", 48: "forty-eight",
-             49: "forty-nine", 50: "fifty", 51: "fifty-one",
-             52: "fifty-two", 53: "fifty-three", 54: "fifty-four",
-             55: "fifty-five", 56: "fifty-six", 57: "fifty-seven",
-             58: "fifty-eight", 59: "fifty-nine", 60: "sixty",
-             61: "sixty-one", 62: "sixty-two", 63: "sixty-three",
-             64: "sixty-four", 65: "sixty-five", 66: "sixty-six",
-             67: "sixty-seven", 68: "sixty-eight",
-             69: "sixty-nine", 70: "seventy", 71: "seventy-one",
-             72: "seventy-two", 73: "seventy-three",
-             74: "seventy-four", 75: "seventy-five",
-             76: "seventy-six", 77: "seventy-seven",
-             78: "seventy-eight", 79: "seventy-nine",
-             80: "eighty", 81: "eighty-one", 82: "eighty-two",
-             83: "eighty-three", 84: "eighty-four",
-             85: "eighty-five"}
+    # Spelled out, because the README spells the numbers out. Written as
+    # a table this grew by hand every release and broke the suite each
+    # time the count passed its end, so it is built instead.
+    _ONES = ["zero", "one", "two", "three", "four", "five", "six",
+             "seven", "eight", "nine", "ten", "eleven", "twelve",
+             "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+             "eighteen", "nineteen"]
+    _TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty",
+             "seventy", "eighty", "ninety"]
+
+    def _spell(n: int) -> str:
+        if n < 20:
+            return _ONES[n]
+        if n < 100:
+            return _TENS[n // 10] + ("" if n % 10 == 0
+                                     else "-" + _ONES[n % 10])
+        if n < 1000:
+            rest = "" if n % 100 == 0 else " " + _spell(n % 100)
+            return _ONES[n // 100] + " hundred" + rest
+        raise AssertionError(f"spell out {n} by hand")
+
+    words = {n: _spell(n) for n in range(1, 1000)}
     n_ex = len([d for d in (ROOT / "examples").iterdir() if d.is_dir()])
     check(f"the README says {words[n_ex]} worked examples",
           f"{words[n_ex]} worked examples" in main_doc,
@@ -1319,6 +1312,146 @@ def test_range_chain() -> None:
           "sorryAx" not in out.stdout, out.stdout.strip())
 
 
+def test_range_real_kernel() -> None:
+    """P0-7 must hold for a kernel this repository actually compiled.
+
+    `examples/family/fill_ok.hip` is two lines of HIP. Clang turns the
+    index into a shift, an add, a signed compare against the argument `n`,
+    a sign extension and a `getelementptr`, so the check needs every
+    transfer function, the register-limit guard included. The certificate
+    in `FillOk.lean` is the frontend's own output for that file, register
+    numbering and all.
+    """
+    mod = ROOT / "lean/RKV/Examples/FillOk.lean"
+    check("the real-kernel certificate is kept", mod.exists(), str(mod))
+    text = mod.read_text()
+    check("it is the compiled kernel's own shape",
+          ".bin .shl 32 (.reg 2) (.imm 6)" in text
+          and ".cast .sext 32 64 (.reg 5)" in text, "")
+    check("the guard names the kernel's argument",
+          "limReg := some 1" in text, "")
+    check("the whole-kernel check is claimed true",
+          "checkKernelAt kFill sbFill esFill gtFill bFill szFill 9 = true"
+          in text, "")
+
+    # The certificate must be what the emitter produces, or the example
+    # is hand-tuned and proves nothing about the tool.
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir
+    import range_cert
+    import slicing
+    ll = ROOT / "examples/family/fill_ok.gfx906.ll"
+    fns = llir.parse_module(ll.read_text())
+    fn = fns["fill_kernel"] if isinstance(fns, dict) else \
+        [f for f in fns if f.name == "fill_kernel"][0]
+    kir = slicing.build_kir(fn, {0: "out", 1: "n"})
+    sb = {"gx": 1, "gy": 0, "gz": 0, "lx": 63, "ly": 0, "lz": 0}
+    cert = range_cert.analyse(kir, sb, {1: 65})
+    check("the walk settles", cert["settled"], "")
+    check("the emitter bounds the address at 256",
+          cert["envs"][1][8] == (0, 256), str(cert["envs"][1][8]))
+    check("the emitter reads one guard against the argument",
+          cert["guards"][0] == [{"cond": 6, "reg": 5, "w": 32, "lim": 65,
+                                 "limReg": 1, "signed": True}],
+          str(cert["guards"][0]))
+    check("the emitter tags the address with the buffer",
+          cert["bufs"][8] == 1, str(cert["bufs"][8]))
+    # What the emitter proposes must be what the kept example states,
+    # register for register. Read the claims back out of the Lean and
+    # compare the numbers, so line wrapping cannot hide a difference.
+    kept = []
+    for name in ("f0", "f1", "f2"):
+        body = text.split(f"def {name} : Env :=", 1)[1]
+        body = body.split("#[", 1)[1].split("]", 1)[0]
+        kept.append([None if t.strip() == "none" else
+                     tuple(int(x) for x in
+                           t.strip().removeprefix("some (")
+                           .removesuffix(")").split(","))
+                     for t in re.findall(r"none|some \([^)]*\)", body)])
+    check("the kept certificate has one claim per register per block",
+          all(len(e) == 9 for e in kept), str([len(e) for e in kept]))
+    for i, (got, want) in enumerate(zip(cert["envs"], kept)):
+        check(f"emitted block {i} is the kept certificate",
+              got == want, f"emitted {got} kept {want}")
+
+
+def test_ci_lean_snippets_are_current() -> None:
+    """The workflow's Lean snippets must match the types they call.
+
+    The same snippet is written twice, once in this suite and once in the
+    workflow. Version 0.13.0 changed `GuardTab` from `Array (Option ...)`
+    to `Array (List Guard)`, this suite's copy was updated, the workflow's
+    was not, and the release went out with a red build. This test reads
+    the workflow and refuses the stale form.
+    """
+    wf = ROOT / ".github/workflows/ci.yml"
+    check("the workflow is kept", wf.exists(), str(wf))
+    text = wf.read_text()
+
+    calls = re.findall(r"checkKernelAt[^\n]*", text)
+    check("the workflow checks whole kernels", len(calls) >= 3,
+          str(len(calls)))
+    for call in calls:
+        # A guard table is a table of lists. `none` in that position is
+        # the shape 0.13.0 left behind.
+        check("no stale guard table in the workflow",
+              "#[none" not in call, call.strip())
+
+    # Every Lean file the workflow imports must exist, or the step fails
+    # on the import rather than on what it meant to test.
+    for mod in sorted(set(re.findall(r"import (RKV[\w.]+)", text))):
+        path = ROOT / "lean" / (mod.replace(".", "/") + ".lean")
+        check(f"the workflow's import {mod} exists", path.exists(),
+              str(path))
+
+
+def test_range_arg_guard() -> None:
+    """A guard against a kernel argument, which is what real kernels write.
+
+    `if (i < n)` compares a register against a register: `n` is an
+    argument. Across this repository's examples every `icmp slt` compares
+    two registers, so a guard that only accepted a literal limit would
+    never have fired. A register limit is only a limit if the certificate
+    pins that register to one value.
+    """
+    mod = ROOT / "lean/RKV/Examples/ArgFits.lean"
+    check("the argument-guard certificate is kept", mod.exists(), str(mod))
+    text = mod.read_text()
+    check("the limit is a register", "limReg := some 1" in text, "")
+    check("the argument-guard certificate checks",
+          "checkKernelAt kArg sbA esA gtA bA #[256] 5 = true" in text, "")
+    check("an unpinned limit register proves nothing",
+          "aLoose" in text and "= false" in text, "")
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the argument-guard check was skipped, no Lean build",
+              True, "")
+        return
+
+    probe = "\n".join([
+        "import RKV.Examples.ArgFits",
+        "#print axioms RKV.provesGuard_sound",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "ag.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(build)
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+    check("the guard theorem loads", out.returncode == 0,
+          (out.stdout + out.stderr)[-400:])
+    if out.returncode != 0:
+        return
+    check("the guard theorem needs no compiler axiom",
+          "native_decide" not in out.stdout
+          and "ofReduceBool" not in out.stdout, out.stdout.strip())
+    check("the guard theorem is free of sorry",
+          "sorryAx" not in out.stdout, out.stdout.strip())
+
+
 def test_range_core() -> None:
     """P0-7's proof core: the transfer functions and their refusals.
 
@@ -2124,6 +2257,9 @@ def main() -> int:
     test_range_whole_kernel()
     test_range_guard()
     test_range_chain()
+    test_range_arg_guard()
+    test_range_real_kernel()
+    test_ci_lean_snippets_are_current()
     test_expcnt()
     test_families_measured()
     if not a.fast:

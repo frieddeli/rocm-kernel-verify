@@ -919,3 +919,57 @@ never give. Better to leave it precisely described than half proved.
     numbers, but nothing in the KIR says they must, and a mismatch would
     read one argument's range as another's. The change moves no figure:
     the split-K run is identical byte for byte.
+
+## 0.14.0 — the limit a kernel really compares against
+
+1. Checked what the example IR actually compares: every `icmp slt` has two
+   registers, never a literal. A kernel guards its indices against its own
+   arguments, so 0.13.0's literal-only guard would never have fired.
+2. Added `Guard.limReg`. The register counts as a limit only when the
+   certificate pins it to exactly one value, which `guardOk` requires:
+   otherwise the comparison is against whatever it happened to hold.
+3. `provesGuard` now checks the block writes none of the guard's registers
+   after the comparison, the limit register included, and
+   `Guard.distinct` keeps the flag separate from both operands.
+4. Tested: `if (i < n)` with `n` an argument now checks, and an unpinned
+   limit register is refused. Kept as `lean/RKV/Examples/ArgFits.lean`.
+5. **A scripted slice nearly cost two sections.** Replacing a theorem by
+   slicing from its doc comment to the next section header consumed
+   `guard_bound` and the whole `Envs` section with it. The build caught
+   it, `git checkout` restored it, and the rewrite was redone as targeted
+   replacements plus one line-bounded splice. Slice by the declaration's
+   own last line, never by a later landmark.
+
+## 0.15.0 — the whole check, on a kernel this repository compiled
+
+1. Counted the operations a real address uses: the split-K kernel builds
+   its addresses from 13 shifts, 11 ors, 3 right shifts, 3 ands and 24
+   sign extensions, and only 5 adds. A transfer function that stopped at
+   add and multiply claimed nothing about any of them.
+2. Added nine transfer functions with their soundness theorems. Most need
+   no width guard, because truncation only ever shrinks. The two that can
+   wrap before truncation, a left shift and a subtraction, are refused
+   where they would.
+3. **Caught an unsound bound before it shipped.** `ivLshr` divided its
+   bound by a constant shift amount. The shift amount is itself truncated
+   to the operation's width, so a claim of "shift by `k`" does not mean
+   the hardware shifts by `k`, and a smaller shift divides by less. Lean
+   rejected the proof, which is how it was found. The bound now stands
+   unchanged, and the Python mirror was corrected to match.
+4. Took `examples/family/fill_ok.hip`, two lines of HIP, through the whole
+   check. Clang turns the index into a shift, an add, a signed compare
+   against the argument `n`, a sign extension and a `getelementptr`. The
+   frontend's own KIR for it, register numbering and all, now carries a
+   certificate `checkKernelAt` accepts, and `rangeSoundAt` turns that into
+   the claim for every work item two blocks of 64 admit.
+5. Wrote `frontend/range_cert.py`, which builds the certificate from the
+   KIR and the launch. It reproduced the hand-derived certificate register
+   for register on the first run. Lean alone decides whether a certificate
+   holds, so a mistake in the emitter cannot become a wrong PASS.
+6. **Found why 0.13.0's build was red.** The workflow held a second copy
+   of a Lean snippet that still used the old `GuardTab`. This suite's copy
+   had been updated and the workflow's had not. The suite now reads the
+   workflow and refuses a stale snippet.
+7. Replaced the hand-written number-word table with a speller. It had
+   grown by hand every release and broken the suite each time a count
+   passed its end.

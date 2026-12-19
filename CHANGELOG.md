@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.15.0 — 2026-12-19
+
+### Added, the rest of the address arithmetic
+A transfer function that stopped at add and multiply claimed nothing about
+a real address. The split-K kernel's addresses are built from 13 shifts,
+11 ors, 3 right shifts, 3 ands and 24 sign extensions, and only 5 adds.
+
+`transfer` now covers a subtraction, a bitwise and, or, a left shift, a
+right shift, the four minimum and maximum operations, and the three casts,
+each with its soundness theorem. Most need no width guard, because
+truncation only ever shrinks. The two that can wrap before truncation, a
+left shift and a subtraction, are refused where they would.
+
+### Added, the whole check on a kernel this repository compiled
+`examples/family/fill_ok.hip` is two lines of HIP. Clang turns the index
+into a shift, an add, a signed compare against the argument `n`, a sign
+extension and a `getelementptr`. `lean/RKV/Examples/FillOk.lean` carries
+the frontend's own KIR for that file, register numbering and all, with a
+certificate that `checkKernelAt` accepts: every access the kernel can
+perform, for every work item two blocks of 64 admit, is inside `out`.
+
+### Added, the certificate emitter
+`frontend/range_cert.py` builds a certificate from a kernel's KIR and its
+launch. It mirrors the Lean checker, including the `sel` walk a compiled
+conjunction needs, and emits Lean.
+
+Lean alone decides whether a certificate holds. This module only proposes
+one, so a mistake in it cannot become a wrong PASS: a proposal Lean
+rejects reads as the analysis declining to answer. A `false` from P0-7 is
+never a counterexample; finding a real out-of-bounds access is P0-1's job,
+which runs the kernel.
+
+### Fixed
+`ivLshr` divided its bound by a constant shift amount. That was wrong: the
+shift amount is itself truncated to the operation's width, so a claim of
+"shift by `k`" does not mean the hardware shifts by `k`, and a smaller
+shift divides by less. The bound now simply stands, which is sound because
+a right shift never raises a value.
+
+Version 0.13.0's build was red. The workflow held a second copy of a Lean
+snippet that still used the old `GuardTab`, which this suite's copy had
+been updated for and the workflow's had not. The suite now reads the
+workflow and refuses a stale snippet.
+
+## 0.14.0 — 2026-12-19
+
+### Added, the limit a kernel really compares against
+A kernel guards its indices against its own arguments, not against
+constants: `if (i < n)` compares a register against a register. Across
+this repository's examples every `icmp slt` compares two registers, so
+0.13.0's guard, which accepted only a literal limit, would never have
+fired on a real kernel.
+
+A guard may now name the register the comparison read. That register is
+only a limit if the certificate pins it to exactly one value, which
+`guardOk` requires: without it the comparison would be against whatever
+the register happened to hold.
+
+`provesGuard` now checks that the block writes none of the registers the
+guard reads after the comparison, the limit register included, and
+`Guard.distinct` keeps the flag separate from both operands so the
+comparison cannot clobber what it compared.
+
+`lean/RKV/Examples/ArgFits.lean` is the worked case, with the unpinned
+limit register beside it, refused.
+
 ## 0.13.0 — 2026-12-19
 
 ### Added, the guard a real kernel writes
