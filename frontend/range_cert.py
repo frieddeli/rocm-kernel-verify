@@ -495,8 +495,8 @@ def emit(cert, sym_bounds, sizes, kernel="kernel"):
         f"    (b := rangeBufs) (width := {cert['width']})",
         "    (envsWidthOk_sound (by native_decide)) h.1 h.2",
         "",
-        "#eval verdict7",
-        f"#print axioms p0_7_accesses_in_bounds_by_range",
+        '#eval IO.println ("RKV p0_7 " ++ rangeBriefOf verdict7)',
+        "#print axioms p0_7_accesses_in_bounds_by_range",
         "",
     ])
 

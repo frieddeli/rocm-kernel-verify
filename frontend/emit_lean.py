@@ -9,6 +9,8 @@ Derived from the design of facebookresearch/lean_kernel_verify (MIT).
 
 from __future__ import annotations
 
+import range_cert
+
 import json
 
 import family as family_mod
@@ -252,11 +254,13 @@ def emit(kir: dict, case: dict, module: str = "Case",
     want2 = "p0_2" in asked
     want4 = "p0_4" in asked
     want6 = "p0_6" in asked
+    want7 = "p0_7" in asked
     if (want4 or want6) and kir.get("lds_refusals"):
         raise EmitError(
             f"cannot emit spec {'p0_4' if want4 else 'p0_6'}: the slicer "
             "refused an LDS address")
-    if not (want3 or want1 or want2 or want4 or want6):
+    if not (want3 or want1 or want2 or want4 or want6
+            or want7):
         raise EmitError("the case file requests no spec")
     if want1 and kir.get("load_refusals"):
         raise EmitError(
@@ -290,6 +294,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
         "import RKV.Spec.Barrier",
         "import RKV.Spec.Race",
         "import RKV.Spec.Family",
+        "import RKV.Spec.Range",
         "",
         f"namespace RKV.{module}",
         "",
@@ -523,6 +528,19 @@ def emit(kir: dict, case: dict, module: str = "Case",
         lines.append("#print axioms p0_4_lds_race_free")
     if want6:
         lines.append("#print axioms p0_6_lane_write_safe")
+    if want7:
+        # P0-7 reasons about every work item the launch admits, so it
+        # needs a certificate rather than one context. `range_cert` builds
+        # one; Lean alone decides whether it holds.
+        got = range_cert.from_case(kir, case)
+        if got is None:
+            raise EmitError(
+                "cannot emit spec p0_7: the range analysis refused this "
+                "kernel, or the case file does not give a launch, an "
+                "argument value or a buffer size it needs")
+        lines.append("")
+        lines.append(range_cert.emit(got["cert"], got["sym"], got["sizes"]))
+
     lines += ["", f"end RKV.{module}", ""]
     return "\n".join(lines)
 

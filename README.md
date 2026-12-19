@@ -511,18 +511,20 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.15. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and ninety-three theorems in the
-Lean
-kernel. Every spec on the roadmap is built, a case file may ask about a
-declared set of launches rather than one, and P0-6 decides a lane write
-conflict for every stored value the frontend can translate.
+Version 0.16. Seven specs, ten worked examples, three wait-counter
+families, a host capture through nine entry points, and ninety-three
+theorems in the Lean kernel. Every spec on the roadmap is built, a case
+file may ask about a declared set of launches rather than one, and P0-6
+decides a lane write conflict for every stored value the frontend can
+translate.
 
 Not done, in order:
 
-1. A whole-range proof. Five of the six verdicts are for the launches named
-   in the case file, never for all of them. P0-5 is the exception: it holds
-   for every input.
+1. A whole-range proof, for a **range of launches**. Done for one launch:
+   P0-7 holds for every work item a launch admits, and `rkv.py check` can
+   ask for it. Five of the other six verdicts are for the launches named
+   in the case file, never for all of them; P0-5 is the exception, since
+   it holds for every input.
 
    A **launch family** narrows this without closing it: a case file may name
    a set of launches, and the verdict then covers every member of that set.
@@ -567,7 +569,7 @@ Not done, in order:
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. Eighty-four hand-written
+   the cases where its bound would not hold. Ninety-three hand-written
    theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
@@ -724,19 +726,30 @@ Not done, in order:
    guard, so P0-7 refuses rather than answering. That refusal is the
    discipline, not a gap: the off-by-one is P0-1's to find.
 
+   **`rkv.py check` can run it.** A case file asks for `p0_7` the way it
+   asks for any other spec. The tool builds the certificate, writes it
+   into the generated Lean, and reports a verdict. **A false is never a
+   counterexample**: it says the analysis could not bound every access,
+   so the verdict is UNDECIDED, and P0-1 is what returns a real one.
+
+   A certificate covers **one launch**: that grid, that block, those
+   argument values. On a case file with a `family` block, P0-1 may fail
+   on a member P0-7 never looked at, so a P0-7 PASS can sit beside a
+   P0-1 FAIL on one kernel without contradicting it. Each verdict names
+   the launch it covers, and both say the other decided a different one.
+   `docs/specs.md` has the full section.
+
    That is why both width conditions are stated against the sign bit
    rather than the width. A value at or above `2 ^ (w - 1)` is negative to
    a signed comparison: it would compare below the limit while being far
    above it. `guardOk` refuses such a range, and refuses such a limit, and
    both refusals are in the suite paired with the sound case.
 
-   **What is still missing is the certificate itself.** `rangeSoundAt`
-   checks one it is given; nothing yet produces one, so `rkv.py check`
-   cannot ask P0-7 about a real kernel. The probe computes exactly these
-   environments, so the remaining work is to move that into the frontend
-   and emit them. The Lean side now accepts what the probe computes: one
-   environment per block, several guards per branch, and a guard sitting
-   behind a `sel` chain.
+   **What is still missing is a range of launches.** A certificate is
+   built for one launch, so asking the `family` pair about any `n` from 1
+   to 100000 is still out of reach: the buffer is `n` elements, so the
+   bound and the thing it must be compared against move together. That is
+   the relational argument this entry named first, and it is untouched.
 
    The two accesses that do not bound at all are the loop-carried matrix
    loads. They need a relational claim between the loop counter and the

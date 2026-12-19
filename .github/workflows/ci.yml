@@ -845,5 +845,37 @@ jobs:
           print("the emitter proposes the certificate that is kept")
           PY
 
+      - name: The tool must be able to ask P0-7 about a case file
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 rkv.py check --case examples/family/fill_ok.case.json \
+            --json > /tmp/ok.json || true
+          python3 rkv.py check --case examples/family/fill_bug.case.json \
+            --json > /tmp/bug.json || true
+          python3 - <<'PY'
+          import json
+          import pathlib
+          ok = json.loads(pathlib.Path("/tmp/ok.json").read_text())
+          bug = json.loads(pathlib.Path("/tmp/bug.json").read_text())
+          # The base launch is one block of 64 with n = 64, where the
+          # index never reaches 64, so both kernels are in bounds there.
+          for name, rep in (("fill_ok", ok), ("fill_bug", bug)):
+              got = rep["specs"]["p0_7"]
+              assert got["verdict"] == "PASS", (name, got)
+              notes = " ".join(got["notes"])
+              assert "ONE launch only" in notes, (name, notes)
+              assert "NOT covered" in notes, (name, notes)
+          # P0-1 fails on the buggy kernel, at n = 1, a launch P0-7 never
+          # looked at. A PASS beside a FAIL is not a contradiction, and
+          # the report has to say so on both.
+          assert bug["specs"]["p0_1"]["verdict"] == "FAIL", bug["specs"]
+          for name in ("p0_1", "p0_7"):
+              notes = " ".join(bug["specs"][name]["notes"])
+              assert ("not a disagreement" in notes
+                      or "does not contradict" in notes), (name, notes)
+          print("p0_7 runs, and its scope is reported")
+          PY
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

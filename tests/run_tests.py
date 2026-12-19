@@ -410,7 +410,8 @@ def test_docs() -> None:
     # anyone remembering to extend this test.
     block = re.search(r"SPEC_THEOREM\s*=\s*\{(.*?)\n\}", tool, re.S)
     keys = sorted(set(re.findall(r'"(p0_\d)"', block.group(1))))
-    check("rkv.py declares six specs", len(keys) == 6, str(keys))
+    check(f"rkv.py declares {words[len(keys)]} specs", len(keys) == 7,
+          str(keys))
     spec_doc = (ROOT / "docs/specs.md").read_text()
     readme = main_doc
     for key in keys:
@@ -1310,6 +1311,144 @@ def test_range_chain() -> None:
           and "ofReduceBool" not in out.stdout, out.stdout.strip())
     check("the chain theorem is free of sorry",
           "sorryAx" not in out.stdout, out.stdout.strip())
+
+
+def test_p0_7_is_wired_into_check() -> None:
+    """`rkv.py check` must be able to ask P0-7 about a case file.
+
+    The spec is useless until the tool can run it. This checks the whole
+    path: the case file asks for it, the emitter builds a certificate, the
+    Lean compiles, and the verdict comes back.
+
+    It also checks what the report says about scope. P0-7's certificate is
+    built for one launch, while a family verdict covers several, so a
+    P0-7 PASS beside a P0-1 FAIL on one kernel is not a contradiction. The
+    report has to say that, or it misleads.
+    """
+    import rkv
+
+    check("the tool knows the spec", "p0_7" in rkv.SPEC_TITLE, "")
+    check("its title says one launch",
+          "one launch" in rkv.SPEC_TITLE["p0_7"], rkv.SPEC_TITLE["p0_7"])
+
+    for name in ("fill_ok", "fill_bug"):
+        case = json.loads(
+            (ROOT / f"examples/family/{name}.case.json").read_text())
+        check(f"the {name} case asks for p0_7", "p0_7" in case["spec"], "")
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the p0_7 run was skipped, no Lean build", True, "")
+        return
+
+    for name in ("fill_ok", "fill_bug"):
+        r = subprocess.run(
+            [sys.executable, "-I", "rkv.py", "check", "--case",
+             f"examples/family/{name}.case.json", "--json"],
+            capture_output=True, text=True, cwd=ROOT)
+        check(f"the {name} run finishes", r.returncode in (0, 1),
+              (r.stdout + r.stderr)[-300:])
+        try:
+            out = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            check(f"the {name} run prints JSON", False, r.stdout[:200])
+            continue
+        got = out["specs"].get("p0_7")
+        check(f"p0_7 answered for {name}", got is not None, str(out))
+        if got is None:
+            continue
+        # The base launch is one block of 64 with n = 64, where the index
+        # never reaches 64. Both kernels are in bounds there, which the
+        # repository's own notes say, so both must pass.
+        check(f"p0_7 passes on {name} at the base launch",
+              got["verdict"] == "PASS", str(got))
+        notes = " ".join(got["notes"])
+        check(f"the {name} report names the launch it covers",
+              "ONE launch only" in notes and "block [64, 1, 1]" in notes,
+              notes)
+        check(f"the {name} report says the family is not covered",
+              "NOT covered" in notes, notes)
+
+    # On the buggy kernel P0-1 fails, and the report must say plainly that
+    # this is a different launch, not a disagreement.
+    r = subprocess.run(
+        [sys.executable, "-I", "rkv.py", "check", "--case",
+         "examples/family/fill_bug.case.json", "--json"],
+        capture_output=True, text=True, cwd=ROOT)
+    out = json.loads(r.stdout)
+    check("p0_1 still fails on the buggy kernel",
+          out["specs"]["p0_1"]["verdict"] == "FAIL",
+          str(out["specs"]["p0_1"]["verdict"]))
+    for name in ("p0_1", "p0_7"):
+        notes = " ".join(out["specs"][name]["notes"])
+        check(f"the {name} notes explain the two are different launches",
+              "not a disagreement" in notes or "does not contradict" in notes,
+              notes)
+
+
+def test_range_spec_divides_from_p0_1() -> None:
+    """P0-7 and P0-1 must divide the work as the documents say.
+
+    At n = 65 the grid is two blocks, so 128 work items write into a
+    260-byte buffer. `fill_ok` tests `i < n`, which this checker reads, so
+    the address is bounded at 256 and the whole launch is in bounds.
+    `fill_bug` tests `i <= n`, which clang compiles to `icmp sgt` with the
+    branch inverted; that is not read as a guard, the address runs to 508,
+    and P0-7 declines.
+
+    Declining is the discipline, not a gap. P0-1 runs the kernel and
+    returns the counterexample.
+    """
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir
+    import range_cert
+    import slicing
+
+    def addr_and_guards(name: str) -> tuple:
+        case = json.loads(
+            (ROOT / f"examples/family/{name}.case.json").read_text())
+        case["values"]["n"] = 65
+        case["launch"]["grid"] = [2, 1, 1]
+        case["buffers"]["out"]["bytes"] = 260
+        fns = llir.parse_module((ROOT / case["ir"]).read_text())
+        fn = fns["fill_kernel"] if isinstance(fns, dict) else \
+            [f for f in fns if f.name == "fill_kernel"][0]
+        kir = slicing.build_kir(
+            fn, {i: a for i, a in enumerate(case["args"])})
+        got = range_cert.from_case(kir, case)
+        check(f"the {name} certificate is built", got is not None, name)
+        cert = got["cert"]
+        return cert["envs"][1][8], cert["guards"][0]
+
+    ok_addr, ok_guards = addr_and_guards("fill_ok")
+    check("the guard in fill_ok is read", len(ok_guards) == 1,
+          str(ok_guards))
+    check("fill_ok's address is bounded at 256", ok_addr == (0, 256),
+          str(ok_addr))
+    check("fill_ok's accesses fit the buffer", ok_addr[1] + 4 <= 260,
+          str(ok_addr))
+
+    bug_addr, bug_guards = addr_and_guards("fill_bug")
+    check("the inverted compare in fill_bug is not read as a guard",
+          bug_guards == [], str(bug_guards))
+    check("fill_bug's address is not bounded by the buffer",
+          bug_addr == (0, 508), str(bug_addr))
+    check("so P0-7 declines on fill_bug", bug_addr[1] + 4 > 260,
+          str(bug_addr))
+
+    # The launch alone can be enough. At n = 64 the grid is one block, so
+    # the index never reaches 64 and the bug is invisible, which the
+    # repository's own notes say. P0-7 must agree with that.
+    case = json.loads(
+        (ROOT / "examples/family/fill_bug.case.json").read_text())
+    fns = llir.parse_module((ROOT / case["ir"]).read_text())
+    fn = fns["fill_kernel"] if isinstance(fns, dict) else \
+        [f for f in fns if f.name == "fill_kernel"][0]
+    kir = slicing.build_kir(fn, {i: a for i, a in enumerate(case["args"])})
+    got = range_cert.from_case(kir, case)
+    check("at one block the launch alone bounds fill_bug",
+          got["cert"]["envs"][1][8] == (0, 252),
+          str(got["cert"]["envs"][1][8]))
 
 
 def test_range_real_kernel() -> None:
@@ -2259,6 +2398,8 @@ def main() -> int:
     test_range_chain()
     test_range_arg_guard()
     test_range_real_kernel()
+    test_range_spec_divides_from_p0_1()
+    test_p0_7_is_wired_into_check()
     test_ci_lean_snippets_are_current()
     test_expcnt()
     test_families_measured()

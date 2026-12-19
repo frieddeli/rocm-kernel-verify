@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.16.0 — 2026-12-19
+
+### Added, P0-7 as a spec the tool can run
+`rkv.py check` can now be asked for `p0_7`. A case file requests it the
+way it requests any other spec. The tool builds a certificate from the
+kernel's KIR and the launch, writes it into the generated Lean, and
+reports a verdict.
+
+P0-7 does not run the kernel. It checks a certificate, and `rangeSoundAt`
+turns a certificate that holds into the claim that every work item the
+launch admits stays inside a buffer, whether 64 or 64 million. P0-1 runs
+the kernel and decides the work items it walks. The two divide the work,
+and `docs/specs.md` now has a section saying how.
+
+### A false is never a counterexample
+P0-7 reports UNDECIDED, never FAIL. A false says the analysis could not
+bound every access, which is a statement about the analysis: a kernel it
+cannot bound may be perfectly correct. P0-1 is the spec that returns a
+real counterexample. The emitted theorem is conditional on the certificate
+checking, so the generated module compiles either way and nothing is
+blamed on the kernel.
+
+### The scope, which the report now states
+A certificate covers the launch the case file states and no other. On a
+case file with a `family` block, P0-1 may fail on a member P0-7 never
+looked at, so a P0-7 PASS can sit beside a P0-1 FAIL on one kernel
+without contradicting it. Each verdict now names the launch it covers,
+and both say plainly that the other decided a different one.
+
+`examples/family/fill_bug.hip` is the case: at one block of 64 with
+`n = 64` the index never reaches 64, so the kernel really is in bounds
+and P0-7 passes, while P0-1 fails on the family's `n = 1`.
+
 ## 0.15.0 — 2026-12-19
 
 ### Added, the rest of the address arithmetic

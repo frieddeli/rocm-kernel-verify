@@ -162,7 +162,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -218,7 +218,8 @@ def load_case(path: pathlib.Path) -> dict:
     # P0-5 answers for every launch, so a case that asks for it alone needs
     # no launch at all.
     if any(k in case.get("spec", {}) for k in ("p0_1", "p0_2", "p0_3",
-                                               "p0_4", "p0_6")):
+                                               "p0_4", "p0_6",
+                                               "p0_7")):
         for key in _LAUNCH_KEYS:
             if key not in case:
                 raise SystemExit(f"{ERROR}: case file has no {key!r}")
@@ -293,6 +294,7 @@ SPEC_THEOREM = {
     "p0_4": "p0_4_lds_race_free",
     "p0_5": "p0_5_waits_cover_uses",
     "p0_6": "p0_6_lane_write_safe",
+    "p0_7": "p0_7_accesses_in_bounds_by_range",
 }
 SPEC_TITLE = {
     "p0_3": "P0-3 output coverage exactly once",
@@ -301,6 +303,7 @@ SPEC_TITLE = {
     "p0_4": "P0-4 LDS accesses are ordered by a barrier",
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
+    "p0_7": "P0-7 in bounds for every work item of one launch",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -345,6 +348,39 @@ def _finding_kind(brief: str, labels: list[str]) -> str:
     return brief.split(" ")[0]
 
 
+def _classify_range(thm: str, ax: list[str] | None,
+                    brief: str | None) -> tuple[str, list[str]]:
+    """P0-7's verdict, which is never a FAIL.
+
+    The emitted theorem is conditional on the certificate checking, so the
+    module compiles either way and the evaluator carries the verdict. A
+    false means the analysis could not bound every access. That is the
+    analysis declining, not a counterexample: a kernel this check cannot
+    bound may still be correct, and P0-1 is the spec that runs it.
+    """
+    if ax is None:
+        return ERROR, [f"no `#print axioms` line for {thm}"]
+    if "sorryAx" in ax:
+        return ERROR, ["the range theorem depends on sorryAx; "
+                       "this is a tool fault"]
+    extra = [a for a in ax if a not in _STANDARD_AXIOMS
+             and not _NATIVE_AXIOM.search(a)]
+    if extra:
+        return ERROR, [f"unexpected axioms: {extra}"]
+    if brief is None:
+        return ERROR, ["the range certificate was not evaluated"]
+    if brief != "ok":
+        return UNDECIDED, [
+            "the range analysis could not bound every access for the "
+            "whole launch",
+            "a false here is the analysis declining, not a "
+            "counterexample; P0-1 decides a single input"]
+    return PASS, [
+        "trust base: the evaluator decided the certificate, and the Lean "
+        "kernel proved it sufficient",
+        "covers every work item the launch admits, not one input"]
+
+
 def _classify_spec(out: str, spec: str, briefs: dict[str, str],
                    axioms: dict[str, list[str]],
                    labels: list[str] | None = None) -> tuple[str, list[str]]:
@@ -352,6 +388,9 @@ def _classify_spec(out: str, spec: str, briefs: dict[str, str],
     ax = axioms.get(thm)
     brief = briefs.get(spec)
     notes: list[str] = []
+
+    if spec == "p0_7":
+        return _classify_range(thm, ax, brief)
 
     if ax is None:
         return ERROR, [f"no `#print axioms` line for {thm}"]
@@ -480,12 +519,49 @@ def _check_ir(case: dict, case_path: pathlib.Path, args,
         shown = ", ".join(labels[:8])
         if len(labels) > 8:
             shown += f", and {len(labels) - 8} more"
-        for spec in per.values():
+        for name, spec in per.items():
+            if name == "p0_7":
+                # The family members are decided inside the Lean, one
+                # launch at a time. P0-7 is not: its certificate is built
+                # for the launch the case file states, and says nothing
+                # about the others. Saying it covered seven launches
+                # would claim more than was checked.
+                base = case.get("launch", {})
+                vals = ", ".join(f"{k}={v}" for k, v in
+                                 sorted((case.get("values") or {}).items()))
+                spec["notes"].append(
+                    f"covers ONE launch only: grid {base.get('grid')}, "
+                    f"block {base.get('block')}"
+                    + (f", {vals}" if vals else ""))
+                spec["notes"].append(
+                    "the family's other launches are NOT covered; each "
+                    "needs its own certificate")
+                continue
             spec["notes"].append(
                 f"covered {len(labels)} launches: {shown}")
             spec["notes"].append(
                 "a declared set, not a range: nothing is claimed for a "
                 "launch outside it")
+    # A PASS beside a FAIL on one kernel reads as a contradiction and is
+    # not one: the two specs decided different launches. Say so, on both,
+    # rather than leaving the reader to work it out.
+    if per.get("p0_7", {}).get("verdict") == PASS:
+        clashing = [n for n, v in per.items()
+                    if n != "p0_7" and v["verdict"] == FAIL]
+        if clashing:
+            base = case.get("launch", {})
+            vals = ", ".join(f"{k}={v}" for k, v in
+                             sorted((case.get("values") or {}).items()))
+            where = (f"grid {base.get('grid')}, block {base.get('block')}"
+                     + (f", {vals}" if vals else ""))
+            per["p0_7"]["notes"].append(
+                f"{', '.join(sorted(clashing))} failed on a DIFFERENT "
+                f"launch; this PASS is about {where} and does not "
+                f"contradict it")
+            for name in clashing:
+                per[name]["notes"].append(
+                    f"p0_7 passed, on one launch only ({where}); that is "
+                    f"not a disagreement with this counterexample")
     return per
 
 
@@ -542,7 +618,8 @@ def _check_isa(case: dict, case_path: pathlib.Path, args,
 def cmd_check(args) -> int:
     case_path = pathlib.Path(args.case)
     case = load_case(case_path)
-    ir_wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4", "p0_6")
+    ir_wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4",
+                            "p0_6", "p0_7")
                  if k in case["spec"]]
     isa_wanted = "p0_5" in case["spec"]
     if not ir_wanted and not isa_wanted:

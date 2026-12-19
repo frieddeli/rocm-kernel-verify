@@ -496,6 +496,73 @@ into UNDECIDED and take meaning away from a verdict that already works.
 `examples/lane-conflict` holds two kernels one line apart: P0-4 passes both,
 and P0-6 separates them.
 
+## P0-7: in bounds for every work item of one launch
+
+Opt-in. A case file asks for `p0_7`.
+
+### The gap it fills
+
+P0-1 runs the kernel for one work item at a time and checks each access it
+makes. That decides a launch of 64 work items by walking 64 of them. It is
+exact, and it is a statement about the work items it walked.
+
+P0-7 does not run the kernel. It checks a **certificate**: an interval per
+register per block, a buffer per pointer register, and the guards each
+branch proves. `rangeSoundAt` is hand-written and proved, and it turns a
+certificate that checks into the claim that **every** work item the launch
+admits stays inside a buffer, whether 64 or 64 million.
+
+### The check
+
+`frontend/range_cert.py` walks the blocks forward to a fixpoint and
+proposes a certificate. Lean then decides whether it holds, by evaluating
+`checkKernelAt`. The division matters: the emitter only proposes, so a
+mistake in it cannot become a wrong PASS.
+
+A guard is read out of the IR, not assumed. A branch on `i < n` refines
+the claim for `i` on the taken edge only, and a conjunction that clang
+turned into `sel(a, b, 0)` is followed back to both comparisons. The limit
+may be a register, which is what a kernel really compares against, and
+then the certificate must pin that register to one value.
+
+### What a false means
+
+**A `false` is never a counterexample.** It says the analysis could not
+bound every access, which is a statement about the analysis. A kernel
+P0-7 cannot bound may be perfectly correct. The verdict is UNDECIDED, and
+P0-1 is the spec that runs the kernel and returns a real counterexample.
+
+| Case | Verdict | Why |
+|---|---|---|
+| every access bounded | PASS | holds for every work item the launch admits |
+| an address the intervals cannot bound | UNDECIDED | the analysis declined |
+| a guard the checker cannot read | UNDECIDED | refused, not assumed |
+| a value loaded from memory in an address | UNDECIDED | an interval cannot carry it |
+| the case file omits a buffer size or an argument value | UNDECIDED | nothing to check against |
+
+### The scope, which is one launch
+
+A certificate is built for the launch the case file states: that grid,
+that block, those argument values. It says nothing about any other launch.
+
+This matters most on a case file with a `family` block. The family's
+members are decided inside the Lean, one launch at a time, and P0-1 may
+fail on a member that P0-7 never looked at. A P0-7 PASS beside a P0-1
+FAIL on one kernel is **not** a contradiction, and the report says so on
+both verdicts, naming the launch each covers.
+
+`examples/family/fill_bug.hip` shows it. At one block of 64 with `n = 64`
+the index never reaches 64, so the kernel is genuinely in bounds and P0-7
+passes. P0-1 fails on the same case file because the family also declares
+`n = 1`, where the kernel writes one element past a four-byte buffer.
+
+### What it does not cover
+
+An address built from a value loaded out of memory, which is what a tiled
+matrix kernel's inner loads are. An interval claim cannot relate a loop
+counter to an address; that needs a relational claim, which this domain
+does not carry. Those accesses read as UNDECIDED.
+
 ## Launch families
 
 Any of P0-1, P0-2, P0-3, P0-4 and P0-6 may be asked about a set of launches

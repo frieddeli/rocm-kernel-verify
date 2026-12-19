@@ -2195,6 +2195,14 @@ abbrev Envs := Array Env
 def Envs.at (es : Envs) (i : Nat) : Env :=
   if h : i < es.size then es[i] else #[]
 
+/-- What to report about a range verdict.
+
+    A false is the analysis declining, never a counterexample: a kernel
+    this check cannot bound may still be correct, and P0-1 is the spec
+    that runs it. -/
+def rangeBriefOf (v : Bool) : String :=
+  if v then "ok" else "theRangeAnalysisCouldNotBound"
+
 /-- Whether every stored environment fits the width.
 
     `rangeSoundAt` needs this as a statement about every index, which is

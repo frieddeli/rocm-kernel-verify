@@ -973,3 +973,24 @@ never give. Better to leave it precisely described than half proved.
 7. Replaced the hand-written number-word table with a speller. It had
    grown by hand every release and broken the suite each time a count
    passed its end.
+
+## 0.16.0 — P0-7 as a spec the tool can run
+
+1. Wired `p0_7` through `rkv.py check`: the case file asks, the emitter
+   builds a certificate, Lean decides, the tool reports.
+2. Made the emitted theorem conditional on the certificate checking, so a
+   kernel the analysis cannot bound still compiles and is reported
+   UNDECIDED. A false is never a counterexample, and nothing is blamed on
+   the kernel.
+3. **Caught a misleading report before release.** On `fill_bug` the tool
+   printed P0-7 PASS beside P0-1 FAIL for one kernel. Both are right:
+   P0-7's certificate covers the base launch, one block of 64 with
+   n = 64, where the index never reaches 64 and the kernel really is in
+   bounds; P0-1 fails on the family's n = 1. Side by side that reads as a
+   contradiction. Each verdict now names the launch it covers, and both
+   say the other decided a different one.
+4. Tightened the spec's title from "for the whole launch" to "for every
+   work item of one launch", so the scope is in the one line a reader
+   always sees.
+5. Wrote the P0-7 section of `docs/specs.md`, including what a false
+   means and what the spec does not cover.
