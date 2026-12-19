@@ -50,6 +50,7 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Range.lean",
     "RKV/Examples/RangeFits.lean",
     "RKV/Examples/GuardFits.lean",
+    "RKV/Examples/ChainFits.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
@@ -139,12 +140,16 @@ CLASS_A = [
     "RKV.runBlock_at",
     "RKV.runFuel_at",
     "RKV.rangeSoundAt",
+    "RKV.runStepList_append",
+    "RKV.refineEnvs_holds",
+    "RKV.growForced_sound",
+    "RKV.forcedNz_sound",
     # CLASS_A ends here. The suite patches this list to prove the audit can
     # fail, and anchors on this line: a name would move whenever a theorem
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

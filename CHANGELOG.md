@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.13.0 — 2026-12-19
+
+### Added, the guard a real kernel writes
+`if (r < M && c < N)` does not survive compilation as two branches. It
+becomes two comparisons combined by a `sel`, feeding one branch, so the
+register the branch reads is neither comparison's result. Reading only
+that register bounds nothing, which made 0.12.0's guard support
+inapplicable to the kernels it was built for.
+
+`forcedNz` walks the block backwards from the branch's register and
+collects what a non-zero flag forces to be non-zero. Backwards is the
+order in which each fact becomes available, because a `sel` is written
+after the comparisons it combines.
+
+`growForced_sound` carries the argument. A `sel` whose false arm is zero
+is non-zero only when its condition and its true arm are both non-zero,
+and the `leaves` conditions keep each fact true at the branch rather than
+only where it was learned. `runStepList_append` splits the run where the
+walk splits the block.
+
+The audit now passes 84 hand-written theorems, up from 80.
+
+### Changed, several guards per branch
+`GuardTab` holds a list of guards per block rather than one, because a
+conjunction proves one bound per comparison. `refineEnvs` folds the
+refinement over the list, and every guard must be forced, usable and
+proved before any of them applies.
+
+### Added, the comparison a kernel is actually written with
+A guard now records whether the kernel compared signed, and signed is the
+default. Clang emits `icmp slt` for a plain `int` index: across this
+repository's examples the IR holds 44 `slt` and no `ult`, so an
+unsigned-only guard would never have fired on a real kernel.
+
+Both of `guard_bound`'s width conditions are now stated against the sign
+bit rather than the width. A value at or above `2 ^ (w - 1)` is negative
+to a signed comparison: it would compare below the limit while being far
+above it, which is exactly the unsound bound this tool must never give.
+`guardOk` refuses such a range, and refuses such a limit.
+
+### Fixed, the probe keyed arguments by position
+`docs/probes/range_probe.py` keyed each argument's range by its position
+in the parameter list rather than by the register the steps name. The two
+agree today, because the parameters are the first values the frontend
+numbers, but nothing in the KIR says they must, and a mismatch would read
+one argument's range as another's. The split-K run is identical byte for
+byte after the change.
+
+### Added, the worked case
+`lean/RKV/Examples/ChainFits.lean` holds `lx < 64 && ly < 4` as the
+compiler leaves it. Both comparisons are read. Dropping either guard is
+refused, and so is a guard whose flag the branch does not force. Those are
+evaluations by `native_decide`, Class B, and none is counted among the
+hand-written theorems.
+
 ## 0.12.0 — 2026-12-19
 
 ### Added, P0-7 reads the kernel's own guard

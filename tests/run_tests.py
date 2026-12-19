@@ -1229,9 +1229,20 @@ def test_range_guard() -> None:
     check("the guarded certificate checks",
           "checkKernelAt kG sbG esG gtG bG szG 4 = true" in text, "")
     check("the same kernel without the guard is refused",
-          "#[none, none, none] bG szG 4\n    = false" in text, "")
+          "#[[], [], []] bG szG 4\n    = false" in text, "")
     check("a guard on the wrong register proves nothing",
           "reg := 3" in text, "")
+    # Real IR compares signed, so an unsigned-only guard would never fire.
+    check("the guard matches a signed comparison",
+          ".icmp .slt 32" in text, "")
+    check("an unsigned guard does not match it",
+          "signed := false" in text, "")
+    # If the claimed range reaches the sign bit, a signed comparison reads
+    # it as negative and would bound a value far above the limit.
+    check("a range at the sign bit is refused",
+          "some (0, 2147483648)" in text, "")
+    check("a limit at the sign bit is refused",
+          "lim := 2147483648 } = false" in text, "")
 
     build = ROOT / "lean/.build"
     if not (build / "RKV").exists():
@@ -1258,6 +1269,53 @@ def test_range_guard() -> None:
           "native_decide" not in out.stdout
           and "ofReduceBool" not in out.stdout, out.stdout.strip())
     check("the per-block theorem is free of sorry",
+          "sorryAx" not in out.stdout, out.stdout.strip())
+
+
+def test_range_chain() -> None:
+    """The guard as the compiler leaves it: a `sel` chain, not a branch.
+
+    `if (a && b)` becomes two comparisons combined by a `sel` feeding one
+    branch, so the register the branch reads is neither comparison's
+    result. Reading only that register would bound nothing, so the walk
+    back through the chain is what makes a real kernel's guard usable.
+    """
+    mod = ROOT / "lean/RKV/Examples/ChainFits.lean"
+    check("the chained certificate is kept", mod.exists(), str(mod))
+    text = mod.read_text()
+    check("the chained certificate checks",
+          "checkKernelAt kTwo sbTwo esTwo gtTwo bTwo #[256] 7 = true" in text,
+          "")
+    check("dropping one guard is refused",
+          "cond := 3, reg := 1, w := 32, lim := 64 }], [], []]" in text, "")
+    check("a flag the branch does not force proves nothing",
+          "cond := 6" in text, "")
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the chain check was skipped, no Lean build", True, "")
+        return
+
+    probe = "\n".join([
+        "import RKV.Examples.ChainFits",
+        "#print axioms RKV.forcedNz_sound",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "ch.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(build)
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+    check("the chain theorem loads", out.returncode == 0,
+          (out.stdout + out.stderr)[-400:])
+    if out.returncode != 0:
+        return
+    check("the chain theorem needs no compiler axiom",
+          "native_decide" not in out.stdout
+          and "ofReduceBool" not in out.stdout, out.stdout.strip())
+    check("the chain theorem is free of sorry",
           "sorryAx" not in out.stdout, out.stdout.strip())
 
 
@@ -2065,6 +2123,7 @@ def main() -> int:
     test_range_core()
     test_range_whole_kernel()
     test_range_guard()
+    test_range_chain()
     test_expcnt()
     test_families_measured()
     if not a.fast:

@@ -29,7 +29,7 @@ def kG : Kernel :=
     blocks := #[
       { phis := #[]
         steps := #[ .assign 1 (.sym .lx)
-                  , .assign 2 (.icmp .ult 32 (.reg 1)
+                  , .assign 2 (.icmp .slt 32 (.reg 1)
                       (.imm (BitVec.ofNat 64 64))) ]
         term := .br (.reg 2) 1 2 },
       { phis := #[]
@@ -45,7 +45,7 @@ def e0 : Env := #[some (0,0), some (0,255), some (0,1), some (0,0)]
 def e1 : Env := #[some (0,0), some (0,63),  some (0,1), some (0,252)]
 def esG : Envs := #[e0, e1, e0]
 def gtG : GuardTab :=
-  #[some { cond := 2, reg := 1, w := 32, lim := 64 }, none, none]
+  #[[{ cond := 2, reg := 1, w := 32, lim := 64 }], [], []]
 def bG : BufEnv := #[some 1, some 0, some 0, some 1]
 def szG : BufSizes := #[256]
 
@@ -56,15 +56,39 @@ example : checkKernelAt kG sbG esG gtG bG szG 4 = true := by native_decide
 /-- The same kernel with no guard claimed. The `then` edge cannot narrow,
     so the certificate is refused: this is the evidence that the
     refinement does any work. -/
-example : checkKernelAt kG sbG esG #[none, none, none] bG szG 4
+example : checkKernelAt kG sbG esG #[[], [], []] bG szG 4
     = false := by native_decide
 /-- The guard does not rescue a buffer that is really too small. -/
 example : checkKernelAt kG sbG esG gtG bG #[252] 4 = false := by
   native_decide
 /-- A guard naming the wrong register proves nothing. -/
 example : checkKernelAt kG sbG esG
-    #[some { cond := 2, reg := 3, w := 32, lim := 64 }, none, none]
+    #[[{ cond := 2, reg := 3, w := 32, lim := 64 }], [], []]
     bG szG 4 = false := by native_decide
+
+/-- An unsigned guard does not match a signed comparison, so the block
+    does not prove it. Clang emits `icmp slt` for a plain `int` index. -/
+example : checkKernelAt kG sbG esG
+    #[[{ cond := 2, reg := 1, w := 32, lim := 64, signed := false }],
+      [], []] bG szG 4 = false := by native_decide
+
+/-- The soundness-critical refusal. If the register's claimed range
+    reaches the sign bit, a signed comparison reads it as negative: it
+    would compare below the limit while being far above it. -/
+def eBad : Env :=
+  #[some (0, 0), some (0, 2147483648), some (0, 1), some (0, 0)]
+
+example : guardOk 4 4 eBad { cond := 2, reg := 1, w := 32, lim := 64 }
+    = false := by native_decide
+
+/-- The same guard is usable when the range stays below the sign bit. -/
+example : guardOk 4 4 e0 { cond := 2, reg := 1, w := 32, lim := 64 }
+    = true := by native_decide
+
+/-- A limit at the sign bit is refused for the same reason. -/
+example : guardOk 4 4 e0
+    { cond := 2, reg := 1, w := 32, lim := 2147483648 } = false := by
+  native_decide
 
 end Examples
 end RKV

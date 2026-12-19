@@ -1640,6 +1640,23 @@ theorem runStepList_size {c : Ctx} {blk : Nat} :
       · next mid hmid =>
         rw [runStepList_size rest hrun, runStep_size hmid]
 
+/-- Running a list of steps splits where the list splits. -/
+theorem runStepList_append {c : Ctx} {blk : Nat} :
+    ∀ (l1 l2 : List Step) {st st' : St},
+      runStepList c blk st (l1 ++ l2) = .ok st' →
+      ∃ m, runStepList c blk st l1 = .ok m
+        ∧ runStepList c blk m l2 = .ok st'
+  | [], l2, st, st', hrun => ⟨st, rfl, by simpa using hrun⟩
+  | s :: rest, l2, st, st', hrun => by
+      simp only [List.cons_append, runStepList, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hmid =>
+        obtain ⟨m, h1, h2⟩ := runStepList_append rest l2 hrun
+        refine ⟨m, ?_, h2⟩
+        simp only [runStepList, bind, Except.bind, hmid]
+        exact h1
+
 /-- A guard a block proves about one register: that the branch at its end
     tests `reg < lim`, unsigned, at width `w`. -/
 structure Guard where
@@ -1647,14 +1664,22 @@ structure Guard where
   reg  : Nat
   w    : Nat
   lim  : Nat
+  /-- Whether the kernel compared signed. Clang emits `icmp slt` for a
+      plain `int` index, which is what kernels are written with, so an
+      unsigned-only guard would never fire on real IR. -/
+  signed : Bool := true
   deriving Repr, Inhabited, DecidableEq
+
+/-- The comparison a guard expects to find. -/
+def Guard.cmpOp (g : Guard) : CmpOp := if g.signed then .slt else .ult
 
 /-- Whether a step is the comparison a guard names. Written as a match on
     the shape rather than an equality, because `Step` carries no
     `DecidableEq`. -/
 def isGuardStep (g : Guard) : Step → Bool
-  | .assign d (.icmp .ult w (.reg r) (.imm v)) =>
-      d == g.cond && r == g.reg && w == g.w && v == BitVec.ofNat 64 g.lim
+  | .assign d (.icmp op w (.reg r) (.imm v)) =>
+      op == g.cmpOp && d == g.cond && r == g.reg && w == g.w
+        && v == BitVec.ofNat 64 g.lim
   | _ => false
 
 /-- Whether a block's steps really prove the guard: the comparison occurs,
@@ -1677,7 +1702,8 @@ theorem provesGuard_sound {c : Ctx} {blk : Nat} {g : Guard} :
       runStepList c blk st steps = .ok st' →
       st'.regs[g.cond]!.buf = 0
         ∧ st'.regs[g.cond]!.v
-            = evalCmp .ult g.w st'.regs[g.reg]!.v (BitVec.ofNat 64 g.lim)
+            = evalCmp g.cmpOp g.w st'.regs[g.reg]!.v
+                (BitVec.ofNat 64 g.lim)
   | [], st, st', _, hg, _ => by simp [provesGuard] at hg
   | s :: rest, st, st', hsz, hg, hrun => by
       simp only [runStepList, bind, Except.bind] at hrun
@@ -1689,10 +1715,10 @@ theorem provesGuard_sound {c : Ctx} {blk : Nat} {g : Guard} :
         rcases hg with ⟨⟨⟨hs, hne⟩, hk1⟩, hk2⟩ | hlater
         · -- This step is the comparison. Read its shape back out.
           match s, hs with
-          | .assign d (.icmp .ult w (.reg r) (.imm v)), hs =>
+          | .assign d (.icmp op w (.reg r) (.imm v)), hs =>
             simp only [isGuardStep, Bool.and_eq_true, beq_iff_eq] at hs
-            obtain ⟨⟨⟨hd, hr⟩, hw⟩, hv⟩ := hs
-            subst hd; subst hr; subst hw; subst hv
+            obtain ⟨⟨⟨⟨hop, hd⟩, hr⟩, hw⟩, hv⟩ := hs
+            subst hop; subst hd; subst hr; subst hw; subst hv
             simp only [runStep, bind, Except.bind] at hmid
             split at hmid
             · exact absurd hmid (by simp)
@@ -1707,14 +1733,14 @@ theorem provesGuard_sound {c : Ctx} {blk : Nat} {g : Guard} :
                 -- After the write, the flag holds the comparison and the
                 -- operand is untouched, so both survive to the branch.
                 have hcv : (st.regs.set! g.cond
-                    ⟨0, evalCmp .ult g.w (rd st.regs (.reg g.reg)).v
+                    ⟨0, evalCmp g.cmpOp g.w (rd st.regs (.reg g.reg)).v
                       (rd st.regs (.imm (BitVec.ofNat 64 g.lim))).v⟩)[g.cond]!
-                    = ⟨0, evalCmp .ult g.w st.regs[g.reg]!.v
+                    = ⟨0, evalCmp g.cmpOp g.w st.regs[g.reg]!.v
                         (BitVec.ofNat 64 g.lim)⟩ := by
                   rw [Array.getElem!_set!_self _ _ _ hsz]
                   simp [rd]
                 have hrv : (st.regs.set! g.cond
-                    ⟨0, evalCmp .ult g.w (rd st.regs (.reg g.reg)).v
+                    ⟨0, evalCmp g.cmpOp g.w (rd st.regs (.reg g.reg)).v
                       (rd st.regs (.imm (BitVec.ofNat 64 g.lim))).v⟩)[g.reg]!
                     = st.regs[g.reg]! :=
                   Array.getElem!_set!_ne _ _ _ _ (fun h => hne h)
@@ -1730,32 +1756,66 @@ theorem provesGuard_sound {c : Ctx} {blk : Nat} {g : Guard} :
 /-- The third link: a flag the comparison set, taken as true, really
     bounds the register.
 
-    Both width conditions are needed. The value must already fit the
-    comparison's width, or `zx` would compare something other than the
-    value the certificate bounds. And the limit must fit it too, or `zx`
-    would compare against something smaller than the limit. -/
+    Both width conditions are needed, and both are stated against the sign
+    bit rather than the width. A value at or above `2 ^ (w - 1)` is
+    negative to a signed comparison and would compare below the limit
+    while being far above it, which is exactly the unsound bound this tool
+    must never give. The unsigned case does not need the stricter
+    condition, but it costs nothing: real IR compares signed. -/
 theorem guard_bound {g : Guard} {a : BitVec 64}
-    (hw : 0 < g.w) (hfit : a.toNat < 2 ^ g.w) (hlim : g.lim < 2 ^ g.w)
-    (hlim64 : g.lim < 2 ^ 64)
-    (htrue : evalCmp .ult g.w a (BitVec.ofNat 64 g.lim) ≠ 0) :
+    (hw : 0 < g.w) (hw64 : g.w ≤ 64)
+    (hfit : a.toNat < 2 ^ (g.w - 1)) (hlim : g.lim < 2 ^ (g.w - 1))
+    (htrue : evalCmp g.cmpOp g.w a (BitVec.ofNat 64 g.lim) ≠ 0) :
     a.toNat < g.lim := by
-  -- The flag is 0 or 1, so a non-zero flag means the comparison held.
-  simp only [evalCmp, ofBool] at htrue
-  have hult : BitVec.ult (zx g.w a) (zx g.w (BitVec.ofNat 64 g.lim))
-      = true := by
-    cases hb : BitVec.ult (zx g.w a) (zx g.w (BitVec.ofNat 64 g.lim)) with
-    | false => rw [hb] at htrue; simp at htrue
-    | true => rfl
-  have hlt : (zx g.w a).toNat
-      < (zx g.w (BitVec.ofNat 64 g.lim)).toNat :=
-    BitVec.ult_iff_toNat_lt.mp hult
-  -- Neither side is truncated, so the comparison is the one claimed.
-  rw [zx_id g.w hw a hfit] at hlt
+  have hhalf : 2 ^ (g.w - 1) ≤ 2 ^ 63 :=
+    Nat.pow_le_pow_right (by omega) (by omega)
+  have hlim64 : g.lim < 2 ^ 64 := by
+    have h2 : (2 : Nat) ^ 63 < 2 ^ 64 :=
+      Nat.pow_lt_pow_right (by omega) (by omega)
+    omega
   have hlv : (BitVec.ofNat 64 g.lim).toNat = g.lim := by
     simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlim64]
-  rw [zx_id g.w hw _ (by rw [hlv]; exact hlim)] at hlt
-  rw [hlv] at hlt
-  exact hlt
+  -- Neither side is truncated, whichever way the kernel compared.
+  have hfitw : a.toNat < 2 ^ g.w := by
+    have : (2 : Nat) ^ (g.w - 1) ≤ 2 ^ g.w :=
+      Nat.pow_le_pow_right (by omega) (by omega)
+    omega
+  have hlimw : g.lim < 2 ^ g.w := by
+    have : (2 : Nat) ^ (g.w - 1) ≤ 2 ^ g.w :=
+      Nat.pow_le_pow_right (by omega) (by omega)
+    omega
+  unfold Guard.cmpOp at htrue
+  split at htrue
+  · -- Signed, which is what clang emits for a plain `int` index.
+    simp only [evalCmp, ofBool] at htrue
+    have hslt : BitVec.slt (sx g.w a) (sx g.w (BitVec.ofNat 64 g.lim))
+        = true := by
+      cases hb : BitVec.slt (sx g.w a) (sx g.w (BitVec.ofNat 64 g.lim)) with
+      | false => rw [hb] at htrue; simp at htrue
+      | true => rfl
+    rw [sx_id g.w hw a hfit,
+        sx_id g.w hw _ (by rw [hlv]; exact hlim)] at hslt
+    -- Both values are below the sign bit, so signed and natural order
+    -- agree.
+    rw [BitVec.slt_iff_toInt_lt] at hslt
+    rw [BitVec.toInt_eq_toNat_of_lt (by omega),
+        BitVec.toInt_eq_toNat_of_lt (by rw [hlv]; omega)] at hslt
+    rw [hlv] at hslt
+    exact_mod_cast hslt
+  · -- Unsigned.
+    simp only [evalCmp, ofBool] at htrue
+    have hult : BitVec.ult (zx g.w a) (zx g.w (BitVec.ofNat 64 g.lim))
+        = true := by
+      cases hb : BitVec.ult (zx g.w a) (zx g.w (BitVec.ofNat 64 g.lim)) with
+      | false => rw [hb] at htrue; simp at htrue
+      | true => rfl
+    have hlt : (zx g.w a).toNat
+        < (zx g.w (BitVec.ofNat 64 g.lim)).toNat :=
+      BitVec.ult_iff_toNat_lt.mp hult
+    rw [zx_id g.w hw a hfitw] at hlt
+    rw [zx_id g.w hw _ (by rw [hlv]; exact hlimw)] at hlt
+    rw [hlv] at hlt
+    exact hlt
 
 /-! ## One certificate per block, and the guard on an edge
 
@@ -1833,6 +1893,25 @@ theorem refineEnv_holds {e : Env} {g : Guard} {regs : Array Val}
       omega
     rw [hnone]; exact trivial
 
+/-- Tighten every register a list of guards names.
+
+    A block proves more than one guard when the kernel wrote more than one
+    condition: `if (r < M && c < N)` becomes a `sel` chain feeding a single
+    branch, so taking the branch proves both halves. -/
+def refineEnvs (e : Env) : List Guard → Env
+  | [] => e
+  | g :: rest => refineEnvs (refineEnv e g) rest
+
+theorem refineEnvs_holds {regs : Array Val} :
+    ∀ (gs : List Guard) (e : Env), e.holds regs →
+      (∀ g ∈ gs, regs[g.reg]!.v.toNat < g.lim) →
+      (refineEnvs e gs).holds regs
+  | [], e, h, _ => h
+  | g :: rest, e, h, hb => by
+      simp only [refineEnvs]
+      exact refineEnvs_holds rest _ (refineEnv_holds h (hb g (by simp)))
+        (fun q hq => hb q (by simp [hq]))
+
 /-! ## The register file's size
 
 A guard names a register, and a read past the end of the file comes back
@@ -1891,6 +1970,155 @@ theorem runBlock_size {k : Kernel} {c : Ctx} {st : St}
             rw [← Sum.inl.inj heq]; exact hmid
   · exact absurd hrun (by simp)
 
+/-! ## The `sel` chain a conjunction compiles to
+
+`if (r < M && c < N)` does not survive compilation as two branches. It
+becomes `sel(a, b, 0)` feeding one branch, so taking that branch says both
+comparisons held, not only the register the branch reads.
+
+The walk below starts at the branch's flag and collects what a non-zero
+flag forces to be non-zero. It runs backwards through the block, because a
+`sel` is written after the comparisons it combines, and backwards is the
+order in which each fact becomes available.
+-/
+
+/-- Whether a step is a `sel` that forces both its arms, and whether the
+    registers involved survive to the end of the block. -/
+def selForces (nregs : Nat) (acc : List Nat) (later : List Step) :
+    Step → Option (Nat × Nat)
+  | .assign d (.sel (.reg cc) (.reg aa) (.imm z)) =>
+      if acc.contains d && z == 0 && d != cc && d != aa && d < nregs
+          && leaves d later && leaves cc later && leaves aa later then
+        some (cc, aa)
+      else none
+  | _ => none
+
+/-- Grow the set of registers a non-zero flag forces. `rev` is the block's
+    steps in reverse; `later` is what has already been passed, which is
+    what the `leaves` conditions are checked against. -/
+def growForced (nregs : Nat) : List Nat → List Step → List Step → List Nat
+  | acc, _, [] => acc
+  | acc, later, s :: rev =>
+      let acc' := match selForces nregs acc later s with
+        | some (cc, aa) => cc :: aa :: acc
+        | none => acc
+      growForced nregs acc' (s :: later) rev
+
+/-- What the branch's flag forces, for a whole block. -/
+def forcedNz (nregs flag : Nat) (steps : List Step) : List Nat :=
+  growForced nregs [flag] [] steps.reverse
+
+/-- One step of the walk is sound, and so is the whole of it.
+
+    The invariant is about the end state throughout: a register in the
+    accumulator is forced non-zero there, given the flag is non-zero
+    there. Both sides being about the end is what lets the walk run
+    backwards while the block runs forwards. -/
+theorem growForced_sound {c : Ctx} {blk flag nregs : Nat} {st0 st' : St}
+    (hsz : st0.regs.size = nregs) :
+    ∀ (rev later : List Step) (acc : List Nat),
+      runStepList c blk st0 (rev.reverse ++ later) = .ok st' →
+      (∀ q ∈ acc, st'.regs[flag]!.v ≠ 0 → st'.regs[q]!.v ≠ 0) →
+      ∀ q ∈ growForced nregs acc later rev,
+        st'.regs[flag]!.v ≠ 0 → st'.regs[q]!.v ≠ 0
+  | [], later, acc, _, hacc => by simpa [growForced] using hacc
+  | s :: rev, later, acc, hrun, hacc => by
+      simp only [List.reverse_cons, List.append_assoc,
+                 List.singleton_append] at hrun
+      simp only [growForced]
+      refine growForced_sound hsz rev (s :: later) _ hrun ?_
+      cases hsel : selForces nregs acc later s with
+      | none => simpa [hsel] using hacc
+      | some pr =>
+        obtain ⟨cc, aa⟩ := pr
+        match s, hsel with
+        | .assign d (.sel (.reg c1) (.reg a1) (.imm z)), hsel =>
+          simp only [selForces] at hsel
+          split at hsel
+          · next hok =>
+            simp only [Option.some.injEq, Prod.mk.injEq] at hsel
+            obtain ⟨hc1, ha1⟩ := hsel
+            subst hc1; subst ha1
+            simp only [Bool.and_eq_true, bne_iff_ne, ne_eq,
+                       decide_eq_true_eq, List.contains_iff_mem] at hok
+            obtain ⟨⟨⟨⟨⟨⟨⟨hd, hz⟩, hdc⟩, hda⟩, hdn⟩, hkd⟩, hkc⟩, hka⟩ := hok
+            have hz0 : z = 0 := by simpa using hz
+            subst hz0
+            obtain ⟨pre, hpre, hrest⟩ :=
+              runStepList_append rev.reverse _ hrun
+            simp only [runStepList, bind, Except.bind] at hrest
+            split at hrest
+            · exact absurd hrest (by simp)
+            · next mid hmid =>
+              simp only [runStep, bind, Except.bind] at hmid
+              split at hmid
+              · exact absurd hmid (by simp)
+              · next v hev =>
+                simp only [Except.ok.injEq] at hmid
+                subst hmid
+                -- The register file has not changed size, so the write
+                -- to `d` really lands.
+                have hpsz : pre.regs.size = nregs := by
+                  rw [runStepList_size _ hpre]; exact hsz
+                have hdlt : d < pre.regs.size := by rw [hpsz]; exact hdn
+                intro q hq hnz
+                have hdnz : st'.regs[d]!.v ≠ 0 := hacc d hd hnz
+                have hdv : st'.regs[d]! = v := by
+                  rw [runStepList_untouched later hkd hrest]
+                  exact Array.getElem!_set!_self _ _ _ hdlt
+                -- Read the select apart.
+                simp only [evalOp] at hev
+                split at hev
+                · exact absurd hev (by simp)
+                · simp only [Except.ok.injEq] at hev
+                  subst hev
+                  -- `c1` first: a zero condition would give a zero
+                  -- result, and the result is not zero.
+                  have hccnz : pre.regs[c1]!.v ≠ 0 := by
+                    intro h0
+                    apply hdnz
+                    rw [hdv]
+                    simp [rd, h0]
+                  have hcf : ((rd pre.regs (Opd.reg c1)).v == 0) = false := by
+                    simpa [rd] using hccnz
+                  -- `a1` next: the result is its value.
+                  have hav : (if ((rd pre.regs (Opd.reg c1)).v == 0) = true
+                        then rd pre.regs (Opd.imm 0)
+                      else rd pre.regs (Opd.reg a1)) = pre.regs[a1]! := by
+                    rw [hcf]
+                    simp only [Bool.false_eq_true, ite_false]
+                    rfl
+                  -- Both survive the write and the rest of the block.
+                  have hccend : st'.regs[c1]! = pre.regs[c1]! := by
+                    rw [runStepList_untouched later hkc hrest]
+                    exact Array.getElem!_set!_ne _ _ _ _ hdc
+                  have haend : st'.regs[a1]! = pre.regs[a1]! := by
+                    rw [runStepList_untouched later hka hrest]
+                    exact Array.getElem!_set!_ne _ _ _ _ hda
+                  simp only [List.mem_cons] at hq
+                  rcases hq with h | h | h
+                  · subst h; rw [hccend]; exact hccnz
+                  · subst h
+                    rw [haend, ← hav, ← hdv]
+                    exact hdnz
+                  · exact hacc q h hnz
+          · exact absurd hsel (by simp)
+
+/-- The chain, for a whole block: a non-zero flag at the branch forces
+    every register the walk collected. -/
+theorem forcedNz_sound {c : Ctx} {blk nregs flag : Nat} {st st' : St}
+    (hsz : st.regs.size = nregs) (steps : List Step)
+    (hrun : runStepList c blk st steps = .ok st')
+    {q : Nat} (hq : q ∈ forcedNz nregs flag steps)
+    (hnz : st'.regs[flag]!.v ≠ 0) : st'.regs[q]!.v ≠ 0 := by
+  refine growForced_sound (c := c) (blk := blk) hsz steps.reverse []
+    [flag] ?_ ?_ q hq hnz
+  · rw [List.reverse_reverse, List.append_nil]; exact hrun
+  · intro r hr
+    simp only [List.mem_singleton] at hr
+    subst hr
+    exact fun h => h
+
 /-! ## The per-block certificate
 
 Everything above comes together here. Each block has its own environment;
@@ -1900,10 +2128,10 @@ claim.
 -/
 
 /-- The guard each block proves, if any, indexed by block. -/
-abbrev GuardTab := Array (Option Guard)
+abbrev GuardTab := Array (List Guard)
 
-def GuardTab.at (gt : GuardTab) (i : Nat) : Option Guard :=
-  if h : i < gt.size then gt[i] else none
+def GuardTab.at (gt : GuardTab) (i : Nat) : List Guard :=
+  if h : i < gt.size then gt[i] else []
 
 /-- Whether a guard is usable at all: the comparison's width must be
     positive, the limit must fit it, and the register's existing claim
@@ -1912,15 +2140,15 @@ def GuardTab.at (gt : GuardTab) (i : Nat) : Option Guard :=
 def guardOk (nregs width : Nat) (e : Env) (g : Guard) : Bool :=
   match e.at g.reg with
   | some (_, hi) =>
-      g.cond < nregs && g.reg < width && 0 < g.w && 0 < g.lim
-        && hi < 2 ^ g.w && g.lim < 2 ^ g.w && g.lim < 2 ^ 64
+      g.cond < nregs && g.reg < width && 0 < g.w && g.w ≤ 64 && 0 < g.lim
+        && hi < 2 ^ (g.w - 1) && g.lim < 2 ^ (g.w - 1)
   | none => false
 
 theorem guardOk_parts {nregs width : Nat} {e : Env} {g : Guard}
     (h : guardOk nregs width e g = true) :
     ∃ lo hi, e.at g.reg = some (lo, hi) ∧ g.cond < nregs ∧ g.reg < width
-      ∧ 0 < g.w ∧ 0 < g.lim ∧ hi < 2 ^ g.w ∧ g.lim < 2 ^ g.w
-      ∧ g.lim < 2 ^ 64 := by
+      ∧ 0 < g.w ∧ g.w ≤ 64 ∧ 0 < g.lim ∧ hi < 2 ^ (g.w - 1)
+      ∧ g.lim < 2 ^ (g.w - 1) := by
   unfold guardOk at h
   split at h
   · next lo hi hat =>
@@ -1928,6 +2156,22 @@ theorem guardOk_parts {nregs width : Nat} {e : Env} {g : Guard}
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
     omega
   · exact absurd h (by simp)
+
+def guardsOk (nregs width : Nat) (e : Env) (gs : List Guard) : Bool :=
+  gs.all (guardOk nregs width e)
+
+def provesGuards (gs : List Guard) (steps : List Step) : Bool :=
+  gs.all (fun g => provesGuard g steps)
+
+/-- Whether taking the branch forces every guard's flag.
+
+    The branch reads one register. A guard's comparison may sit behind a
+    `sel` chain, so the test is whether a non-zero value in the register
+    the branch reads forces a non-zero value in the guard's flag, which
+    `forcedNz` decides. -/
+def guardsForced (nregs cr : Nat) (steps : List Step)
+    (gs : List Guard) : Bool :=
+  gs.all (fun g => (forcedNz nregs cr steps).contains g.cond)
 
 /-- Whether every edge out of a block delivers its claims. -/
 def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
@@ -1938,15 +2182,18 @@ def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
   | .br cnd t f =>
       let plain :=
         (es.at i).subset (es.at t) width && (es.at i).subset (es.at f) width
-      match cnd, gt.at i with
-      | .reg cr, some g =>
-          if g.cond == cr && guardOk nregs width (es.at i) g
-              && provesGuard g blk.steps.toList then
-            -- The guard holds on the `then` edge only.
-            (refineEnv (es.at i) g).subset (es.at t) width
+      match cnd with
+      | .reg cr =>
+          let gs := gt.at i
+          if !gs.isEmpty
+              && guardsForced nregs cr blk.steps.toList gs
+              && guardsOk nregs width (es.at i) gs
+              && provesGuards gs blk.steps.toList then
+            -- The guards hold on the `then` edge only.
+            (refineEnvs (es.at i) gs).subset (es.at t) width
               && (es.at i).subset (es.at f) width
           else plain
-      | _, _ => plain
+      | _ => plain
 
 /-- Whether the per-block certificate justifies the whole kernel. -/
 def checkKernelAt (k : Kernel) (sb : SymBounds) (es : Envs) (gt : GuardTab)
@@ -2046,53 +2293,79 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
               refine ⟨?_, hbufm, hevm, hszm⟩
               simp only [checkTerm, hbr] at hterm
               split at hterm
-              · rename_i cr g hgt
+              · rename_i cr
                 split at hterm
-                · -- The certificate claims a guard, and the block proves it.
+                · -- The certificate claims guards, and the block proves
+                  -- every one of them.
                   next hgood =>
-                    simp only [Bool.and_eq_true, beq_iff_eq] at hgood
-                    obtain ⟨⟨hcr, hok⟩, hpg⟩ := hgood
+                    simp only [Bool.and_eq_true,
+                               Bool.not_eq_true'] at hgood
+                    obtain ⟨⟨⟨hne, hcond⟩, hoks⟩, hpgs⟩ := hgood
                     simp only [Bool.and_eq_true] at hterm
-                    obtain ⟨lo, hi, hat, hcn, hrw, hw, hlimpos, hhi,
-                            hlimw, hlim64⟩ := guardOk_parts hok
                     by_cases hz : (rd mid.regs (Opd.reg cr)).v = 0
-                    · -- The guard is false, so the `else` edge is taken
+                    · -- The guards are false, so the `else` edge is taken
                       -- and no refinement is claimed on it.
                       simp only [hz, beq_self_eq_true, ite_true]
                       exact Env.subset_sound (hwid f) hterm.2 hivm
-                    · -- The guard is true. This is the whole point.
+                    · -- The guards are true. This is the whole point.
                       have hnz : ((rd mid.regs (Opd.reg cr)).v == 0)
                           = false := by simpa using hz
                       simp only [hnz, Bool.false_eq_true, ite_false]
-                      -- The flag really is the comparison's result, and
-                      -- the operand really is what was compared.
+                      refine Env.subset_sound (hwid t) hterm.1
+                        (refineEnvs_holds _ _ hivm ?_)
+                      -- Each guard separately: the flag it set is the one
+                      -- the branch read, so each really bounds.
+                      intro g hg
+                      have hcg : g.cond ∈ forcedNz k.nregs cr
+                          (k.blocks[st.cur]'hcur).steps.toList := by
+                        have hc' : ∀ x ∈ gt.at st.cur,
+                            (forcedNz k.nregs cr
+                              (k.blocks[st.cur]'hcur).steps.toList).contains
+                              x.cond = true := by
+                          simpa [guardsForced] using hcond
+                        simpa using hc' g hg
+                      have hok : guardOk k.nregs width (es.at st.cur) g
+                          = true := by
+                        have ho' : ∀ x ∈ gt.at st.cur,
+                            guardOk k.nregs width (es.at st.cur) x = true := by
+                          simpa [guardsOk] using hoks
+                        exact ho' g hg
+                      have hpg : provesGuard g
+                          (k.blocks[st.cur]'hcur).steps.toList = true := by
+                        have hp' : ∀ x ∈ gt.at st.cur, provesGuard x
+                            (k.blocks[st.cur]'hcur).steps.toList = true := by
+                          simpa [provesGuards] using hpgs
+                        exact hp' g hg
+                      obtain ⟨lo, hi, hat, hcn, hrw, hw, hw64, hlimpos,
+                              hhi, hlimw⟩ := guardOk_parts hok
                       obtain ⟨_, heqf⟩ := provesGuard_sound
                         (st := { regs := regs, ev := st.ev, cur := st.cur,
                                  prev := st.prev })
                         (k.blocks[st.cur]'hcur).steps.toList
                         (by simpa [hsz'] using hcn) hpg hstepsL
-                      have hflag : evalCmp .ult g.w mid.regs[g.reg]!.v
+                      -- The branch's flag forces this guard's flag,
+                      -- through whatever `sel` chain lies between them.
+                      have hfnz : mid.regs[g.cond]!.v ≠ 0 :=
+                        forcedNz_sound (by simp [hsz']) _
+                          hstepsL hcg (by simpa [rd] using hz)
+                      have hflag : evalCmp g.cmpOp g.w mid.regs[g.reg]!.v
                           (BitVec.ofNat 64 g.lim) ≠ 0 := by
-                        rw [← heqf]
-                        simpa [rd, hcr] using hz
-                      -- The operand fits the comparison's width, because
-                      -- the certificate already bounded it.
-                      have hfit : mid.regs[g.reg]!.v.toNat < 2 ^ g.w := by
+                        rw [← heqf]; exact hfnz
+                      have hfit : mid.regs[g.reg]!.v.toNat
+                          < 2 ^ (g.w - 1) := by
                         have hcl := hivm g.reg
                         rw [hat] at hcl
                         obtain ⟨_, hub⟩ := hcl
                         omega
-                      have hb := guard_bound hw hfit hlimw hlim64 hflag
-                      exact Env.subset_sound (hwid t) hterm.1
-                        (refineEnv_holds hivm hb)
-                · -- The guard is claimed but not proved, so neither edge
-                  -- may refine.
+                      exact guard_bound hw hw64 hfit hlimw hflag
+                · -- The guards are claimed but not all proved, so neither
+                  -- edge may refine.
                   simp only [Bool.and_eq_true] at hterm
                   refine Env.subset_sound (hwid _) ?_ hivm
                   split
                   · exact hterm.2
                   · exact hterm.1
-              · -- No guard is claimed for this block.
+              · -- The branch does not test a register.
                 simp only [Bool.and_eq_true] at hterm
                 refine Env.subset_sound (hwid _) ?_ hivm
                 split

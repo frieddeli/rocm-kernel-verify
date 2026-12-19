@@ -233,14 +233,21 @@ def analyse(kir, grid, block, argrange, rounds=200, guards=False):
              ("sym", "bz"): (0, grid[2] - 1)}
     base0, off0 = {}, {}
     for i, prm in enumerate(kir["params"]):
+        # Key by the register the steps name, not by the position in the
+        # parameter list. The two agree today, because the parameters are
+        # the first values the frontend numbers, but nothing in the KIR
+        # says they must, and a mismatch would read one argument's range
+        # as another's.
+        reg = int(prm["reg"])
+        buf = int(prm["index"])
         if prm["is_ptr"]:
             # A pointer is its own base, at offset zero from itself. The
             # bounds question is about the offset, not the address.
-            start[i] = TOP
-            base0[i] = i
-            off0[i] = (0, 0)
+            start[reg] = TOP
+            base0[reg] = buf
+            off0[reg] = (0, 0)
         else:
-            start[i] = argrange.get(prm["name"], TOP)
+            start[reg] = argrange.get(prm["name"], TOP)
 
     succ, cond = cfg(kir)
     entry = kir.get("entry", 0)

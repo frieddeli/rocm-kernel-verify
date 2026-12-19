@@ -715,5 +715,42 @@ jobs:
           print("the guard is read, and only where it is proved")
           PY
 
+      - name: A compiled conjunction must still be read as a guard
+        run: |
+          set -e
+          python3 rkv.py build
+          cat > /tmp/ch.lean <<'LEAN'
+          import RKV.Examples.ChainFits
+          open RKV Examples
+          #print axioms RKV.forcedNz_sound
+          #eval checkKernelAt kTwo sbTwo esTwo gtTwo bTwo #[256] 7
+          #eval checkKernelAt kTwo sbTwo esTwo #[[{ cond := 3, reg := 1, w := 32, lim := 64 }], [], []] bTwo #[256] 7
+          #eval checkKernelAt kTwo sbTwo esTwo #[[{ cond := 6, reg := 1, w := 32, lim := 64 }], [], []] bTwo #[256] 7
+          #eval guardOk 7 7 t0 { cond := 3, reg := 1, w := 32, lim := 2147483648 }
+          LEAN
+          LEAN_PATH=lean/.build lean /tmp/ch.lean > /tmp/ch.out
+          cat /tmp/ch.out
+          python3 - <<'PY'
+          import pathlib
+          lines = [l.strip() for l in
+                   pathlib.Path("/tmp/ch.out").read_text().splitlines()
+                   if l.strip()]
+          ax, got = lines[0], lines[1:]
+          assert "native_decide" not in ax, ax
+          assert "ofReduceBool" not in ax, ax
+          assert "sorryAx" not in ax, ax
+          # `lx < 64 && ly < 4` compiles to one branch over a sel chain.
+          # Both comparisons have to be read, and only the ones the branch
+          # really forces.
+          assert got[0] == "true", got
+          assert got[1] == "false", got
+          assert got[2] == "false", got
+          # A limit at the sign bit is refused: a signed comparison reads
+          # such a value as negative, so it would bound a value far above
+          # the limit.
+          assert got[3] == "false", got
+          print("the chain is walked, and only where the branch forces it")
+          PY
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

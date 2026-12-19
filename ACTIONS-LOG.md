@@ -869,3 +869,53 @@ never give. Better to leave it precisely described than half proved.
    `by_contra` is not in core Lean.
 8. Audit 64 -> 80 hand-written theorems, no axiom beyond Lean's own.
    Fast suite 333 -> 341 checks. CI 36 -> 37 steps.
+
+## 0.13.0 — the guard a real kernel writes
+
+1. Found that 0.12.0's guard support did not apply to the kernels it was
+   built for. `if (r < M && c < N)` becomes two comparisons combined by a
+   `sel` feeding one branch, so the register the branch reads is neither
+   comparison's result. A two-guard test returned false and showed it.
+2. Generalised `GuardTab` to a list of guards per block, with `refineEnvs`
+   folding the refinement. On its own this was groundwork: a single
+   comparison needs only one guard.
+3. Proved `runStepList_append`, so the run splits where the walk splits
+   the block.
+4. Wrote `forcedNz`: a backward walk from the branch's register that
+   collects what a non-zero flag forces. Backwards is the order in which
+   each fact becomes available, because a `sel` is written after the
+   comparisons it combines.
+5. Proved `growForced_sound`. The invariant is about the end state on both
+   sides, which is what lets the walk run backwards while the block runs
+   forwards. The `leaves` conditions keep each fact true at the branch
+   rather than only where it was learned.
+6. `selForces` needs `d != cc`, `d != aa` and `d < nregs`. Without the
+   first two the select would clobber its own operand; without the third
+   the forced register could be outside the file, where a read is the
+   default rather than anything the kernel wrote.
+7. Used `trace_state` to read the destructuring shape instead of guessing
+   it, after one wrong guess. That is the second time this session the
+   lesson paid.
+8. Tested: `lx < 64 && ly < 4` as the compiler leaves it now checks, both
+   comparisons read. Dropping either guard is refused, and so is a guard
+   whose flag the branch does not force. Kept as
+   `lean/RKV/Examples/ChainFits.lean`, Class B, with a suite test and a
+   CI step.
+9. Audit 80 -> 84 hand-written theorems. Fast suite 341 -> 349 checks.
+10. Then checked which comparison real IR uses: 44 `slt`, no `ult`, across
+    this repository's examples. An unsigned-only guard would never have
+    fired. Added `Guard.signed`, defaulting to signed, and restated both
+    width conditions against the sign bit: a value at or above
+    `2 ^ (w - 1)` is negative to a signed comparison and would bound a
+    value far above the limit. Both refusals are in the suite, paired with
+    the sound case.
+11. One script nearly deleted the file: a slice bounded by `end RKV` ran
+    to the file's last line. The assert that followed fired first, so
+    nothing was written. Bound such a slice by the next section, never by
+    a token that recurs at the end.
+12. Hardened the probe: it keyed each argument's range by its position in
+    the parameter list, not by the register the steps name. The two agree
+    today, because the parameters are the first values the frontend
+    numbers, but nothing in the KIR says they must, and a mismatch would
+    read one argument's range as another's. The change moves no figure:
+    the split-K run is identical byte for byte.

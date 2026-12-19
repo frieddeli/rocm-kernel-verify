@@ -511,8 +511,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.12. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and eighty theorems in the
+Version 0.13. Six specs, ten worked examples, three wait-counter families,
+a host capture through nine entry points, and eighty-four theorems in the
 Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
@@ -567,7 +567,7 @@ Not done, in order:
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. Eighty hand-written
+   the cases where its bound would not hold. Eighty-four hand-written
    theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
@@ -668,13 +668,44 @@ Not done, in order:
    certificate with no guard claimed is refused, and so is one naming the
    wrong register.
 
+   **The guard a real kernel writes is a conjunction**, and that does not
+   survive compilation as two branches. `if (r < M && c < N)` becomes two
+   comparisons combined by a `sel` feeding one branch, so the register the
+   branch reads is neither comparison's result, and reading only that
+   register would bound nothing.
+
+   `forcedNz` walks the block backwards from the branch's register and
+   collects what a non-zero flag forces to be non-zero. Backwards is the
+   order in which each fact becomes available, because a `sel` is written
+   after the comparisons it combines. `growForced_sound` carries the
+   argument: a `sel` whose false arm is zero is non-zero only when its
+   condition and its true arm are both non-zero, and the `leaves`
+   conditions keep each fact true at the branch rather than only where it
+   was learned.
+
+   `lean/RKV/Examples/ChainFits.lean` is the worked case: `lx < 64 &&
+   ly < 4` as the compiler leaves it. Both comparisons are read. Dropping
+   either guard is refused, and so is a guard whose flag the branch does
+   not force.
+
+   A guard records whether the kernel compared **signed**, and signed is
+   the default: clang emits `icmp slt` for a plain `int` index, and across
+   this repository's examples the IR holds 44 `slt` and no `ult`. An
+   unsigned-only guard would never have fired on a real kernel.
+
+   That is why both width conditions are stated against the sign bit
+   rather than the width. A value at or above `2 ^ (w - 1)` is negative to
+   a signed comparison: it would compare below the limit while being far
+   above it. `guardOk` refuses such a range, and refuses such a limit, and
+   both refusals are in the suite paired with the sound case.
+
    **What is still missing is the certificate itself.** `rangeSoundAt`
    checks one it is given; nothing yet produces one, so `rkv.py check`
    cannot ask P0-7 about a real kernel. The probe computes exactly these
    environments, so the remaining work is to move that into the frontend
-   and emit them, together with a `GuardTab` that allows several guards
-   per block: the compiler turns `if (r < M && c < N)` into a `sel` chain
-   feeding one branch, and the probe already takes that apart.
+   and emit them. The Lean side now accepts what the probe computes: one
+   environment per block, several guards per branch, and a guard sitting
+   behind a `sel` chain.
 
    The two accesses that do not bound at all are the loop-carried matrix
    loads. They need a relational claim between the loop counter and the
