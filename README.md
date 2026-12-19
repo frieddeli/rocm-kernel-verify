@@ -512,7 +512,7 @@ the right finding.
 ## Status and roadmap
 
 Version 0.10. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and thirty-seven theorems in the Lean
+a host capture through nine entry points, and forty-two theorems in the Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
 conflict for every stored value the frontend can translate.
@@ -566,7 +566,7 @@ Not done, in order:
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. Thirty-seven hand-written
+   the cases where its bound would not hold. Forty-two hand-written
    theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
@@ -595,9 +595,15 @@ Not done, in order:
    lemma. Without it the result would have been about this file's own code
    rather than the tool's.
 
-   What is still missing is the phis, the terminator's refinement on a
-   branch, and the induction across blocks that turns all of this into a
-   verdict. The two accesses that do not bound at
+   The phis are covered too. A certificate cannot know which predecessor
+   an execution arrived from, so `checkPhi` demands that every arm's claim
+   fit the destination's, and `runPhis_sound` is stated against `runPhis`
+   itself.
+
+   What is still missing is the terminator's refinement on a branch, which
+   is where a guard enters and where the certificate has to become one
+   environment per block, and the induction across blocks that turns all
+   of this into a verdict. The two accesses that do not bound at
    all are the loop-carried matrix loads. See `docs/probes/` for the probe
    and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.

@@ -94,6 +94,11 @@ CLASS_A = [
     "RKV.foldlM_eq_runStepList",
     "RKV.array_fold_eq",
     "RKV.block_steps_sound",
+    "RKV.Env.holds_set",
+    "RKV.all_of_mem",
+    "RKV.writeBack_sound",
+    "RKV.phi_pairs_sound",
+    "RKV.runPhis_sound",
     # CLASS_A ends here. The suite patches this list to prove the audit can
     # fail, and anchors on this line: a name would move whenever a theorem
     # is added, and a patch that matches nothing fails open.

@@ -741,3 +741,36 @@ caught `evalBin` truncating to `w` bits and `gep` sign-extending its index.
 37 hand-written theorems, no axiom beyond Lean's own. Still not a verdict:
 the phis, the terminator's refinement on a branch, and the induction across
 blocks remain.
+
+## 0.10.2 — the phis, and four wrong guesses about one `split`
+
+A certificate cannot know which predecessor an execution arrived from, so
+`checkPhi` demands that every arm's claim fit the destination's. Whichever
+arm `find?` selects, the value is then contained. `runPhis_sound` is stated
+against `runPhis` itself, through `writeBack` and the fold that collects the
+pairs.
+
+The proof was straightforward and getting Lean to agree was not. Four
+attempts went into one `split`:
+
+- `next a hfind =>` left `a` out of scope in the branch that needed it.
+- `rename_i arm hfind` bound `arm : List (Nat × Val)`, the accumulator,
+  because the split had reached the `Except.bind` rather than the `find?`
+  inside it. A second `split` was needed.
+- `Array.all_eq_true` is stated over indices, while `find?` yields
+  membership, so `all_of_mem` now bridges them.
+- `simpa [checkPhi] using ...` produced a term of the wrong shape; stating
+  the `all` explicitly in a `have` fixed it.
+
+Printing the goal with `trace_state` settled it in one step and should have
+come before the second guess, not the fourth. Guessing at a tactic's
+bindings is the same mistake as guessing at an instruction's semantics, and
+it has the same cure: look.
+
+Also factored out `Env.holds_set`, the one-register-write lemma, which the
+steps and the phis both need. It was inlined in `checkStep_sound` first.
+
+42 hand-written theorems, no axiom beyond Lean's own. Still not a verdict:
+the terminator's refinement on a branch, where a guard enters and the
+certificate has to become one environment per block, and the induction
+across blocks.

@@ -52,8 +52,15 @@ list function defined nearby. That took a bridge lemma, `array_fold_eq`,
 and it was worth insisting on: without it the result would be about this
 file's own code instead of the tool's.
 
-Still missing, and this is not a verdict yet: the phis, the terminator's
-refinement on a branch, and the induction across blocks. The certificate
+The phis are covered too. A certificate cannot know which predecessor an
+execution arrived from, so `checkPhi` demands that every arm's claim fit
+the destination's, and `runPhis_sound` is stated against `runPhis` itself,
+through `writeBack` and the fold that collects the pairs.
+
+Still missing, and this is not a verdict yet: the terminator's refinement
+on a branch, which is where a guard enters and where the certificate has to
+become one environment per block, and the induction across blocks. The
+certificate
 design is why this is tractable at all. Verifying an abstract interpreter
 means proving a fixpoint correct; checking its output is one local test
 per step, which is

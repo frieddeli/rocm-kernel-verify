@@ -497,6 +497,25 @@ def checkStep (e : Env) : Step → Bool
   | .assign dst op => (transfer e op).subset (e.at dst)
   | _ => true
 
+/-- Writing one register preserves the certificate when the value written
+    satisfies that register's claim. Every other register keeps its value,
+    and out of range the write is dropped and the old value stands.
+
+    Both the steps and the phis write registers, so this is proved once
+    and used by each. -/
+theorem Env.holds_set {e : Env} {regs : Array Val} {dst : Nat} {v : Val}
+    (h : e.holds regs) (hv : (e.at dst).holds v.v) :
+    e.holds (regs.set! dst v) := by
+  intro i
+  by_cases hi : dst = i
+  · subst hi
+    by_cases hd : dst < regs.size
+    · rw [Array.getElem!_set!_self _ _ _ hd]; exact hv
+    · have : regs.set! dst v = regs := by
+        simp [Array.set!_eq_setIfInBounds, Array.setIfInBounds, hd]
+      rw [this]; exact h dst
+  · rw [Array.getElem!_set!_ne _ _ _ _ hi]; exact h i
+
 /-- The step case. A checked step preserves the certificate's claim.
 
     The write lands in `dst`, where `checkStep` has verified the claim
@@ -514,23 +533,10 @@ theorem checkStep_sound {e : Env} {c : Ctx} {blk : Nat} {st st' : St}
   · next v hev =>
     simp only [Except.ok.injEq] at hrun
     subst hrun
-    intro i
-    by_cases hi : dst = i
-    · subst hi
-      by_cases hd : dst < st.regs.size
-      · rw [Array.getElem!_set!_self _ _ _ hd]
-        have hsub : (transfer e op).subset (e.at dst) = true := by
-          simpa [checkStep] using hchk
-        exact Iv.subset_sound hsub (transfer_sound h op hev)
-      · -- The write is dropped, so the register keeps the value whose
-        -- claim already held.
-        have hge : st.regs.size ≤ dst := Nat.le_of_not_lt hd
-        have : st.regs.set! dst v = st.regs := by
-          simp [Array.set!_eq_setIfInBounds, Array.setIfInBounds, hd]
-        rw [this]
-        exact h dst
-    · rw [Array.getElem!_set!_ne _ _ _ _ hi]
-      exact h i
+    refine Env.holds_set h ?_
+    have hsub : (transfer e op).subset (e.at dst) = true := by
+      simpa [checkStep] using hchk
+    exact Iv.subset_sound hsub (transfer_sound h op hev)
 
 /-- Every step but an assignment leaves the registers alone: they push an
     event and nothing else. A claim about registers therefore survives
@@ -651,5 +657,112 @@ theorem block_steps_sound {e : Env} {c : Ctx} {blk : Nat}
     e.holds st'.regs := by
   rw [array_fold_eq] at hrun
   exact runStepList_sound steps.toList h hchk hrun
+
+/-! ## The phis
+
+`runPhis` reads one arm per phi, chosen by the predecessor, and commits
+them together through `writeBack`. The certificate cannot know which
+predecessor an execution came from, so the check demands that *every*
+arm's claim fits the destination's. Whichever arm is taken, the value is
+then contained.
+-/
+
+/-- `Array.all` is stated over indices; membership is what a `find?`
+    result gives. This bridges them. -/
+theorem all_of_mem {α : Type} {f : α → Bool} {xs : Array α}
+    (h : xs.all f = true) {a : α} (ha : a ∈ xs) : f a = true := by
+  obtain ⟨i, hi, rfl⟩ := Array.getElem_of_mem ha
+  exact Array.all_eq_true.mp h i hi
+
+/-- Every arm of a phi must fit the claim made for its destination. -/
+def checkPhi (e : Env) (p : Phi) : Bool :=
+  p.arms.all (fun a => (ivOpd e a.2).subset (e.at p.dst))
+
+def checkPhis (e : Env) (phis : Array Phi) : Bool :=
+  phis.all (checkPhi e)
+
+/-- Committing a list of writes preserves the certificate when each value
+    written satisfies its register's claim. -/
+theorem writeBack_sound {e : Env} :
+    ∀ (regs : Array Val) (pairs : List (Nat × Val)), e.holds regs →
+      (∀ d v, (d, v) ∈ pairs → (e.at d).holds v.v) →
+      e.holds (writeBack regs pairs)
+  | regs, [], h, _ => h
+  | regs, (d, v) :: rest, h, hp => by
+      simp only [writeBack]
+      refine writeBack_sound _ rest ?_ ?_
+      · exact Env.holds_set h (hp d v (by simp))
+      · intro d' v' hm
+        exact hp d' v' (by simp [hm])
+
+/-- The pairs `runPhis` collects all satisfy their destinations' claims,
+    when every phi checks. The fold builds the list, so this is an
+    induction over it. -/
+theorem phi_pairs_sound {e : Env} {regs : Array Val} {blk prev : Nat}
+    (h : e.holds regs) :
+    ∀ (ps : List Phi) (acc : List (Nat × Val)),
+      (∀ p, p ∈ ps → checkPhi e p = true) →
+      (∀ d v, (d, v) ∈ acc → (e.at d).holds v.v) →
+      ∀ {out : List (Nat × Val)},
+        List.foldlM (m := Except Err) (fun acc p =>
+          match p.arms.find? (fun a => a.1 == prev) with
+          | none => .error (.noPhiArm blk prev)
+          | some a => .ok ((p.dst, rd regs a.2) :: acc)) acc ps = .ok out →
+        ∀ d v, (d, v) ∈ out → (e.at d).holds v.v
+  | [], acc, _, hacc, out, hf => by
+      simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hf
+      subst hf; exact hacc
+  | p :: rest, acc, hps, hacc, out, hf => by
+      simp only [List.foldlM_cons, bind, Except.bind] at hf
+      -- The first split reaches the bind, not the arm: it names the
+      -- accumulator the step produced. A second split opens the `find?`
+      -- that produced it.
+      split at hf
+      · exact absurd hf (by simp)
+      · rename_i mid hstep
+        split at hstep
+        · exact absurd hstep (by simp)
+        · rename_i arm hfind
+          simp only [Except.ok.injEq] at hstep
+          subst hstep
+          have hnew : ∀ d v, (d, v) ∈ (p.dst, rd regs arm.2) :: acc →
+              (e.at d).holds v.v := by
+            intro d v hm
+            cases hm with
+            | head =>
+              -- `find?` chose one of this phi's own arms, so a check
+              -- covering every arm covers it.
+              have harm : arm ∈ p.arms := Array.mem_of_find?_eq_some hfind
+              have hp : p.arms.all
+                  (fun a => (ivOpd e a.2).subset (e.at p.dst)) = true := by
+                simpa [checkPhi] using hps p (by simp)
+              have hall : (ivOpd e arm.2).subset (e.at p.dst) = true :=
+                all_of_mem hp harm
+              exact Iv.subset_sound hall (ivOpd_sound h arm.2)
+            | tail _ hrest => exact hacc d v hrest
+          exact phi_pairs_sound h rest _
+            (fun q hq => hps q (by simp [hq])) hnew hf
+
+/-- The phi case, stated against `runPhis` itself.
+
+    A certificate whose claim for each phi's destination covers every one
+    of that phi's arms survives the phis, whichever predecessor the
+    execution arrived from. -/
+theorem runPhis_sound {e : Env} {regs regs' : Array Val} {blk prev : Nat}
+    (phis : Array Phi) (h : e.holds regs)
+    (hchk : checkPhis e phis = true)
+    (hrun : runPhis blk prev regs phis = .ok regs') :
+    e.holds regs' := by
+  simp only [runPhis, bind, Except.bind] at hrun
+  split at hrun
+  · exact absurd hrun (by simp)
+  · rename_i pairs hpairs
+    simp only [Except.ok.injEq] at hrun
+    subst hrun
+    refine writeBack_sound _ pairs h ?_
+    rw [← Array.foldlM_toList] at hpairs
+    refine phi_pairs_sound h phis.toList [] ?_ (by simp) hpairs
+    intro q hq
+    exact all_of_mem hchk (by simpa using hq)
 
 end RKV

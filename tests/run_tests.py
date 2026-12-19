@@ -321,7 +321,8 @@ def test_docs() -> None:
              32: "thirty-two", 33: "thirty-three",
              34: "thirty-four", 35: "thirty-five", 36: "thirty-six",
              37: "thirty-seven", 38: "thirty-eight", 39: "thirty-nine",
-             40: "forty"}
+             40: "forty", 41: "forty-one", 42: "forty-two",
+             43: "forty-three", 44: "forty-four", 45: "forty-five"}
     n_ex = len([d for d in (ROOT / "examples").iterdir() if d.is_dir()])
     check(f"the README says {words[n_ex]} worked examples",
           f"{words[n_ex]} worked examples" in main_doc,
