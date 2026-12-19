@@ -600,12 +600,24 @@ Not done, in order:
    fit the destination's, and `runPhis_sound` is stated against `runPhis`
    itself.
 
-   What is still missing is the terminator's refinement on a branch, which
-   is where a guard enters and where the certificate has to become one
-   environment per block, and the induction across blocks that turns all
-   of this into a verdict. The two accesses that do not bound at
-   all are the loop-carried matrix loads. See `docs/probes/` for the probe
-   and how to repeat it.
+   What is still missing is three things, and writing the access check
+   found the third.
+
+   The terminator's refinement on a branch, which is where a guard enters.
+   That needs the certificate to become one environment per block, and it
+   needs the branch condition traced back to the comparison that defined
+   it, since a non-zero flag on its own bounds nothing.
+
+   The induction across blocks, over `runFuel`.
+
+   And a buffer tag per register. `Iv` bounds a `Val`'s offset and says
+   nothing about which buffer it points into, while an access is in bounds
+   or not only relative to one buffer's size. The certificate therefore
+   has to claim both, and the probe already tracks them separately. This
+   was not obvious until the access check was attempted.
+
+   The two accesses that do not bound at all are the loop-carried matrix
+   loads. See `docs/probes/` for the probe and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.
    P0-6 decides the integer case both ways: it compares what two lanes
    store, passes them when equal and fails them when they differ, and it

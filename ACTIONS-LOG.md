@@ -774,3 +774,29 @@ steps and the phis both need. It was inlined in `checkStep_sound` first.
 the terminator's refinement on a branch, where a guard enters and the
 certificate has to become one environment per block, and the induction
 across blocks.
+
+## 0.10.2 — what the access check found before it was written
+
+Attempting the access check turned up a gap in the design that was not
+visible from the proofs already done. `Iv` bounds a `Val`'s offset. It says
+nothing about which buffer that offset points into, and an access is in
+bounds or out only relative to one buffer's size. So the certificate has to
+claim a buffer tag per register as well as an interval.
+
+The Python probe already does this, tracking `base` and `off` apart. The
+Lean side borrowed the interval half and not the other, and nothing in the
+step, block or phi proofs noticed, because none of them mentions a buffer.
+
+That is worth recording as a kind of error the proofs cannot catch. Each
+theorem so far is about registers holding values inside claimed intervals,
+and every one of them is true and useful. None of them is about memory, so
+the missing half of the claim stayed invisible until something tried to
+reach memory. The remaining work was being described as "the induction
+across blocks" when it was really that plus a representation change.
+
+Stopping here rather than pushing on. The remaining pieces are the branch
+refinement, which needs a flag traced back to the comparison that set it,
+the cross-block induction, and the buffer tags. The refinement in
+particular rests on an SSA fact about executions that has not been stated,
+and a shortcut there would produce exactly the unsound PASS this tool must
+never give. Better to leave it precisely described than half proved.

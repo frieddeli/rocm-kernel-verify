@@ -57,10 +57,20 @@ execution arrived from, so `checkPhi` demands that every arm's claim fit
 the destination's, and `runPhis_sound` is stated against `runPhis` itself,
 through `writeBack` and the fold that collects the pairs.
 
-Still missing, and this is not a verdict yet: the terminator's refinement
-on a branch, which is where a guard enters and where the certificate has to
-become one environment per block, and the induction across blocks. The
-certificate
+Still missing, and this is not a verdict yet. Writing the access check
+found the third item, which was not obvious before:
+
+- The terminator's refinement on a branch, where a guard enters. It needs
+  one environment per block, and the branch condition traced back to the
+  comparison that defined it, since a non-zero flag bounds nothing by
+  itself.
+- The induction across blocks, over `runFuel`.
+- A buffer tag per register. `Iv` bounds a `Val`'s offset and says nothing
+  about which buffer it points into, while an access is in bounds only
+  relative to one buffer's size. The certificate has to claim both, and
+  the probe already tracks them apart.
+
+The certificate
 design is why this is tractable at all. Verifying an abstract interpreter
 means proving a fixpoint correct; checking its output is one local test
 per step, which is
