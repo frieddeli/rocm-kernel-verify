@@ -10,6 +10,7 @@ Derived from the design of facebookresearch/lean_kernel_verify (MIT).
 from __future__ import annotations
 
 import range_cert
+import range_family
 
 import json
 
@@ -255,12 +256,13 @@ def emit(kir: dict, case: dict, module: str = "Case",
     want4 = "p0_4" in asked
     want6 = "p0_6" in asked
     want7 = "p0_7" in asked
+    want8 = "p0_8" in asked
     if (want4 or want6) and kir.get("lds_refusals"):
         raise EmitError(
             f"cannot emit spec {'p0_4' if want4 else 'p0_6'}: the slicer "
             "refused an LDS address")
     if not (want3 or want1 or want2 or want4 or want6
-            or want7):
+            or want7 or want8):
         raise EmitError("the case file requests no spec")
     if want1 and kir.get("load_refusals"):
         raise EmitError(
@@ -295,6 +297,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
         "import RKV.Spec.Race",
         "import RKV.Spec.Family",
         "import RKV.Spec.Range",
+        "import RKV.Spec.Linear",
         "",
         f"namespace RKV.{module}",
         "",
@@ -546,6 +549,20 @@ def emit(kir: dict, case: dict, module: str = "Case",
         except range_cert.Declined as why:
             raise EmitError(
                 f"cannot emit spec p0_7: the range analysis refused this "
+                f"kernel: {why}") from why
+        lines.append("")
+        lines.append(body)
+    if want8:
+        # P0-8 reasons about a *range* of launches. Every bound it uses
+        # moves with the launch's own argument, so one check covers the
+        # whole range rather than a list of its members. The reading is
+        # mechanical and refuses rather than guesses.
+        try:
+            cert = range_family.read(kir, case)
+            body = range_family.emit(cert)
+        except range_family.Declined as why:
+            raise EmitError(
+                f"cannot emit spec p0_8: the range analysis refused this "
                 f"kernel: {why}") from why
         lines.append("")
         lines.append(body)

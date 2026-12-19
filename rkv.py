@@ -180,6 +180,12 @@ CLASS_A = [
     "RKV.gepBound_sound",
     "RKV.guardedAccessFits_sound",
     "RKV.guardedAccessFits_last",
+    # A guard that is not strict, which is how `i <= n` compiles, and
+    # which a buffer sized by the argument does not admit.
+    "RKV.guardBoundC_eval",
+    "RKV.guardBoundLe_eval",
+    "RKV.guard_refines_le",
+    "RKV.guardedAccessFitsLe_sound",
     "RKV.runStepList_append",
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
@@ -189,7 +195,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -322,6 +328,7 @@ SPEC_THEOREM = {
     "p0_5": "p0_5_waits_cover_uses",
     "p0_6": "p0_6_lane_write_safe",
     "p0_7": "p0_7_accesses_in_bounds_by_range",
+    "p0_8": "p0_8_accesses_in_bounds_over_a_range",
 }
 SPEC_TITLE = {
     "p0_3": "P0-3 output coverage exactly once",
@@ -331,6 +338,7 @@ SPEC_TITLE = {
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
     "p0_7": "P0-7 in bounds for every work item of each launch",
+    "p0_8": "P0-8 in bounds for every launch in a range",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -376,8 +384,9 @@ def _finding_kind(brief: str, labels: list[str]) -> str:
 
 
 def _classify_range(thm: str, ax: list[str] | None,
-                    brief: str | None) -> tuple[str, list[str]]:
-    """P0-7's verdict, which is never a FAIL.
+                    brief: str | None,
+                    spec: str = "p0_7") -> tuple[str, list[str]]:
+    """A range verdict, which is never a FAIL.
 
     The emitted theorem is conditional on the certificate checking, so the
     module compiles either way and the evaluator carries the verdict. A
@@ -399,9 +408,15 @@ def _classify_range(thm: str, ax: list[str] | None,
     if brief != "ok":
         return UNDECIDED, [
             "the range analysis could not bound every access for the "
-            "whole launch",
+            + ("whole range" if spec == "p0_8" else "whole launch"),
             "a false here is the analysis declining, not a "
             "counterexample; P0-1 decides a single input"]
+    if spec == "p0_8":
+        return PASS, [
+            "trust base: the Lean kernel proved the bound sufficient, "
+            "and the evaluator read the comparison",
+            "every bound moves with the launch's own argument, so this "
+            "covers the whole range and not a list of its members"]
     return PASS, [
         "trust base: the evaluator decided the certificate, and the Lean "
         "kernel proved it sufficient",
@@ -416,8 +431,8 @@ def _classify_spec(out: str, spec: str, briefs: dict[str, str],
     brief = briefs.get(spec)
     notes: list[str] = []
 
-    if spec == "p0_7":
-        return _classify_range(thm, ax, brief)
+    if spec in ("p0_7", "p0_8"):
+        return _classify_range(thm, ax, brief, spec)
 
     if ax is None:
         return ERROR, [f"no `#print axioms` line for {thm}"]
@@ -559,7 +574,28 @@ def _check_ir(case: dict, case_path: pathlib.Path, args,
         shown = ", ".join(labels[:8])
         if len(labels) > 8:
             shown += f", and {len(labels) - 8} more"
-        for spec in per.values():
+        rng = (case.get("family") or {}).get("range")
+        for name, spec in per.items():
+            if name == "p0_8" and rng:
+                # P0-8's whole point is that it does NOT enumerate. Its
+                # bounds move with the argument, so one statement covers
+                # the range. Telling it the launch list would contradict
+                # the verdict rather than qualify it.
+                vary = (case.get("family") or {}).get("vary")
+                if spec["verdict"] == PASS:
+                    spec["notes"].append(
+                        f"covered every launch with {vary} in "
+                        f"{rng[0]} .. {rng[1]}, as one statement")
+                    spec["notes"].append(
+                        "nothing is claimed outside that range, nor for "
+                        "any other argument")
+                else:
+                    # It declined, so it covered nothing. Name the range
+                    # it was asked about, not one it answered for.
+                    spec["notes"].append(
+                        f"asked about every launch with {vary} in "
+                        f"{rng[0]} .. {rng[1]}; no launch is covered")
+                continue
             spec["notes"].append(
                 f"covered {len(labels)} launches: {shown}")
             spec["notes"].append(
@@ -622,7 +658,7 @@ def cmd_check(args) -> int:
     case_path = pathlib.Path(args.case)
     case = load_case(case_path)
     ir_wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4",
-                            "p0_6", "p0_7")
+                            "p0_6", "p0_7", "p0_8")
                  if k in case["spec"]]
     isa_wanted = "p0_5" in case["spec"]
     if not ir_wanted and not isa_wanted:

@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.21.0 — 2026-12-20
+
+### Added, P0-8: in bounds for every launch in a range
+Version 0.20.0 proved the reasoning a range needs. Nothing read a
+kernel's IR and proposed one, so a range was stated by hand. P0-8 is the
+spec that asks it of a real kernel.
+
+A case file declares a `range` beside its family's `values`. `values` is
+what P0-7 enumerates; `range` is what P0-8 answers in **one** statement.
+Nothing grows with the range's size: `[1, 100000]` costs what `[1, 10]`
+costs, which the suite checks by emitting both and comparing.
+
+```
+$ rkv.py check --case examples/family/fill_ok.case.json
+  p0_8  PASS      P0-8 in bounds for every launch in a range
+        - covered every launch with n in 1 .. 100000, as one statement
+
+$ rkv.py check --case examples/family/fill_bug.case.json
+  p0_8  UNDECIDED P0-8 in bounds for every launch in a range
+        - asked about every launch with n in 1 .. 100000; no launch is
+          covered
+```
+
+### The separation rests on arithmetic, not shape
+`fill_bug` compiles `i <= n` to `icmp sgt i, n` with the branch inverted,
+so the store sits on the `else` edge. Reading only `icmp slt` taken would
+have declined that kernel for its shape, which proves nothing. Both
+shapes are now read, so both kernels are read the same way and the
+verdict turns on one term: a strict guard bounds the index at `n - 1`, so
+the access reaches `4n` and the `4n` buffer holds it; a guard that is not
+strict bounds it at `n`, so the access reaches `4n + 4` and it does not.
+
+The suite checks that the two accesses differ in nothing but the guard.
+
+### What it declines
+One varied argument only; a guard against an argument only; no LDS, which
+a launch sizes rather than an argument. Each refusal names the access.
+
+The audit grew from 114 hand-written theorems to 118. The emitted
+implication needs no compiler axiom at all, because Lean's own kernel
+decides the comparison.
+
 ## 0.20.0 — 2026-12-20
 
 ### Added, the reasoning from a guard to a buffer

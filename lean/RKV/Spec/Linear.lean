@@ -402,23 +402,45 @@ def ArgPin.holds (vals : Array Nat) (p : ArgPin) (regs : Array Val) :
 
     `i <? n` taken means `i < n`, so `i ≤ n - 1`: the bound is the
     argument's linear form with a constant of `-1`. -/
-def guardBound (arg : Nat) : LinB :=
-  { const := -1, coeff := Array.ofFn (n := arg + 1)
+def guardBoundC (arg : Nat) (c : Int) : LinB :=
+  { const := c, coeff := Array.ofFn (n := arg + 1)
       fun i => if i.val = arg then 1 else 0 }
 
-/-- The bound a guard yields reads back as the argument less one. -/
-theorem guardBound_eval (arg : Nat) (vals : Array Nat) :
-    (guardBound arg).eval vals = (vals.getD arg 0 : Int) - 1 := by
-  have h := LinB.eval_single (guardBound arg) vals arg
-    (by simp [guardBound, Array.getD])
+/-- A strict guard, `i < n`, which bounds the index at `n - 1`. -/
+def guardBound (arg : Nat) : LinB := guardBoundC arg (-1)
+
+/-- A guard that is not strict, `i ≤ n`, which bounds the index at `n`.
+
+    A kernel written with `<=` compiles to this, and the constant it
+    leaves behind is what makes such a kernel fail the comparison: one
+    element of the buffer is not there. -/
+def guardBoundLe (arg : Nat) : LinB := guardBoundC arg 0
+
+/-- A guard's bound reads back as the argument plus the constant. -/
+theorem guardBoundC_eval (arg : Nat) (c : Int) (vals : Array Nat) :
+    (guardBoundC arg c).eval vals = (vals.getD arg 0 : Int) + c := by
+  have h := LinB.eval_single (guardBoundC arg c) vals arg
+    (by simp [guardBoundC, Array.getD])
     (by
       intro i hi
       by_cases hlt : i < arg + 1
-      · simp [guardBound, Array.getD, hlt, hi]
-      · simp [guardBound, Array.getD, hlt])
-    (by simp [guardBound])
+      · simp [guardBoundC, Array.getD, hlt, hi]
+      · simp [guardBoundC, Array.getD, hlt])
+    (by simp [guardBoundC])
   rw [h]
-  simp [guardBound]
+  simp [guardBoundC]
+  omega
+
+/-- A strict guard bounds the index at the argument less one. -/
+theorem guardBound_eval (arg : Nat) (vals : Array Nat) :
+    (guardBound arg).eval vals = (vals.getD arg 0 : Int) - 1 := by
+  rw [guardBound, guardBoundC_eval]
+  omega
+
+/-- A guard that is not strict bounds it at the argument itself. -/
+theorem guardBoundLe_eval (arg : Nat) (vals : Array Nat) :
+    (guardBoundLe arg).eval vals = (vals.getD arg 0 : Int) := by
+  rw [guardBoundLe, guardBoundC_eval]
   omega
 
 /-- The refinement a taken guard yields.
@@ -432,6 +454,20 @@ theorem guard_refines {vals : Array Nat} {regs : Array Val}
     LinIv.holds vals (some (0, guardBound p.arg)) regs[idx]!.v := by
   refine ⟨Nat.zero_le _, ?_⟩
   rw [guardBound_eval]
+  rw [ArgPin.holds] at hp
+  omega
+
+/-- The refinement a guard that is not strict yields.
+
+    The kernel compared with `<=`, so the index reaches the argument
+    itself. The bound is one larger than a strict guard's, and that one
+    is what a buffer sized by the argument does not have. -/
+theorem guard_refines_le {vals : Array Nat} {regs : Array Val}
+    {p : ArgPin} (hp : p.holds vals regs) {idx : Nat}
+    (hle : regs[idx]!.v.toNat ≤ regs[p.reg]!.v.toNat) :
+    LinIv.holds vals (some (0, guardBoundLe p.arg)) regs[idx]!.v := by
+  refine ⟨Nat.zero_le _, ?_⟩
+  rw [guardBoundLe_eval]
   rw [ArgPin.holds] at hp
   omega
 
@@ -500,6 +536,30 @@ theorem guardedAccessFits_sound {arg scale off bytes : Nat} {size : LinB}
   rw [harg] at hhi
   exact accessFits_sound h vals _
     (gepBound_sound hhi scale off)
+
+/-- Whether a guarded, scaled access is certainly in bounds when the
+    guard is not strict. -/
+def guardedAccessFitsLe (arg scale off bytes : Nat) (size : LinB) :
+    Bool :=
+  accessFits (gepBound (guardBoundLe arg) scale off) bytes size
+
+/-- The same conclusion for a guard that is not strict.
+
+    A kernel written with `<=` has to reach this, and a buffer sized by
+    the argument does not let it: the comparison leaves a positive
+    constant, which `LinB.le` refuses. -/
+theorem guardedAccessFitsLe_sound {arg scale off bytes : Nat}
+    {size : LinB} (h : guardedAccessFitsLe arg scale off bytes size
+      = true)
+    (vals : Array Nat) {regs : Array Val} {p : ArgPin} {idx : Nat}
+    (hp : p.holds vals regs) (harg : p.arg = arg)
+    (hle : regs[idx]!.v.toNat ≤ regs[p.reg]!.v.toNat) :
+    ((regs[idx]!.v.toNat * scale + off : Nat) : Int) + (bytes : Int)
+      ≤ size.eval vals := by
+  have hg := guard_refines_le hp hle
+  obtain ⟨_, hhi⟩ := hg
+  rw [harg] at hhi
+  exact accessFits_sound h vals _ (gepBound_sound hhi scale off)
 
 /-- And the same conclusion stated as the bounds checker wants it: the
     last byte touched is inside the buffer. -/

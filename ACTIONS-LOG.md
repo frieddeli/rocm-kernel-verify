@@ -1119,3 +1119,25 @@ never give. Better to leave it precisely described than half proved.
    already released. Filed this work under 0.20.0 instead.
 5. Still not done, and still said so: nothing reads a kernel's IR and
    proposes a range, so P0-7 enumerates and a range is stated by hand.
+
+## 0.21.0 — P0-8, a verdict about a range
+
+1. Wrote `frontend/range_family.py`, which reads five things off a
+   kernel: the argument's register, the guard against it, the element
+   size, the access width, and the buffer's size as a linear form.
+2. Found the buggy kernel was declined for its SHAPE, not its
+   arithmetic: `i <= n` compiles to `icmp sgt` with the branch inverted,
+   so the store is on the `else` edge. A decline like that proves
+   nothing, so both shapes are now read.
+3. With both read, the verdict turns on one term. The suite checks the
+   two accesses differ in nothing but the guard's strictness.
+4. Emitted a theorem per access that concludes the real bounds property.
+   The first version was vacuous (`verdict8 = true -> verdict8 = true`)
+   and was replaced.
+5. Wired p0_8 through `emit_lean` and `rkv.py`. Two things were missing:
+   `family.py` rejected the `range` key, and the generated module did not
+   import `RKV.Spec.Linear`.
+6. Fixed a note that contradicted its own verdict: a declined range was
+   saying it had covered every launch.
+7. The tool now answers: `fill_ok` PASS over n in 1..100000, `fill_bug`
+   UNDECIDED. The audit reads 118.

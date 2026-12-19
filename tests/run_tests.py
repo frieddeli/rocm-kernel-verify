@@ -429,7 +429,7 @@ def test_docs() -> None:
     # anyone remembering to extend this test.
     block = re.search(r"SPEC_THEOREM\s*=\s*\{(.*?)\n\}", tool, re.S)
     keys = sorted(set(re.findall(r'"(p0_\d)"', block.group(1))))
-    check(f"rkv.py declares {words[len(keys)]} specs", len(keys) == 7,
+    check(f"rkv.py declares {words[len(keys)]} specs", len(keys) == 8,
           str(keys))
     spec_doc = (ROOT / "docs/specs.md").read_text()
     readme = main_doc
@@ -1808,6 +1808,106 @@ def test_bounds_that_move_with_an_argument() -> None:
           and "native_decide" in out, out[-300:])
 
 
+def test_p0_8_answers_about_a_range() -> None:
+    """A range is one statement, not a list of them.
+
+    P0-7 enumerates the launches a case file names. P0-8 answers for a
+    `range` instead, in a single statement whose bounds move with the
+    launch's own argument. Nothing about the verdict grows with the
+    range's size.
+
+    The separation rests on arithmetic, not on shape. Both example
+    kernels are read the same way; the only difference is whether the
+    guard is strict, which is the actual bug.
+    """
+    sys.path.insert(0, str(ROOT / "frontend"))
+    sys.path.insert(0, str(ROOT))
+    import llir
+    import range_family
+    import rkv
+    import slicing
+
+    check("the tool knows the spec", "p0_8" in rkv.SPEC_TITLE, "")
+    check("its title says a range",
+          "range" in rkv.SPEC_TITLE["p0_8"], rkv.SPEC_TITLE["p0_8"])
+
+    def read(name: str):
+        case = json.loads(
+            (ROOT / f"examples/family/{name}.case.json").read_text())
+        fns = llir.parse_module((ROOT / case["ir"]).read_text())
+        fn = fns["fill_kernel"] if isinstance(fns, dict) else \
+            [f for f in fns if f.name == "fill_kernel"][0]
+        kir = slicing.build_kir(
+            fn, {i: a for i, a in enumerate(case["args"])})
+        return range_family.read(kir, case)
+
+    ok = read("fill_ok")
+    bug = read("fill_bug")
+    # Both must be READ. If the buggy one were declined for its shape,
+    # the check would prove nothing about the arithmetic.
+    check("the correct kernel is read", len(ok["accesses"]) == 1, str(ok))
+    check("the buggy kernel is read too", len(bug["accesses"]) == 1,
+          str(bug))
+    check("the correct kernel's guard is strict",
+          ok["accesses"][0]["strict"] is True, str(ok["accesses"][0]))
+    check("the buggy kernel's guard is not",
+          bug["accesses"][0]["strict"] is False, str(bug["accesses"][0]))
+    # Everything else about the two accesses is the same, so the verdict
+    # turns on that one difference and nothing else.
+    same = {k: v for k, v in ok["accesses"][0].items()
+            if k not in ("strict", "site")}
+    same_bug = {k: v for k, v in bug["accesses"][0].items()
+                if k not in ("strict", "site")}
+    check("the two accesses differ only in the guard",
+          same == same_bug, f"{same} vs {same_bug}")
+    check("the correct kernel is proved",
+          range_family.unproved(ok) is None, str(ok))
+    check("the buggy kernel is not",
+          range_family.unproved(bug) is not None, str(bug))
+
+    # The range's size must not change the work. A verdict that grew with
+    # it would be an enumeration wearing a range's name.
+    big = json.loads(
+        (ROOT / "examples/family/fill_ok.case.json").read_text())
+    check("the case file declares a range",
+          isinstance(big["family"].get("range"), list),
+          str(big["family"].get("range")))
+    body_small = range_family.emit(dict(ok, low=1, high=10))
+    body_big = range_family.emit(dict(ok, low=1, high=10 ** 9))
+    check("the emitted Lean does not grow with the range",
+          len(body_small.splitlines()) == len(body_big.splitlines()),
+          f"{len(body_small.splitlines())} vs "
+          f"{len(body_big.splitlines())}")
+
+    # And the tool end to end.
+    for name, want in (("fill_ok", "PASS"), ("fill_bug", "UNDECIDED")):
+        r = subprocess.run(
+            [sys.executable, "-I", "rkv.py", "check", "--case",
+             f"examples/family/{name}.case.json", "--json"],
+            capture_output=True, text=True, cwd=ROOT)
+        try:
+            out = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            check(f"the {name} run prints JSON", False, r.stdout[:200])
+            continue
+        got = out["specs"].get("p0_8")
+        check(f"p0_8 answered for {name}", got is not None, str(out))
+        if got is None:
+            continue
+        check(f"p0_8 is {want} on {name}", got["verdict"] == want,
+              str(got))
+        notes = " ".join(got["notes"])
+        check(f"the {name} note names the range",
+              "1 .. 100000" in notes, notes)
+        # A declined verdict covered nothing, and must not say otherwise.
+        if want == "UNDECIDED":
+            check("a declined range claims no launch",
+                  "no launch is covered" in notes, notes)
+        else:
+            check("a passing range says it is one statement",
+                  "as one statement" in notes, notes)
+
+
 def test_ci_lean_snippets_are_current() -> None:
     """The workflow's Lean snippets must match the types they call.
 
@@ -2751,6 +2851,7 @@ def main() -> int:
     test_p0_7_declines_with_a_reason()
     test_p0_7_covers_every_family_member()
     test_bounds_that_move_with_an_argument()
+    test_p0_8_answers_about_a_range()
     test_ci_lean_snippets_are_current()
     test_expcnt()
     test_families_measured()

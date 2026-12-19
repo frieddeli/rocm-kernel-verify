@@ -619,11 +619,74 @@ guardedAccessFits 0 4 4 4 (4n)  =  false  -- one element of slack
 guardedAccessFits 0 4 0 8 (4n)  =  false  -- wide access, narrow stride
 ```
 
-**What is not yet connected is the frontend.** The Lean side decides a
-range; nothing reads a kernel's IR and proposes one. P0-7 still
-enumerates the launches a case file declares, so a range is stated by
-hand, as `RKV/Examples/RangeOfLaunches.lean` does, and `rkv.py check`
-cannot yet be asked for one.
+## P0-8: in bounds for every launch in a range
+
+A case file asks for this with a `range` beside its family's `values`:
+
+```json
+"family": {
+  "vary": "n",
+  "values": [1, 63, 64, 65, 127, 128, 129],
+  "range": [1, 100000],
+  "buffers": { "out": "bytes_for(n, 4)" }
+}
+```
+
+`values` is what P0-7 enumerates. `range` is what P0-8 answers in **one**
+statement. The verdict is not a list of verdicts, so nothing grows with
+the range's size: `[1, 100000]` costs what `[1, 10]` costs.
+
+### What it reads
+
+`frontend/range_family.py` reads five things off the kernel:
+
+1. which register holds the varied argument,
+2. the guard that compares an index against it,
+3. the element size the index is scaled by,
+4. the width of the access, and
+5. the buffer's size as a linear form, from `bytes_for(n, k)`.
+
+Two guard shapes are read, because a compiler writes both. `icmp slt i,
+n` taken is `i < n`. `icmp sgt i, n` **not** taken is `i <= n`, which is
+how `if (i <= n)` compiles: the comparison is inverted and the body sits
+on the `else` edge. Reading the second matters. Without it a kernel
+written with `<=` would be declined for its shape, and the point is to
+refuse it on the arithmetic.
+
+### What a verdict means
+
+On the repository's own pair, with `n` from 1 to 100000:
+
+| kernel | guard | P0-8 |
+|---|---|---|
+| `fill_ok` | `i < n` | PASS |
+| `fill_bug` | `i <= n` | UNDECIDED |
+
+The whole difference is one term. A strict guard bounds the index at
+`n - 1`, so the access reaches `(n-1) * 4 + 4 = 4n`, which the `4n`
+buffer holds. A guard that is not strict bounds it at `n`, so the access
+reaches `4n + 4`, which it does not.
+
+A false is the analysis declining, never a counterexample. The emitted
+theorem is conditional on the comparison, so the module compiles either
+way and a kernel this check cannot bound is reported as undecided.
+
+### What it does not cover
+
+* Only one varied argument. A kernel bounded by two of them is declined.
+* Only a guard against an argument. A kernel bounded some other way, such
+  as by a loop's trip count, is declined.
+* No LDS. A launch sizes LDS, not an argument, so a range says nothing
+  about it and a kernel that uses it is declined.
+* Nothing outside the range, and nothing about any other argument.
+
+### Where the proof is
+
+`RKV/Spec/Linear.lean`. `guardedAccessFits_sound` and
+`guardedAccessFitsLe_sound` are the two conclusions, and the emitted
+theorem is one application of them per access. Both are hand-written and
+in the axiom audit; the implication needs no compiler axiom at all,
+because Lean's own kernel decides the comparison.
 
 ## Launch families
 

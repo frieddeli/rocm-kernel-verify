@@ -511,10 +511,11 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.20. Seven specs, ten worked examples, three wait-counter
+Version 0.21. Eight specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and one hundred and
-fourteen theorems in the Lean kernel. Every spec on the roadmap is built, a case
-file may ask about a declared set of launches rather than one, and P0-6
+eighteen theorems in the Lean kernel. Every spec on the roadmap is built,
+a case file may ask about a declared set of launches or a range of them,
+and P0-6
 decides a lane write conflict for every stored value the frontend can
 translate.
 
@@ -550,11 +551,23 @@ Not done, in order:
    buffer, with `n`, the register file and the index all left as
    variables. That is the claim a range needs.
 
-   **What is still missing is the frontend.** The Lean side decides a
-   range; nothing reads a kernel's IR and proposes one. P0-7 still
-   enumerates the launches a case file declares, so a range is stated by
-   hand, as `RKV/Examples/RangeOfLaunches.lean` does, and `rkv.py check`
-   cannot yet be asked for one.
+   **P0-8 asks this of a real kernel.** A case file declares a `range`
+   beside its family's `values`, and the tool answers in one statement:
+
+   ```
+   $ rkv.py check --case examples/family/fill_ok.case.json
+     p0_8  PASS      P0-8 in bounds for every launch in a range
+           - covered every launch with n in 1 .. 100000, as one statement
+
+   $ rkv.py check --case examples/family/fill_bug.case.json
+     p0_8  UNDECIDED P0-8 in bounds for every launch in a range
+           - asked about every launch with n in 1 .. 100000; no launch
+             is covered
+   ```
+
+   Nothing grows with the range's size: `[1, 100000]` costs what
+   `[1, 10]` costs. `docs/specs.md` has the full section, including the
+   four things it declines.
 
    Five of the other six verdicts are for the launches named in the case
    file, never for all of them; P0-5 is the exception, since it holds for

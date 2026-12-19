@@ -30,7 +30,10 @@ _RULE_HELP = (
     "`bytes_for(<arg>, <bytes per element>)`"
 )
 
-_KEYS = ("vary", "values", "grid_x", "region_count", "buffers")
+# `range` is read by P0-8 only. The members this module expands are the
+# `values` list; a range is not expanded, because the point of it is that
+# one statement covers it without being taken apart.
+_KEYS = ("vary", "values", "grid_x", "region_count", "buffers", "range")
 
 
 def _ceil_div(a: int, b: int) -> int:
