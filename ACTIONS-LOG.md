@@ -556,3 +556,45 @@ hand-written fixtures prove the join reads what it is given; this one proves
 the library writes what the join expects. The job, its claim template and
 its configmap were deleted, and the cluster holds nothing of mine.
 
+## 0.10.1 — respecting the guard closed the gap entirely
+
+Having found that the probe ignored the kernel's `if (r < M && c < N)`, the
+obvious next question was whether respecting it would help. It does,
+completely, and the result is worth more than the correction that led to it.
+
+`--guards` keeps an environment per block, refines on the edge out of a
+branch, and joins at merge points. On split-K it bounds all sixteen stores
+at 131072 of a 131072-byte buffer, with the 4x4 tile coming out cleanly:
+
+    site 0  offset (0, 129532)     site 4  offset (512, 130044)
+    site 8  offset (1024, 130556)  site 12 offset (1536, 131068)
+
+Still an over-approximation, which is what keeps it sound: the kernel
+reaches 130292, the analysis concludes 131068 plus a 4-byte store. The
+780-byte slack is inside the buffer rather than past it.
+
+Why this version works where the first patch did not: the first decomposed
+the guard correctly and then narrowed the single environment the probe
+shared across all blocks. That is unsound, and sixteen bounded stores became
+one. Per-edge refinement with a join at merge points is the textbook form
+and needs no dominance computation, because the join does that work.
+
+The roadmap entry has now carried two wrong reasons, and both pointed away
+from what worked. The first said a whole-range verdict needs a per-kernel
+symbolic argument. The second, published in 0.10.0, said the domain was too
+weak. An interval analysis that respects a branch bounds this kernel.
+
+Worth noting for its own sake: both wrong reasons were the discouraging
+ones. Each said the feature needed something it did not need, and each would
+have justified not attempting it. The habit that caught them is the same one
+each time, which is to compute the answer by hand and compare.
+
+The entry stays open on the distance from a Python probe to a Lean verdict.
+Every transfer function needs its soundness argued in Lean, and so does the
+edge refinement. That is ordinary work of a known shape.
+
+The suite and CI run both readings and check the relationship between them,
+not only the figures: the guard may only tighten, and the result must stay
+at or above the 130292 the kernel really reaches. An analysis that dipped
+below that would be calling an access safe it had not accounted for.
+

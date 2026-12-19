@@ -110,6 +110,41 @@ jobs:
             exit 1
           fi
 
+      - name: Respecting the guard must bound the kernel inside its buffer
+        run: |
+          set -e
+          python3 rkv.py extract --case examples/splitk/case.json \
+            -o /tmp/sk.json
+          A="--grid 2,2,2 --block 256,1,1 --arg M=128 --arg N=128"
+          A="$A --arg K=256 --arg ldd=128 --arg kt_per=4"
+          A="$A --arg dst_z_stride=16384"
+          python3 docs/probes/range_probe.py /tmp/sk.json $A > /tmp/p0.txt
+          python3 docs/probes/range_probe.py /tmp/sk.json $A --guards \
+            > /tmp/p1.txt
+          cat /tmp/p0.txt /tmp/p1.txt
+          python3 - <<'PY'
+          import pathlib
+
+          def highest(path):
+              for line in pathlib.Path(path).read_text().splitlines():
+                  if line.startswith("highest offset"):
+                      return int(line.rsplit(":", 1)[1])
+              raise SystemExit(f"no figure in {path}")
+
+          plain, guarded = highest("/tmp/p0.txt"), highest("/tmp/p1.txt")
+          # Ignoring the kernel's own `if (r < M && c < N)` puts the stores
+          # past the end of a 131072-byte buffer. Respecting it bounds them
+          # inside. That is what the write-up claims, so CI reproduces it.
+          assert plain == 131840, plain
+          assert guarded == 131072, guarded
+          # Soundness both ways: the guard may only tighten, and it must
+          # stay at or above the 130292 the kernel really reaches.
+          assert guarded < plain, (plain, guarded)
+          assert guarded >= 130292, guarded
+          print(f"{plain} without the guard, {guarded} with it, "
+                "and the buffer is 131072")
+          PY
+
       - name: The device trace the library produced must still join
         run: |
           set -e

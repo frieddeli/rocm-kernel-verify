@@ -1004,13 +1004,19 @@ def test_probe() -> None:
 
     # And it must name the cause. This was published once with the wrong
     # one: the gap was read as a non-relational limit, on the strength of
-    # the tile structure, when it is a guard the probe skips. The kernel's
-    # own guard is the evidence, so the write-up has to quote it.
+    # the tile structure, when it is a guard the probe skipped. The
+    # kernel's own guard is the evidence, so both documents must quote it.
     check("the write-up names the guard as the cause",
-          "path-insensitive" in doc and "if (r < M && c < N)" in doc, "")
+          "if (r < M && c < N)" in doc, "")
     check("the roadmap names the guard as the cause",
-          "path-insensitive" in main_doc
-          and "if (r < M && c < N)" in main_doc, "")
+          "if (r < M && c < N)" in main_doc, "")
+    # And neither may go back to blaming the domain, which is the claim
+    # that respecting the guard disproved.
+    for name, d in (("write-up", doc), ("roadmap", main_doc)):
+        check(f"the {name} does not blame the domain",
+              "non-relational limit" not in d
+              or "is not right" in d or "Neither is" in d
+              or "wrong twice over" in d, "")
     # The guard has to still be in the kernel, or the explanation is stale.
     src = (ROOT / "examples/splitk/splitk.hip").read_text()
     check("the kernel still guards its edge stores",
@@ -1045,6 +1051,37 @@ def _probe_run(probe: pathlib.Path, kir: pathlib.Path) -> None:
     check("the probe still bounds 16 of 18",
           "18 store/load sites, 16 bounded" in out.stdout,
           out.stdout[:200])
+
+    # Now the same analysis with the guard respected. This is the claim the
+    # write-up rests on, so it has to be reproduced rather than quoted.
+    g = subprocess.run(
+        [sys.executable, "-I", str(probe), str(kir), "--guards",
+         "--grid", "2,2,2", "--block", "256,1,1",
+         "--arg", "M=128", "--arg", "N=128", "--arg", "K=256",
+         "--arg", "ldd=128", "--arg", "kt_per=4",
+         "--arg", "dst_z_stride=16384"],
+        capture_output=True, text=True, cwd=ROOT)
+    check("the guarded probe runs", g.returncode == 0, g.stderr[-200:])
+    check("the guarded probe bounds the stores inside the buffer",
+          "highest offset reached, store width included: 131072"
+          in g.stdout, g.stdout[-300:])
+    check("the guarded probe still bounds 16 of 18",
+          "18 store/load sites, 16 bounded" in g.stdout, g.stdout[:200])
+
+    # Soundness, both ways round. The guard may only ever tighten, never
+    # loosen, and it must stay at or above what the kernel really reaches:
+    # an analysis that dipped below 130292 would be calling a real access
+    # safe that it had not accounted for.
+    def highest(text):
+        for line in text.splitlines():
+            if line.startswith("highest offset"):
+                return int(line.rsplit(":", 1)[1])
+        return None
+    a, b = highest(out.stdout), highest(g.stdout)
+    check("the guard tightens the answer", a is not None and b is not None
+          and b < a, f"{a} -> {b}")
+    check("the guarded answer still covers what the kernel reaches",
+          b is not None and b >= 130292, str(b))
 
 
 def test_expcnt() -> None:

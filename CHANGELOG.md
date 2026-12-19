@@ -51,9 +51,39 @@ proves the library writes what the join expects.
 
 The caveat is removed from the README and from `host/README.md`.
 
+### Added, respecting the guard bounds the kernel inside its buffer
+Having found that the probe ignored `if (r < M && c < N)`, the next question
+was whether respecting it would help. It does, completely.
+
+`range_probe.py --guards` keeps an environment per block, refines on the
+edge out of a branch, and joins at merge points. On the split-K kernel it
+bounds all sixteen stores at 131072 of a 131072-byte buffer, and the 4x4
+tile comes out cleanly, each row 512 bytes apart and each column 4. The
+stores are proved in bounds.
+
+It stays an over-approximation, which is what keeps it sound: the kernel
+reaches 130292 and the analysis concludes 131068 plus a 4-byte store. The
+780-byte slack is now inside the buffer rather than past it.
+
+So intervals were never the obstacle. This roadmap entry has now had two
+wrong reasons, and both pointed away from the thing that worked: the first
+said a whole-range verdict needs a per-kernel symbolic argument, and the
+second said the domain was too weak. An interval analysis that respects a
+branch bounds this kernel.
+
+The entry is still open, and now for a reason that can be worked through
+rather than argued about: a Python probe proves nothing the Lean kernel has
+checked. Every transfer function needs its soundness argued in Lean, and so
+does the edge refinement.
+
+The suite and CI run both readings and check the relationship between them,
+not just the figures: the guard may only tighten the answer, and the result
+must stay at or above what the kernel really reaches. An analysis that dipped
+below 130292 would be calling an access safe that it had not accounted for.
+
 ### Counts
-- 422 tests, up from 416.
-- CI is 30 steps, up from 29.
+- 429 tests, up from 416.
+- CI is 31 steps, up from 29.
 
 ## 0.10.0 — 2026-12-19
 

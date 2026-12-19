@@ -37,7 +37,7 @@ The `dst` buffer is 131072 bytes. The kernel's own highest byte is 130292,
 which the tool's exact check confirms by evaluating the launch. The analysis
 concludes 131840, which is 768 bytes past the end.
 
-**Why.** The probe is path-insensitive. `splitk.hip` guards its edge stores:
+**Why.** The probe was path-insensitive. `splitk.hip` guards its edge stores:
 
 ```c
 const int r = row0 + i0 + m;
@@ -45,65 +45,55 @@ const int c = col0 + j0 + n;
 if (r < M && c < N) {
 ```
 
-The probe ignores that branch, so it reads every store as if the kernel
-never checked its indices. Work the same arithmetic under the guard, with
-`r` at most 127 and `c` at most 127, and it gives
+Ignoring that branch reads every store as if the kernel never checked its
+indices. Respect it, with `--guards`, and the same analysis gives:
 
 ```
-16384*1*4  +  128*127*4  +  127*4   =  131068
+18 store/load sites, 16 bounded
+unbounded: [(18, 'load'), (19, 'load')]
+highest offset reached, store width included: 131072
 ```
 
-plus a 4-byte store: exactly 131072, the buffer. The figure the probe
-reports is not the kernel's, and the gap is the guard.
+131072 of a 131072-byte buffer: the stores are **proved in bounds**, and the
+4x4 tile comes out cleanly, each row 512 bytes apart and each column 4.
 
-**So this does not confirm the roadmap entry's reason.** The entry said a
-whole-range verdict needs a per-kernel symbolic argument. What this probe
-actually shows is that an interval reading needs to respect a branch, which
-is ordinary and well understood.
+```
+   site 0  (store): param 2 offset (0, 129532)    bytes 4
+   site 4  (store): param 2 offset (512, 130044)  bytes 4
+   site 8  (store): param 2 offset (1024, 130556) bytes 4
+   site 12 (store): param 2 offset (1536, 131068) bytes 4
+```
 
-It is still more work than it sounds, and the second attempt is why. The
-guard does not survive compilation as a comparison: `r < M && c < N` becomes
-a `sel` chain feeding one branch, so a predicate must be decomposed before
-it says anything. A fact that holds on one block must also not be applied to
-another, which means an environment per block rather than the single shared
-one this probe uses. A patch that decomposed the `sel` chain correctly but
-narrowed one shared environment made the analysis strictly worse: sixteen
-bounded stores became one.
+It is still an over-approximation, which is what keeps it sound: the kernel
+really reaches 130292, and the analysis concludes 131068 plus a 4-byte
+store. The 780-byte gap is slack inside the buffer rather than outside it.
 
-A sweep of the grid shows the shape of the answer, with the same guard
-ignored at each size:
+**So intervals were never the problem.** The roadmap entry said a
+whole-range verdict needs a per-kernel symbolic argument, and the first
+reading of this probe was published as a non-relational limit. Neither is
+right. An interval analysis that respects a branch bounds this kernel.
 
-| Grid | Highest offset intervals give |
-|---|---|
-| (1,1,1) | 31728 |
-| (2,2,2) | 130288 |
-| (3,3,3) | 228848 |
+**What made the difference** is where the refinement goes. The first attempt
+decomposed the guard correctly — `r < M && c < N` does not survive
+compilation as a comparison, it becomes a `sel` chain feeding one branch —
+and then narrowed the single environment the probe shared across all blocks.
+That is unsound and it showed: sixteen bounded stores became one. The
+working version keeps an environment per block, refines on the **edge** out
+of a branch, and joins at merge points. A fact then holds only where it
+holds. No dominance computation is needed, because the join does that work.
 
-**What it cost to trust.** Three readings of this probe were wrong before
-one was right.
+**Still missing, and this is the real distance to a verdict.** A probe
+written in Python proves nothing the Lean kernel has checked. Every transfer
+function would need its soundness argued there, and so would the edge
+refinement. That is the whole of the remaining work, and it is now ordinary
+work with a known shape rather than a research question. The two
+loop-carried matrix loads also do not bound at all.
 
-1. Every site unbounded. The scalar arguments had no declared range, and the
-   split-K addresses depend on `ldd` and `dst_z_stride`, not only on the
-   launch.
-2. Offsets of 8.4 MB. The probe read `bx` as the block dimension. In the KIR
-   `bx`/`by`/`bz` are the **workgroup** id and `tx`/`ty`/`tz` the work-item
-   id, and there is no block-dimension symbol at all.
-3. A single site matching a hand computation, read as the analysis being
-   tight. It was tight for that site. Site 15 is the one that matters, and
-   printing only the first four sites hid it.
-
-The first two readings would have supported abandoning the feature, and the
-third would have supported building it. Comparing against a figure computed
-by hand, and then against every site rather than the first, is what settled
-it.
-
-**Also still missing**: the two loop-carried matrix loads do not bound at
-all, and a probe written in Python proves nothing the Lean kernel has
-checked. Every transfer function would need its soundness argued there, and
-so would the dominance reasoning that lets a guard be applied at all.
-
-**The fourth wrong reading.** The three above were about the figures. This
-one was about what they meant: the 131840 was read as a non-relational
-limit, on the strength of the 4x4 tile structure, and published that way in
-a release. It is a guard the probe skips. Checking the kernel source took
-one command and should have come before the explanation, not after it.
+**The fourth wrong reading**, and the one that cost most. The three above
+were about the figures. This one was about what they meant: 131840 was read
+as a non-relational limit, argued from the 4x4 tile, and published that way
+in a release. It is a guard the probe skipped. Checking the kernel source
+took one command and should have come before the explanation rather than
+after the release. The reading also happened to be the discouraging one: it
+said the feature needed a different abstract domain, when it needed a
+branch.

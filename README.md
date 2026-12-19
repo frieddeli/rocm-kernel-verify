@@ -540,26 +540,22 @@ Not done, in order:
    | What the kernel does | 130292 | fits |
    | What intervals conclude | 131840 | 768 bytes over |
 
-   The cause is that the probe is **path-insensitive**. `splitk.hip` guards
-   its edge stores with `if (r < M && c < N)`, and the probe ignores that
-   branch, so it reads every store as if the kernel never checked its
-   indices. Under the guard the same arithmetic gives 131068 plus a 4-byte
-   store, which is exactly the buffer, so the figure the probe reports is
-   not the kernel's.
+   The cause was that the probe ignored branches. `splitk.hip` guards its
+   edge stores with `if (r < M && c < N)`, and reading them without that
+   guard is reading them as if the kernel never checked its indices.
 
-   A path-sensitive version therefore looks reachable, and is more work than
-   it sounds. The guard does not survive as a comparison: the compiler folds
-   `r < M && c < N` into a `sel` chain feeding one branch, so a predicate has
-   to be decomposed before it says anything, and a fact that holds on one
-   block must not be applied to another. That needs an environment per
-   block. A patch that applied block-local facts to one shared environment
-   was tried and made the analysis strictly worse, taking fifteen of the
-   sixteen bounded stores to unbounded.
+   Respect the guard and the same interval analysis bounds all sixteen
+   stores at 131072 of a 131072-byte buffer: **in bounds**. It stays an
+   over-approximation, which is what keeps it sound, because the kernel
+   really reaches 130292. The slack is now inside the buffer.
 
-   So this entry stays open on effort and care rather than on impossibility,
-   which is a change from what it used to claim. The two accesses that do
-   not bound at all are the loop-carried matrix loads. See `docs/probes/`
-   for the probe and how to repeat it.
+   So intervals were never the obstacle, and this entry's original reason
+   was wrong twice over. What remains is the distance from a Python probe to
+   a Lean verdict: every transfer function needs its soundness argued in
+   Lean, and so does the edge refinement. That is ordinary work of a known
+   shape rather than a research question, and it is why this entry is still
+   open. The two accesses that do not bound at all are the loop-carried
+   matrix loads. See `docs/probes/` for the probe and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.
    P0-6 decides the integer case both ways: it compares what two lanes
    store, passes them when equal and fails them when they differ, and it
