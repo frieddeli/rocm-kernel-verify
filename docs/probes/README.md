@@ -139,15 +139,18 @@ rest.
 
 **What has since crossed into Lean.** Every transfer function the probe
 uses now has its soundness argued in `lean/RKV/Spec/Range.lean`, and so does
-the whole chain above them: the step, the block, the phis and the induction
-across blocks. `rangeSound` is the result, and it holds for every work item
-the launch admits.
+the whole chain above them: the step, the block, the phis, the induction
+across blocks, and the edge refinement this probe introduced.
 
-The probe is still a probe, for one reason. `rangeSound` rests on a single
-certificate for the whole kernel, which cannot say "and here `r` is below
-`M`". The probe's edge refinement is exactly that claim, and it has no Lean
-side yet, so split-K still gets no verdict even though the probe bounds 16
-of its 18 accesses. A kernel that bounds without a guard does get one.
+`rangeSoundAt` gives each block its own environment and applies a guard on
+the edge out of the branch that proves it, which is what this probe does in
+Python. A kernel that stays in bounds only because it checks its own index
+now gets a verdict.
+
+What the Lean side does not yet do is find the certificate. The probe
+computes the environments; `rangeSoundAt` checks one it is given. Until the
+frontend emits them, split-K still gets no verdict here even though both
+halves of the reasoning now exist.
 
 The two loop-carried matrix loads do not bound at all, in either place.
 

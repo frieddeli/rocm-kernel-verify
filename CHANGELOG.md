@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.12.0 — 2026-12-19
+
+### Added, P0-7 reads the kernel's own guard
+`rangeSoundAt` is proved. It is the per-block version of the whole-range
+verdict: each block has its own environment, and the guard is applied on
+the edge out of the branch that proves it. A kernel that stays in bounds
+only because it checks its own index now gets a verdict rather than a
+refusal.
+
+Refining on the edge, rather than inside the block, is what avoids
+computing dominance. A block reached from two predecessors gets whatever
+both edges deliver, and the check demands that each edge's outgoing claim
+fit the successor's incoming claim.
+
+The audit now passes 80 hand-written theorems, up from 64.
+
+### Added, the three links from a flag to a bound
+A branch tests a flag, and a flag bounds nothing on its own. Each link is
+a fact about one execution, so each is proved:
+
+- `runStepList_untouched` — nothing between the comparison and the branch
+  wrote either register.
+- `provesGuard_sound` — the flag the branch tests really is that
+  comparison's result, and the operand really is what was compared.
+- `guard_bound` — a true flag bounds the register. Both width conditions
+  are needed: the value must already fit the comparison's width, or `zx`
+  would compare something other than what the certificate bounds, and so
+  must the limit.
+
+### Added, the register file's size
+A read past the end of the file comes back as the default, so a guard
+about a register outside it would be a claim about a zero that nothing
+wrote. `writeBack_size`, `runStep_size`, `runStepList_size` and
+`runBlock_size` establish that nothing ever changes the size, and
+`guardOk` requires the register to be inside the file.
+
+### Added, evidence that the refinement does any work
+`lean/RKV/Examples/GuardFits.lean` holds a kernel whose 256 work items
+write a 256-byte buffer only because it tests `lx < 64`. The certificate
+checks. The same certificate with no guard claimed is refused, and so is
+one naming the wrong register, and so is a buffer that is really too
+small. Those are evaluations by `native_decide`, Class B, and none is
+counted among the hand-written theorems.
+
 ## 0.11.0 — 2026-12-19
 
 ### Added, P0-7 decides a whole range of launches

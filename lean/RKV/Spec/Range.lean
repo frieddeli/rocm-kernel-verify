@@ -1547,4 +1547,615 @@ theorem rangeSound {k : Kernel} {sb : SymBounds} {e : Env} {b : BufEnv}
   simp only [run] at hrun
   exact runFuel_full hc hchk fuel hiv hbuf (by intro i hi; simp at hi) hrun
 
+/-! ## Reading a guard back out of a branch
+
+A branch tests a flag, and a flag bounds nothing on its own. To use a
+guard, the certificate has to connect the flag back to the comparison that
+set it, and connect that comparison's operand to the register the guard is
+about. Both links are facts about one execution, so both have to be
+proved, not assumed.
+
+The first link is that nothing between the comparison and the branch wrote
+either register. That is a syntactic property of the block, and it is what
+the lemmas here establish.
+-/
+
+/-- Which register a step writes, if it writes one. -/
+def Step.writes : Step → Option Nat
+  | .assign dst _ => some dst
+  | _ => none
+
+/-- Whether a list of steps leaves a register alone. -/
+def leaves (j : Nat) (steps : List Step) : Bool :=
+  steps.all fun s => match s.writes with
+    | none => true
+    | some d => d != j
+
+/-- Running steps that never write a register leaves its value alone.
+
+    This is what lets a comparison's result still be the flag the branch
+    reads, and its operand still be the value that was compared. -/
+theorem runStepList_untouched {c : Ctx} {blk j : Nat} :
+    ∀ (steps : List Step) {st st' : St},
+      leaves j steps = true →
+      runStepList c blk st steps = .ok st' →
+      st'.regs[j]! = st.regs[j]!
+  | [], st, st', _, hrun => by
+      simp only [runStepList, Except.ok.injEq] at hrun
+      subst hrun; rfl
+  | s :: rest, st, st', hkeep, hrun => by
+      simp only [leaves, List.all_cons, Bool.and_eq_true] at hkeep
+      obtain ⟨h1, h2⟩ := hkeep
+      simp only [runStepList, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hmid =>
+        have hrest : mid.regs[j]! = st.regs[j]! := by
+          by_cases ha : ∃ dst op, s = .assign dst op
+          · obtain ⟨dst, op, rfl⟩ := ha
+            simp only [Step.writes, bne_iff_ne, ne_eq] at h1
+            simp only [runStep, bind, Except.bind] at hmid
+            split at hmid
+            · exact absurd hmid (by simp)
+            · simp only [Except.ok.injEq] at hmid
+              subst hmid
+              exact Array.getElem!_set!_ne _ _ _ _ (by omega)
+          · have hne : ∀ dst op, s ≠ .assign dst op := by
+              intro dst op heq; exact ha ⟨dst, op, heq⟩
+            rw [runStep_regs_of_not_assign hmid hne]
+        rw [runStepList_untouched rest (by simpa [leaves] using h2) hrun,
+            hrest]
+
+/-- The register file never changes size: every write is a `set!`.
+
+    This matters because a write past the end is dropped and the read
+    comes back as the default, so a guard about a register outside the
+    file would be a claim about a zero that nothing wrote. -/
+theorem runStep_size {c : Ctx} {blk : Nat} {st st' : St} {stp : Step}
+    (hrun : runStep c blk st stp = .ok st') :
+    st'.regs.size = st.regs.size := by
+  by_cases ha : ∃ dst op, stp = .assign dst op
+  · obtain ⟨dst, op, rfl⟩ := ha
+    simp only [runStep, bind, Except.bind] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · simp only [Except.ok.injEq] at hrun
+      subst hrun
+      simp [Array.set!_eq_setIfInBounds]
+  · have hne : ∀ dst op, stp ≠ .assign dst op := by
+      intro dst op heq; exact ha ⟨dst, op, heq⟩
+    rw [runStep_regs_of_not_assign hrun hne]
+
+theorem runStepList_size {c : Ctx} {blk : Nat} :
+    ∀ (steps : List Step) {st st' : St},
+      runStepList c blk st steps = .ok st' →
+      st'.regs.size = st.regs.size
+  | [], st, st', hrun => by
+      simp only [runStepList, Except.ok.injEq] at hrun
+      subst hrun; rfl
+  | s :: rest, st, st', hrun => by
+      simp only [runStepList, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hmid =>
+        rw [runStepList_size rest hrun, runStep_size hmid]
+
+/-- A guard a block proves about one register: that the branch at its end
+    tests `reg < lim`, unsigned, at width `w`. -/
+structure Guard where
+  cond : Nat
+  reg  : Nat
+  w    : Nat
+  lim  : Nat
+  deriving Repr, Inhabited, DecidableEq
+
+/-- Whether a step is the comparison a guard names. Written as a match on
+    the shape rather than an equality, because `Step` carries no
+    `DecidableEq`. -/
+def isGuardStep (g : Guard) : Step → Bool
+  | .assign d (.icmp .ult w (.reg r) (.imm v)) =>
+      d == g.cond && r == g.reg && w == g.w && v == BitVec.ofNat 64 g.lim
+  | _ => false
+
+/-- Whether a block's steps really prove the guard: the comparison occurs,
+    and nothing after it writes either register. The two registers must
+    differ, or the comparison would clobber its own operand. -/
+def provesGuard (g : Guard) : List Step → Bool
+  | [] => false
+  | s :: rest =>
+      (isGuardStep g s && g.cond != g.reg
+        && leaves g.cond rest && leaves g.reg rest)
+        || provesGuard g rest
+
+/-- At the branch, the flag is the comparison's result and the operand is
+    what was compared. The flag is a plain integer, because `evalOp`
+    refuses to compare a pointer. -/
+theorem provesGuard_sound {c : Ctx} {blk : Nat} {g : Guard} :
+    ∀ (steps : List Step) {st st' : St},
+      g.cond < st.regs.size →
+      provesGuard g steps = true →
+      runStepList c blk st steps = .ok st' →
+      st'.regs[g.cond]!.buf = 0
+        ∧ st'.regs[g.cond]!.v
+            = evalCmp .ult g.w st'.regs[g.reg]!.v (BitVec.ofNat 64 g.lim)
+  | [], st, st', _, hg, _ => by simp [provesGuard] at hg
+  | s :: rest, st, st', hsz, hg, hrun => by
+      simp only [runStepList, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hmid =>
+        simp only [provesGuard, Bool.or_eq_true, Bool.and_eq_true,
+                   bne_iff_ne, ne_eq] at hg
+        rcases hg with ⟨⟨⟨hs, hne⟩, hk1⟩, hk2⟩ | hlater
+        · -- This step is the comparison. Read its shape back out.
+          match s, hs with
+          | .assign d (.icmp .ult w (.reg r) (.imm v)), hs =>
+            simp only [isGuardStep, Bool.and_eq_true, beq_iff_eq] at hs
+            obtain ⟨⟨⟨hd, hr⟩, hw⟩, hv⟩ := hs
+            subst hd; subst hr; subst hw; subst hv
+            simp only [runStep, bind, Except.bind] at hmid
+            split at hmid
+            · exact absurd hmid (by simp)
+            · next val hev =>
+              simp only [Except.ok.injEq] at hmid
+              subst hmid
+              simp only [evalOp] at hev
+              split at hev
+              · exact absurd hev (by simp)
+              · simp only [Except.ok.injEq] at hev
+                subst hev
+                -- After the write, the flag holds the comparison and the
+                -- operand is untouched, so both survive to the branch.
+                have hcv : (st.regs.set! g.cond
+                    ⟨0, evalCmp .ult g.w (rd st.regs (.reg g.reg)).v
+                      (rd st.regs (.imm (BitVec.ofNat 64 g.lim))).v⟩)[g.cond]!
+                    = ⟨0, evalCmp .ult g.w st.regs[g.reg]!.v
+                        (BitVec.ofNat 64 g.lim)⟩ := by
+                  rw [Array.getElem!_set!_self _ _ _ hsz]
+                  simp [rd]
+                have hrv : (st.regs.set! g.cond
+                    ⟨0, evalCmp .ult g.w (rd st.regs (.reg g.reg)).v
+                      (rd st.regs (.imm (BitVec.ofNat 64 g.lim))).v⟩)[g.reg]!
+                    = st.regs[g.reg]! :=
+                  Array.getElem!_set!_ne _ _ _ _ (fun h => hne h)
+                rw [runStepList_untouched rest
+                      (by simpa [leaves] using hk1) hrun,
+                    runStepList_untouched rest
+                      (by simpa [leaves] using hk2) hrun,
+                    hcv, hrv]
+                exact ⟨rfl, rfl⟩
+        · refine provesGuard_sound rest ?_ hlater hrun
+          rw [runStep_size hmid]; exact hsz
+
+/-- The third link: a flag the comparison set, taken as true, really
+    bounds the register.
+
+    Both width conditions are needed. The value must already fit the
+    comparison's width, or `zx` would compare something other than the
+    value the certificate bounds. And the limit must fit it too, or `zx`
+    would compare against something smaller than the limit. -/
+theorem guard_bound {g : Guard} {a : BitVec 64}
+    (hw : 0 < g.w) (hfit : a.toNat < 2 ^ g.w) (hlim : g.lim < 2 ^ g.w)
+    (hlim64 : g.lim < 2 ^ 64)
+    (htrue : evalCmp .ult g.w a (BitVec.ofNat 64 g.lim) ≠ 0) :
+    a.toNat < g.lim := by
+  -- The flag is 0 or 1, so a non-zero flag means the comparison held.
+  simp only [evalCmp, ofBool] at htrue
+  have hult : BitVec.ult (zx g.w a) (zx g.w (BitVec.ofNat 64 g.lim))
+      = true := by
+    cases hb : BitVec.ult (zx g.w a) (zx g.w (BitVec.ofNat 64 g.lim)) with
+    | false => rw [hb] at htrue; simp at htrue
+    | true => rfl
+  have hlt : (zx g.w a).toNat
+      < (zx g.w (BitVec.ofNat 64 g.lim)).toNat :=
+    BitVec.ult_iff_toNat_lt.mp hult
+  -- Neither side is truncated, so the comparison is the one claimed.
+  rw [zx_id g.w hw a hfit] at hlt
+  have hlv : (BitVec.ofNat 64 g.lim).toNat = g.lim := by
+    simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlim64]
+  rw [zx_id g.w hw _ (by rw [hlv]; exact hlim)] at hlt
+  rw [hlv] at hlt
+  exact hlt
+
+/-! ## One certificate per block, and the guard on an edge
+
+A single certificate for the whole kernel cannot say "and here `r` is
+below `M`", so a kernel that needs its own guard read to stay in bounds
+got no verdict. The fix is one environment per block, with the guard
+applied on the edge out of the branch that proves it.
+
+Refining on the edge, rather than inside the block, is what makes this
+work without computing dominance: a block reached from two predecessors
+gets whatever both edges deliver, and the check demands that each edge's
+outgoing claim fit the successor's incoming claim.
+-/
+
+abbrev Envs := Array Env
+
+def Envs.at (es : Envs) (i : Nat) : Env :=
+  if h : i < es.size then es[i] else #[]
+
+/-- Whether one environment's claims all fit another's, register by
+    register. `width` is how far to look; past it both claim nothing. -/
+def Env.subset (a b : Env) (width : Nat) : Bool :=
+  (List.range width).all fun i => (a.at i).subset (b.at i)
+
+theorem Env.subset_sound {a b : Env} {width : Nat} {regs : Array Val}
+    (hw : b.size ≤ width)
+    (hs : a.subset b width = true) (h : a.holds regs) : b.holds regs := by
+  intro i
+  by_cases hi : i < width
+  · have hm : i ∈ List.range width := by simpa using hi
+    simp only [Env.subset, List.all_eq_true] at hs
+    exact Iv.subset_sound (hs i hm) (h i)
+  · -- Past the arrays nothing is claimed, so there is nothing to carry.
+    have : b.at i = none := by
+      simp only [Env.at]
+      split
+      · omega
+      · rfl
+    rw [this]; exact trivial
+
+/-- Tighten one register's claim to below the guard's limit. -/
+def refineEnv (e : Env) (g : Guard) : Env :=
+  (List.range (max e.size (g.reg + 1))).toArray.map fun i =>
+    if i == g.reg then ivMeet (e.at i) (some (0, g.lim - 1)) else e.at i
+
+theorem refineEnv_size (e : Env) (g : Guard) :
+    (refineEnv e g).size = max e.size (g.reg + 1) := by
+  simp [refineEnv]
+
+theorem refineEnv_at (e : Env) (g : Guard) (i : Nat)
+    (hi : i < max e.size (g.reg + 1)) :
+    (refineEnv e g).at i
+      = if i == g.reg then ivMeet (e.at i) (some (0, g.lim - 1))
+        else e.at i := by
+  rw [Env.at, dite_eq_left_of_eq_true
+        (by simp [refineEnv_size e g]; omega)]
+  simp [refineEnv]
+
+theorem refineEnv_holds {e : Env} {g : Guard} {regs : Array Val}
+    (h : e.holds regs) (hb : regs[g.reg]!.v.toNat < g.lim) :
+    (refineEnv e g).holds regs := by
+  intro i
+  by_cases hi : i < max e.size (g.reg + 1)
+  · rw [refineEnv_at e g i hi]
+    by_cases hr : i = g.reg
+    · subst hr
+      simp only [beq_self_eq_true, ite_true]
+      exact ivMeet_sound (h g.reg) ⟨Nat.zero_le _, by omega⟩
+    · simp only [beq_iff_eq, hr, ite_false]
+      exact h i
+  · have hnone : (refineEnv e g).at i = none := by
+      rw [Env.at, dite_eq_right_iff.mpr]
+      intro hlt
+      rw [refineEnv_size e g] at hlt
+      omega
+    rw [hnone]; exact trivial
+
+/-! ## The register file's size
+
+A guard names a register, and a read past the end of the file comes back
+as the default rather than as anything the kernel wrote. The check
+therefore has to know the register is in the file, which means carrying
+its size. Nothing ever changes it: every write is a `set!`.
+-/
+
+theorem writeBack_size :
+    ∀ (regs : Array Val) (pairs : List (Nat × Val)),
+      (writeBack regs pairs).size = regs.size
+  | _, [] => rfl
+  | regs, (d, v) :: rest => by
+      simp only [writeBack]
+      rw [writeBack_size _ rest]
+      simp [Array.set!_eq_setIfInBounds]
+
+theorem runPhis_size {blk prev : Nat} {regs regs' : Array Val}
+    (phis : Array Phi) (hrun : runPhis blk prev regs phis = .ok regs') :
+    regs'.size = regs.size := by
+  simp only [runPhis, bind, Except.bind] at hrun
+  split at hrun
+  · exact absurd hrun (by simp)
+  · simp only [Except.ok.injEq] at hrun
+    subst hrun
+    exact writeBack_size _ _
+
+theorem runBlock_size {k : Kernel} {c : Ctx} {st : St}
+    {r : Sum St (Array Event)} (hrun : runBlock k c st = .ok r) :
+    ∀ st', r = .inl st' → st'.regs.size = st.regs.size := by
+  intro st' heq
+  simp only [runBlock] at hrun
+  split at hrun
+  · simp only [bind, Except.bind] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · next regs hphis =>
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hsteps =>
+        have hmid : mid.regs.size = st.regs.size := by
+          rw [array_fold_eq] at hsteps
+          rw [runStepList_size _ hsteps, runPhis_size _ hphis]
+        -- A terminator never writes a register.
+        split at hrun
+        · simp only [Except.ok.injEq] at hrun
+          subst hrun
+          exact absurd heq (by simp)
+        · simp only [Except.ok.injEq] at hrun
+          subst hrun
+          rw [← Sum.inl.inj heq]; exact hmid
+        · split at hrun
+          · exact absurd hrun (by simp)
+          · simp only [Except.ok.injEq] at hrun
+            subst hrun
+            rw [← Sum.inl.inj heq]; exact hmid
+  · exact absurd hrun (by simp)
+
+/-! ## The per-block certificate
+
+Everything above comes together here. Each block has its own environment;
+each edge must deliver its block's claims to the successor's; and the
+`then` edge of a branch whose block proves a guard may deliver a tightened
+claim.
+-/
+
+/-- The guard each block proves, if any, indexed by block. -/
+abbrev GuardTab := Array (Option Guard)
+
+def GuardTab.at (gt : GuardTab) (i : Nat) : Option Guard :=
+  if h : i < gt.size then gt[i] else none
+
+/-- Whether a guard is usable at all: the comparison's width must be
+    positive, the limit must fit it, and the register's existing claim
+    must already fit it too, or `zx` would compare something other than
+    the value the certificate bounds. -/
+def guardOk (nregs width : Nat) (e : Env) (g : Guard) : Bool :=
+  match e.at g.reg with
+  | some (_, hi) =>
+      g.cond < nregs && g.reg < width && 0 < g.w && 0 < g.lim
+        && hi < 2 ^ g.w && g.lim < 2 ^ g.w && g.lim < 2 ^ 64
+  | none => false
+
+theorem guardOk_parts {nregs width : Nat} {e : Env} {g : Guard}
+    (h : guardOk nregs width e g = true) :
+    ∃ lo hi, e.at g.reg = some (lo, hi) ∧ g.cond < nregs ∧ g.reg < width
+      ∧ 0 < g.w ∧ 0 < g.lim ∧ hi < 2 ^ g.w ∧ g.lim < 2 ^ g.w
+      ∧ g.lim < 2 ^ 64 := by
+  unfold guardOk at h
+  split at h
+  · next lo hi hat =>
+    refine ⟨lo, hi, hat, ?_⟩
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    omega
+  · exact absurd h (by simp)
+
+/-- Whether every edge out of a block delivers its claims. -/
+def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
+    (blk : Block) : Bool :=
+  match blk.term with
+  | .ret => true
+  | .jmp n => (es.at i).subset (es.at n) width
+  | .br cnd t f =>
+      let plain :=
+        (es.at i).subset (es.at t) width && (es.at i).subset (es.at f) width
+      match cnd, gt.at i with
+      | .reg cr, some g =>
+          if g.cond == cr && guardOk nregs width (es.at i) g
+              && provesGuard g blk.steps.toList then
+            -- The guard holds on the `then` edge only.
+            (refineEnv (es.at i) g).subset (es.at t) width
+              && (es.at i).subset (es.at f) width
+          else plain
+      | _, _ => plain
+
+/-- Whether the per-block certificate justifies the whole kernel. -/
+def checkKernelAt (k : Kernel) (sb : SymBounds) (es : Envs) (gt : GuardTab)
+    (b : BufEnv) (sizes : BufSizes) (width : Nat) : Bool :=
+  (List.range k.blocks.size).all fun i =>
+    let blk := k.blocks[i]!
+    checkPhis (es.at i) blk.phis && checkPhisBuf b blk.phis
+      && checkStepsFull sb (es.at i) b sizes blk.steps.toList
+      && checkTerm es gt k.nregs width i blk
+
+/-- Running one block under the per-block certificate.
+
+    The interval claim moves from this block's environment to the
+    successor's, and on the `then` edge of a proved guard it may tighten
+    on the way. Everything else is as before. -/
+theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
+    {b : BufEnv} {sizes : BufSizes} {width : Nat}
+    {k : Kernel} {c : Ctx} {st : St} {r : Sum St (Array Event)}
+    (hc : c.within sb)
+    (hwid : ∀ j, (es.at j).size ≤ width)
+    (hsize : st.regs.size = k.nregs)
+    (hiv : (es.at st.cur).holds st.regs) (hbuf : b.holds st.regs)
+    (hev : EventsOk k sizes c st.ev)
+    (hchk : checkKernelAt k sb es gt b sizes width = true)
+    (hrun : runBlock k c st = .ok r) :
+    (∀ st', r = .inl st' →
+        (es.at st'.cur).holds st'.regs ∧ b.holds st'.regs
+          ∧ EventsOk k sizes c st'.ev ∧ st'.regs.size = k.nregs)
+      ∧ (∀ evs, r = .inr evs → EventsOk k sizes c evs) := by
+  simp only [runBlock] at hrun
+  split at hrun
+  · next hcur =>
+    simp only [bind, Except.bind] at hrun
+    split at hrun
+    · exact absurd hrun (by simp)
+    · next regs hphis =>
+      -- The checks for this block.
+      have hall : checkPhis (es.at st.cur) (k.blocks[st.cur]'hcur).phis = true
+          ∧ checkPhisBuf b (k.blocks[st.cur]'hcur).phis = true
+          ∧ checkStepsFull sb (es.at st.cur) b sizes
+              (k.blocks[st.cur]'hcur).steps.toList = true
+          ∧ checkTerm es gt k.nregs width st.cur
+              (k.blocks[st.cur]'hcur) = true := by
+        simp only [checkKernelAt, List.all_eq_true] at hchk
+        have hm : st.cur ∈ List.range k.blocks.size := by simpa using hcur
+        have hb : k.blocks[st.cur]! = (k.blocks[st.cur]'hcur) := by
+          simp [hcur]
+        have := hchk st.cur hm
+        rw [hb] at this
+        simp only [Bool.and_eq_true] at this
+        exact ⟨this.1.1.1, this.1.1.2, this.1.2, this.2⟩
+      have hiv' : (es.at st.cur).holds regs :=
+        runPhis_sound _ hiv hall.1 hphis
+      have hbuf' : b.holds regs := runPhis_buf _ hbuf hall.2.1 hphis
+      have hsz' : regs.size = k.nregs := by
+        rw [runPhis_size _ hphis]; exact hsize
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next mid hfold =>
+        obtain ⟨hivm, hbufm, hevm⟩ :=
+          block_full hc (st := { st with regs := regs }) _ hiv' hbuf' hev
+            hall.2.2.1 hfold
+        have hszm : mid.regs.size = k.nregs := by
+          rw [array_fold_eq] at hfold
+          rw [runStepList_size _ hfold]; exact hsz'
+        have hstepsL : runStepList c st.cur { st with regs := regs }
+            (k.blocks[st.cur]'hcur).steps.toList = .ok mid := by
+          rw [← array_fold_eq]; exact hfold
+        have hterm := hall.2.2.2
+        -- The terminator decides which environment must receive the claim.
+        split at hrun
+        · -- Return: no successor.
+          simp only [Except.ok.injEq] at hrun
+          subst hrun
+          refine ⟨by simp, fun evs h => ?_⟩
+          have heq := Sum.inr.inj h
+          subst heq; exact hevm
+        · -- An unconditional jump carries the claim unrefined.
+          next n hjmp =>
+            simp only [Except.ok.injEq] at hrun
+            subst hrun
+            refine ⟨fun st' h => ?_, by simp⟩
+            have heq := Sum.inl.inj h
+            subst heq
+            simp only [checkTerm, hjmp] at hterm
+            exact ⟨Env.subset_sound (hwid n) hterm hivm, hbufm, hevm, hszm⟩
+        · -- A branch. The `then` edge may tighten; the `else` edge may not.
+          next cnd t f hbr =>
+            split at hrun
+            · exact absurd hrun (by simp)
+            · next hptr =>
+              simp only [Except.ok.injEq] at hrun
+              subst hrun
+              refine ⟨fun st' h => ?_, by simp⟩
+              have heq := Sum.inl.inj h
+              subst heq
+              refine ⟨?_, hbufm, hevm, hszm⟩
+              simp only [checkTerm, hbr] at hterm
+              split at hterm
+              · rename_i cr g hgt
+                split at hterm
+                · -- The certificate claims a guard, and the block proves it.
+                  next hgood =>
+                    simp only [Bool.and_eq_true, beq_iff_eq] at hgood
+                    obtain ⟨⟨hcr, hok⟩, hpg⟩ := hgood
+                    simp only [Bool.and_eq_true] at hterm
+                    obtain ⟨lo, hi, hat, hcn, hrw, hw, hlimpos, hhi,
+                            hlimw, hlim64⟩ := guardOk_parts hok
+                    by_cases hz : (rd mid.regs (Opd.reg cr)).v = 0
+                    · -- The guard is false, so the `else` edge is taken
+                      -- and no refinement is claimed on it.
+                      simp only [hz, beq_self_eq_true, ite_true]
+                      exact Env.subset_sound (hwid f) hterm.2 hivm
+                    · -- The guard is true. This is the whole point.
+                      have hnz : ((rd mid.regs (Opd.reg cr)).v == 0)
+                          = false := by simpa using hz
+                      simp only [hnz, Bool.false_eq_true, ite_false]
+                      -- The flag really is the comparison's result, and
+                      -- the operand really is what was compared.
+                      obtain ⟨_, heqf⟩ := provesGuard_sound
+                        (st := { regs := regs, ev := st.ev, cur := st.cur,
+                                 prev := st.prev })
+                        (k.blocks[st.cur]'hcur).steps.toList
+                        (by simpa [hsz'] using hcn) hpg hstepsL
+                      have hflag : evalCmp .ult g.w mid.regs[g.reg]!.v
+                          (BitVec.ofNat 64 g.lim) ≠ 0 := by
+                        rw [← heqf]
+                        simpa [rd, hcr] using hz
+                      -- The operand fits the comparison's width, because
+                      -- the certificate already bounded it.
+                      have hfit : mid.regs[g.reg]!.v.toNat < 2 ^ g.w := by
+                        have hcl := hivm g.reg
+                        rw [hat] at hcl
+                        obtain ⟨_, hub⟩ := hcl
+                        omega
+                      have hb := guard_bound hw hfit hlimw hlim64 hflag
+                      exact Env.subset_sound (hwid t) hterm.1
+                        (refineEnv_holds hivm hb)
+                · -- The guard is claimed but not proved, so neither edge
+                  -- may refine.
+                  simp only [Bool.and_eq_true] at hterm
+                  refine Env.subset_sound (hwid _) ?_ hivm
+                  split
+                  · exact hterm.2
+                  · exact hterm.1
+              · -- No guard is claimed for this block.
+                simp only [Bool.and_eq_true] at hterm
+                refine Env.subset_sound (hwid _) ?_ hivm
+                split
+                · exact hterm.2
+                · exact hterm.1
+  · exact absurd hrun (by simp)
+
+/-- The induction over `runFuel`, per block. -/
+theorem runFuel_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
+    {b : BufEnv} {sizes : BufSizes} {width : Nat}
+    {k : Kernel} {c : Ctx} (hc : c.within sb)
+    (hwid : ∀ j, (es.at j).size ≤ width)
+    (hchk : checkKernelAt k sb es gt b sizes width = true) :
+    ∀ (fuel : Nat) {st : St} {evs : Array Event},
+      st.regs.size = k.nregs →
+      (es.at st.cur).holds st.regs → b.holds st.regs →
+      EventsOk k sizes c st.ev →
+      runFuel k c fuel st = .ok evs →
+      EventsOk k sizes c evs
+  | 0, st, evs, _, _, _, _, hrun => by
+      simp only [runFuel] at hrun; exact absurd hrun (by simp)
+  | n + 1, st, evs, hsz, hiv, hbuf, hev, hrun => by
+      simp only [runFuel, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next r hblk =>
+        obtain ⟨hinl, hinr⟩ :=
+          runBlock_at hc hwid hsz hiv hbuf hev hchk hblk
+        cases r with
+        | inr evs' =>
+          simp only [Except.ok.injEq] at hrun
+          subst hrun
+          exact hinr evs' rfl
+        | inl st' =>
+          obtain ⟨h1, h2, h3, h4⟩ := hinl st' rfl
+          exact runFuel_at hc hwid hchk n h4 h1 h2 h3 hrun
+
+/-- **P0-7, with guards.** The per-block version of `rangeSound`.
+
+    A kernel whose per-block certificate checks performs no access outside
+    its buffers, for every work item the launch admits. Unlike the single
+    certificate, this one can use a guard the kernel itself tests, so a
+    kernel that stays in bounds only because it checks its own index now
+    gets a verdict rather than a refusal.
+
+    The guard is applied on the edge out of the branch that proves it, so
+    a block reached from two predecessors gets whatever both edges
+    deliver. No dominance computation is needed, and none is done. -/
+theorem rangeSoundAt {k : Kernel} {sb : SymBounds} {es : Envs}
+    {gt : GuardTab} {b : BufEnv} {sizes : BufSizes} {width : Nat}
+    (hwid : ∀ j, (es.at j).size ≤ width)
+    (hentry : checkInit k (es.at k.entry) b = true)
+    (hchk : checkKernelAt k sb es gt b sizes width = true) :
+    ∀ (c : Ctx), c.within sb → ∀ (fuel : Nat) (evs : Array Event),
+      run k c fuel = .ok evs →
+      ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok () := by
+  intro c hc fuel evs hrun
+  obtain ⟨hiv, hbuf⟩ := checkInit_sound hentry
+  simp only [run] at hrun
+  refine runFuel_at hc hwid hchk fuel ?_ hiv hbuf
+    (by intro i hi; simp at hi) hrun
+  -- The run starts in the entry block with a file of the declared size.
+  rw [writeBack_size]
+  simp
+
 end RKV

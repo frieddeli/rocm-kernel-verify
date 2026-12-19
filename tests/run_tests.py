@@ -329,7 +329,16 @@ def test_docs() -> None:
              55: "fifty-five", 56: "fifty-six", 57: "fifty-seven",
              58: "fifty-eight", 59: "fifty-nine", 60: "sixty",
              61: "sixty-one", 62: "sixty-two", 63: "sixty-three",
-             64: "sixty-four", 65: "sixty-five", 66: "sixty-six"}
+             64: "sixty-four", 65: "sixty-five", 66: "sixty-six",
+             67: "sixty-seven", 68: "sixty-eight",
+             69: "sixty-nine", 70: "seventy", 71: "seventy-one",
+             72: "seventy-two", 73: "seventy-three",
+             74: "seventy-four", 75: "seventy-five",
+             76: "seventy-six", 77: "seventy-seven",
+             78: "seventy-eight", 79: "seventy-nine",
+             80: "eighty", 81: "eighty-one", 82: "eighty-two",
+             83: "eighty-three", 84: "eighty-four",
+             85: "eighty-five"}
     n_ex = len([d for d in (ROOT / "examples").iterdir() if d.is_dir()])
     check(f"the README says {words[n_ex]} worked examples",
           f"{words[n_ex]} worked examples" in main_doc,
@@ -1206,6 +1215,52 @@ def test_range_whole_kernel() -> None:
           "sorryAx" not in out.stdout, out.stdout.strip())
 
 
+def test_range_guard() -> None:
+    """The guard refinement, and the proof that it does any work.
+
+    A kernel that is in bounds only because it checks its own index gets
+    no verdict from a single certificate. `rangeSoundAt` is the per-block
+    version that can use the guard. The same certificate with no guard
+    claimed must be refused, or the refinement is decoration.
+    """
+    mod = ROOT / "lean/RKV/Examples/GuardFits.lean"
+    check("the guarded certificate is kept", mod.exists(), str(mod))
+    text = mod.read_text()
+    check("the guarded certificate checks",
+          "checkKernelAt kG sbG esG gtG bG szG 4 = true" in text, "")
+    check("the same kernel without the guard is refused",
+          "#[none, none, none] bG szG 4\n    = false" in text, "")
+    check("a guard on the wrong register proves nothing",
+          "reg := 3" in text, "")
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the guard check was skipped, no Lean build", True, "")
+        return
+
+    probe = "\n".join([
+        "import RKV.Examples.GuardFits",
+        "#print axioms RKV.rangeSoundAt",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "g.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(build)
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+    check("the per-block theorem loads", out.returncode == 0,
+          (out.stdout + out.stderr)[-400:])
+    if out.returncode != 0:
+        return
+    check("the per-block theorem needs no compiler axiom",
+          "native_decide" not in out.stdout
+          and "ofReduceBool" not in out.stdout, out.stdout.strip())
+    check("the per-block theorem is free of sorry",
+          "sorryAx" not in out.stdout, out.stdout.strip())
+
+
 def test_range_core() -> None:
     """P0-7's proof core: the transfer functions and their refusals.
 
@@ -2009,6 +2064,7 @@ def main() -> int:
     test_probe_range()
     test_range_core()
     test_range_whole_kernel()
+    test_range_guard()
     test_expcnt()
     test_families_measured()
     if not a.fast:

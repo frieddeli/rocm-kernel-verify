@@ -511,8 +511,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.11. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and sixty-four theorems in the
+Version 0.12. Six specs, ten worked examples, three wait-counter families,
+a host capture through nine entry points, and eighty theorems in the
 Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
@@ -567,7 +567,7 @@ Not done, in order:
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. Sixty-four hand-written
+   the cases where its bound would not hold. Eighty hand-written
    theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
@@ -636,18 +636,50 @@ Not done, in order:
    four variants that do not. Those are evaluations by `native_decide`,
    Class B, and none is counted among the hand-written theorems.
 
-   What a single certificate still cannot express is a guard. It cannot
-   say "and here `r` is below `M`", so a kernel that needs its own guard
-   read to stay in bounds fails the check and gets no verdict rather than
-   a wrong one. Lifting that needs one environment per block and the
-   branch condition traced back to the comparison that defined it, since a
-   non-zero flag on its own bounds nothing. It is a precision
-   improvement, not a correctness prerequisite: the probe in
-   `docs/probes/` already does the per-block refinement, and what is
-   missing is the Lean side of it.
+   **The guard is read too.** A single certificate cannot say "and here
+   `r` is below `M`", so `rangeSoundAt` gives each block its own
+   environment and applies the guard on the edge out of the branch that
+   proves it. A kernel that stays in bounds only because it checks its own
+   index now gets a verdict instead of a refusal.
+
+   Refining on the edge, rather than inside the block, is what avoids
+   computing dominance: a block reached from two predecessors gets
+   whatever both edges deliver, and the check demands that each edge's
+   outgoing claim fit the successor's incoming claim.
+
+   Reading a guard back out of a branch took three links, and each is a
+   fact about one execution rather than an assumption.
+   `runStepList_untouched` says nothing between the comparison and the
+   branch wrote either register. `provesGuard_sound` says the flag the
+   branch tests really is that comparison's result, and the operand really
+   is what was compared. `guard_bound` says a true flag bounds the
+   register, which needs both width conditions: the value must already fit
+   the comparison's width, or `zx` would compare something other than what
+   the certificate bounds, and so must the limit.
+
+   The register file's size had to be carried as well. A read past the end
+   of the file comes back as the default, so a guard about a register
+   outside it would be a claim about a zero nothing wrote. Nothing ever
+   changes the size, which `writeBack_size` and `runStep_size` establish.
+
+   `lean/RKV/Examples/GuardFits.lean` is the evidence that the refinement
+   does any work: a kernel whose 256 work items write a 256-byte buffer
+   only because it tests `lx < 64`. The certificate checks; the same
+   certificate with no guard claimed is refused, and so is one naming the
+   wrong register.
+
+   **What is still missing is the certificate itself.** `rangeSoundAt`
+   checks one it is given; nothing yet produces one, so `rkv.py check`
+   cannot ask P0-7 about a real kernel. The probe computes exactly these
+   environments, so the remaining work is to move that into the frontend
+   and emit them, together with a `GuardTab` that allows several guards
+   per block: the compiler turns `if (r < M && c < N)` into a `sel` chain
+   feeding one branch, and the probe already takes that apart.
 
    The two accesses that do not bound at all are the loop-carried matrix
-   loads. See `docs/probes/` for the probe and how to repeat it.
+   loads. They need a relational claim between the loop counter and the
+   address, which an interval cannot carry. See `docs/probes/` for the
+   probe and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.
    P0-6 decides the integer case both ways: it compares what two lanes
    store, passes them when equal and fails them when they differ, and it

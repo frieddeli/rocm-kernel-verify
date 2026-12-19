@@ -833,3 +833,39 @@ never give. Better to leave it precisely described than half proved.
    could become vacuous without anything noticing.
 8. Audit 42 -> 64 hand-written theorems, no axiom beyond Lean's own.
    Suite 450 -> 458 checks. Fast suite 325 -> 333. CI 33 -> 36 steps.
+
+## 0.12.0 — P0-7 reads the kernel's own guard
+
+1. Proved the three links from a flag to a bound, each a fact about one
+   execution rather than an assumption:
+   - `runStepList_untouched` — nothing between the comparison and the
+     branch wrote either register.
+   - `provesGuard_sound` — the flag the branch tests really is that
+     comparison's result, and the operand really is what was compared.
+   - `guard_bound` — a true flag bounds the register.
+2. `guard_bound` needs both width conditions. The value must already fit
+   the comparison's width, or `zx` compares something other than what the
+   certificate bounds. So must the limit.
+3. Found a soundness hole while writing `provesGuard_sound`: a read past
+   the end of the register file comes back as the default, so a guard
+   about a register outside the file would be a claim about a zero that
+   nothing wrote. Added the size invariant (`writeBack_size`,
+   `runStep_size`, `runStepList_size`, `runBlock_size`) and required the
+   register to be inside the file.
+4. Built the per-block certificate: `Envs`, `Env.subset`, `refineEnv`,
+   `GuardTab`, `guardOk`, `checkTerm`, `checkKernelAt`. The guard applies
+   on the edge out of the branch that proves it, so no dominance is
+   computed.
+5. Proved `runBlock_at`, `runFuel_at` and `rangeSoundAt`.
+6. **Tested whether the refinement does any work.** Wrote a kernel whose
+   256 work items write a 256-byte buffer only because it tests
+   `lx < 64`. The certificate checks; the same certificate with no guard
+   claimed is refused, and so is one naming the wrong register, and so is
+   a buffer that is really too small. Kept all five as
+   `lean/RKV/Examples/GuardFits.lean`, labelled Class B, with a suite test
+   and a CI step.
+7. Two lessons repeated from earlier: `trace_state` settled the branch
+   split's binders in one step after four wrong guesses at the names, and
+   `by_contra` is not in core Lean.
+8. Audit 64 -> 80 hand-written theorems, no axiom beyond Lean's own.
+   Fast suite 333 -> 341 checks. CI 36 -> 37 steps.
