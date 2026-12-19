@@ -681,3 +681,39 @@ why that is tractable: verifying an abstract interpreter means proving a
 fixpoint correct, while checking its output is one local test per step,
 which is what these theorems discharge.
 
+
+## 0.10.2 — the composition theorem and the induction's step case
+
+Two more theorems, and together they are the structure the rest will hang
+on.
+
+`transfer_sound` says the certificate's claim for any operation contains
+whatever `evalOp` really produces. It covers every case, including the
+operations the transfer function does not model: those claim `none`, which
+contains everything, so the theorem holds without the operation being
+understood at all. That is the refusal discipline showing up as a proof
+obligation that discharges itself.
+
+`checkStep_sound` is the induction's step case. A checked assignment
+preserves the whole certificate: the write lands in the register whose claim
+`checkStep` verified, and every other register keeps the claim it already
+satisfied. Out of range the write is dropped and the old value stands, which
+the proof has to say explicitly.
+
+One design change came out of it and was worth the detour. `rd` reads an
+out-of-range register as the default value, so a certificate claiming a
+non-zero lower bound there would be wrong. `Env.holds` therefore quantifies
+over every index, not only those in range. The alternative was a checker
+carrying "every read is in range" as a side condition, threaded through
+every proof below it. Demanding it up front costs the certificate nothing,
+since `none` satisfies it.
+
+The audit's negative test broke again, and this time its own assertion
+caught it: adding a theorem moved the end of CLASS_A, which the test
+anchored on. It now anchors on a sentinel comment placed there for the
+purpose. The first version of this test failed silently; the second failed
+loudly; the third cannot fail this way.
+
+31 hand-written theorems, no axiom beyond Lean's own. Still not a verdict:
+the fold over a block, the check across a control-flow graph, and the
+induction over a whole execution remain.

@@ -316,7 +316,9 @@ def test_docs() -> None:
              15: "fifteen", 16: "sixteen", 17: "seventeen",
              18: "eighteen", 19: "nineteen", 20: "twenty",
              24: "twenty-four", 25: "twenty-five", 26: "twenty-six",
-             27: "twenty-seven", 28: "twenty-eight"}
+             27: "twenty-seven", 28: "twenty-eight",
+             29: "twenty-nine", 30: "thirty", 31: "thirty-one",
+             32: "thirty-two", 33: "thirty-three"}
     n_ex = len([d for d in (ROOT / "examples").iterdir() if d.is_dir()])
     check(f"the README says {words[n_ex]} worked examples",
           f"{words[n_ex]} worked examples" in main_doc,
@@ -1176,11 +1178,21 @@ def test_range_core() -> None:
         " (some (0, 1023))",
         "",
     ])
+    # These need the compiled library. The frontend-only CI step does not
+    # build Lean, and a missing build is not a failure of the proof core;
+    # the dedicated CI step builds first and checks the same cases, so
+    # coverage does not depend on this path.
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the proof core's evaluation was skipped, no Lean build",
+              True, "")
+        return
+
     with tempfile.TemporaryDirectory() as tmp:
         f = pathlib.Path(tmp) / "probe.lean"
         f.write_text(probe)
         env = dict(os.environ)
-        env["LEAN_PATH"] = str(ROOT / "lean/.build")
+        env["LEAN_PATH"] = str(build)
         out = subprocess.run(["lean", str(f)], capture_output=True,
                              text=True, cwd=ROOT / "lean", env=env)
         check("the proof core loads", out.returncode == 0,
@@ -1416,10 +1428,10 @@ def test_audit() -> None:
         # `str.replace` that matches nothing fails open: the probe theorem
         # would never reach CLASS_A and the audit would pass, which looks
         # like the gate working when it is the test that broke.
-        anchor = '    "RKV.toNat_lt",\n]'
-        assert keep_t.count(anchor) == 1, "CLASS_A's end moved"
+        anchor = "    # CLASS_A ends here."
+        assert keep_t.count(anchor) == 1, "CLASS_A's sentinel is gone"
         tool.write_text(keep_t.replace(
-            anchor, '    "RKV.toNat_lt",\n    "RKV.audit_probe",\n]', 1))
+            anchor, '    "RKV.audit_probe",\n' + anchor, 1))
         bad = rkv("audit")
         check("the audit fails on a native_decide theorem",
               bad.returncode != 0, (bad.stdout + bad.stderr)[-300:])

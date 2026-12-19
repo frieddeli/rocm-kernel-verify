@@ -83,6 +83,14 @@ CLASS_A = [
     "RKV.ivOpd_sound",
     "RKV.Iv.holds_none",
     "RKV.toNat_lt",
+    "RKV.Iv.subset_sound",
+    "RKV.ofBool_holds",
+    "RKV.evalCmp_holds",
+    "RKV.transfer_sound",
+    "RKV.checkStep_sound",
+    # CLASS_A ends here. The suite patches this list to prove the audit can
+    # fail, and anchors on this line: a name would move whenever a theorem
+    # is added, and a patch that matches nothing fails open.
 ]
 
 VERSION = "0.10.2"

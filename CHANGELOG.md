@@ -31,9 +31,24 @@ Proved, with no axiom beyond Lean's own: `wmask_toNat`, `zx_id`, `sx_id`,
 `ivJoin_sound_left`, `ivJoin_sound_right`, `ivLtRefine_sound`,
 `ivGep_sound`, `ivOpd_sound`, `Iv.holds_none`, `toNat_lt`.
 
-Still missing, and this is not a verdict yet: the checker that applies
-these to a whole kernel, and the induction over an execution that turns a
-checked certificate into a verdict. The certificate design is why this is
+Two theorems above the per-operation ones carry the structure.
+`transfer_sound` says the claim for any operation contains whatever
+`evalOp` really produces, the unmodelled operations included, since those
+claim nothing. `checkStep_sound` is the induction's step case: a checked
+assignment preserves the whole certificate, because the write lands where
+the claim was verified and every other register keeps the claim it already
+satisfied, including out of range where the write is dropped.
+
+Getting there removed a side condition that would have spread. `rd` reads
+an out-of-range register as the default value, so `Env.holds` quantifies
+over every index rather than only those in range. A checker carrying "every
+read is in range" would have had to thread it through every proof, and
+demanding it up front costs the certificate nothing, since `none`
+satisfies it.
+
+Still missing, and this is not a verdict yet: the fold over a block, the
+certificate check across a control-flow graph, and the induction over a
+whole execution. The certificate design is why this is
 tractable at all. Verifying an abstract interpreter means proving a
 fixpoint correct; checking its output is one local test per step, which is
 what these theorems discharge.

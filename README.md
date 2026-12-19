@@ -512,7 +512,7 @@ the right finding.
 ## Status and roadmap
 
 Version 0.10. Six specs, ten worked examples, three wait-counter families,
-a host capture through nine entry points, and twenty-six theorems in the Lean
+a host capture through nine entry points, and thirty-one theorems in the Lean
 kernel. Every spec on the roadmap is built, a case file may ask about a
 declared set of launches rather than one, and P0-6 decides a lane write
 conflict for every stored value the frontend can translate.
@@ -566,7 +566,7 @@ Not done, in order:
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. Twenty-six hand-written
+   the cases where its bound would not hold. Thirty-one hand-written
    theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
@@ -581,9 +581,17 @@ Not done, in order:
    accept a wrapping sum makes the module fail to build, because the
    theorem is stated against `evalBin` itself.
 
-   What is still missing is the checker that applies these to a whole
-   kernel, and the induction over an execution that turns a checked
-   certificate into a verdict. The two accesses that do not bound at
+   Two theorems above the per-operation ones carry the structure.
+   `transfer_sound` says the claim for any operation contains whatever
+   `evalOp` really produces, including the operations the transfer
+   function does not model, which claim nothing. `checkStep_sound` is the
+   induction's step case: a checked assignment preserves the whole
+   certificate, because the write lands where the claim was verified and
+   every other register keeps the claim it already satisfied.
+
+   What is still missing is the fold over a block, the certificate check
+   across a control-flow graph, and the induction over a whole execution
+   that turns all of this into a verdict. The two accesses that do not bound at
    all are the loop-carried matrix loads. See `docs/probes/` for the probe
    and how to repeat it.
 2. A verdict on a lane write conflict whose stored value is a **float**.

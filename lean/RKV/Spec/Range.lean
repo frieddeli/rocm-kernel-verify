@@ -342,12 +342,19 @@ def Env.at (e : Env) (i : Nat) : Iv :=
   if h : i < e.size then e[i] else none
 
 /-- The environment holds for a register file when every register it
-    names is contained. -/
+    names is contained.
+
+    This quantifies over every index, not just those in range. `rd` reads
+    an out-of-range register as the default value, so a certificate that
+    claimed a non-zero lower bound there would be wrong, and a checker
+    carrying "every read is in range" as a side condition would have to
+    thread it through every proof below. Demanding it here costs the
+    certificate nothing: `none` satisfies it. -/
 def Env.holds (e : Env) (regs : Array Val) : Prop :=
-  ∀ i, i < regs.size → (e.at i).holds regs[i]!.v
+  ∀ i, (e.at i).holds regs[i]!.v
 
 theorem Env.holds_at {e : Env} {regs : Array Val} (h : e.holds regs)
-    (i : Nat) (hi : i < regs.size) : (e.at i).holds regs[i]!.v := h i hi
+    (i : Nat) : (e.at i).holds regs[i]!.v := h i
 
 /-- What an operand is claimed to hold. An immediate is its own bound;
     a register is whatever the certificate gave it. -/
@@ -356,12 +363,173 @@ def ivOpd (e : Env) : Opd → Iv
   | .imm v => ivConst v
 
 theorem ivOpd_sound {e : Env} {regs : Array Val} (h : e.holds regs)
-    (o : Opd) (hb : ∀ i, o = .reg i → i < regs.size) :
-    (ivOpd e o).holds (rd regs o).v := by
+    (o : Opd) : (ivOpd e o).holds (rd regs o).v := by
   cases o with
   | imm v => exact ivConst_sound v
-  | reg i =>
-    have hi := hb i rfl
-    simpa [ivOpd, rd, hi] using Env.holds_at h i hi
+  | reg i => simpa [ivOpd, rd] using Env.holds_at h i
+
+/-! ## Containment, and the transfer function for a whole operation
+
+The certificate claims an interval per register. The checker's job is to
+confirm that what the operation can produce, read through the operands'
+own claims, fits inside the claim made for the result. That is one local
+test per step, and it is the whole reason checking a certificate is
+cheaper than verifying the analysis that produced it.
+-/
+
+/-- `a` is contained in `b` when every value `a` admits, `b` admits too. -/
+def Iv.subset : Iv → Iv → Bool
+  | _, none => true
+  | none, some _ => false
+  | some (la, ha), some (lb, hb) => lb ≤ la && ha ≤ hb
+
+theorem Iv.subset_sound {a b : Iv} {v : BitVec 64}
+    (hs : a.subset b = true) (hv : a.holds v) : b.holds v := by
+  match a, b with
+  | _, none => exact trivial
+  | none, some _ => simp [Iv.subset] at hs
+  | some (la, hA), some (lb, hB) =>
+    simp only [Iv.subset, Bool.and_eq_true, decide_eq_true_eq] at hs
+    obtain ⟨h1, h2⟩ := hs
+    obtain ⟨h3, h4⟩ := hv
+    exact ⟨by omega, by omega⟩
+
+/-- What an operation can produce, read through the operands' claims.
+
+    Anything this does not model returns `none`, which claims nothing. The
+    list is deliberately short: it covers the address arithmetic a bounds
+    question turns on, and refuses the rest rather than guessing. -/
+def transfer (e : Env) : Op → Iv
+  | .const v => ivConst v
+  | .bin .add w a b => ivAdd w (ivOpd e a) (ivOpd e b)
+  | .bin .mul w a b => ivMul w (ivOpd e a) (ivOpd e b)
+  | .gep base idx idxw scale off =>
+      ivGep idxw scale off (ivOpd e base) (ivOpd e idx)
+  -- A comparison is a flag, so it is 0 or 1 whatever it compares.
+  | .icmp _ _ _ _ => some (0, 1)
+  -- A select yields one of its arms, so the join covers it.
+  | .sel _ a b => ivJoin (ivOpd e a) (ivOpd e b)
+  | _ => none
+
+theorem transfer_icmp (e : Env) (op : CmpOp) (w : Nat) (a b : Opd) :
+    transfer e (.icmp op w a b) = some (0, 1) := rfl
+
+/-- A comparison really is 0 or 1, so the flag's interval is sound without
+    knowing anything about what was compared. -/
+theorem ofBool_holds (b : Bool) : Iv.holds (some (0, 1)) (ofBool b) := by
+  cases b <;> simp [ofBool, Iv.holds]
+
+theorem evalCmp_holds (op : CmpOp) (w : Nat) (a b : BitVec 64) :
+    Iv.holds (some (0, 1)) (evalCmp op w a b) := by
+  unfold evalCmp
+  exact ofBool_holds _
+
+/-! ## The composition theorem
+
+Each transfer function is sound for its own operation. This puts them
+together: whatever `evalOp` produces, the certificate's claim for that
+operation contains it. An operation the transfer function does not model
+claims `none`, which contains everything, so the theorem holds there
+without the operation being understood at all.
+-/
+
+theorem transfer_sound {e : Env} {regs : Array Val} {c : Ctx} {blk : Nat}
+    (h : e.holds regs) (op : Op) {v : Val}
+    (hev : evalOp c blk regs op = .ok v) :
+    (transfer e op).holds v.v := by
+  cases op with
+  | sym s => exact trivial
+  | const w =>
+    simp only [evalOp, Except.ok.injEq] at hev
+    subst hev
+    exact ivConst_sound w
+  | bin bop w a b =>
+    -- `evalOp` refuses pointer arithmetic, so reaching `.ok` means both
+    -- operands were plain integers and the result is `evalBin`.
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst hev
+      cases bop with
+      | add => exact ivAdd_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | mul => exact ivMul_sound (ivOpd_sound h a) (ivOpd_sound h b)
+      | _ => exact trivial
+  | cast cop f w a => exact trivial
+  | icmp cop w a b =>
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst hev
+      exact evalCmp_holds cop w _ _
+  | sel cnd a b =>
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst hev
+      -- The result is one arm or the other, and the join covers both.
+      split
+      · exact ivJoin_sound_right (ivOpd_sound h b)
+      · exact ivJoin_sound_left (ivOpd_sound h a)
+  | gep base idx idxw scale off =>
+    simp only [evalOp] at hev
+    split at hev
+    · exact absurd hev (by simp)
+    · simp only [Except.ok.injEq] at hev
+      subst hev
+      exact ivGep_sound (ivOpd_sound h base) (ivOpd_sound h idx)
+
+/-! ## One step, which is the induction's step case
+
+`runStep` writes one register. A certificate survives that write when its
+claim for the written register contains what the operation produced, and
+every other register is untouched. This is the case the eventual whole-
+program induction repeats, so proving it here is proving the hard part
+once.
+-/
+
+/-- Whether the certificate's claim for a step's result is justified. A
+    step that writes nothing is accepted without a condition, since it
+    cannot invalidate a claim about registers. -/
+def checkStep (e : Env) : Step → Bool
+  | .assign dst op => (transfer e op).subset (e.at dst)
+  | _ => true
+
+/-- The step case. A checked step preserves the certificate's claim.
+
+    The write lands in `dst`, where `checkStep` has verified the claim
+    contains what `evalOp` produced. Every other register keeps its value,
+    and with it the claim it already satisfied. Out of range the write is
+    dropped entirely, and the old value stands. -/
+theorem checkStep_sound {e : Env} {c : Ctx} {blk : Nat} {st st' : St}
+    (h : e.holds st.regs) (dst : Nat) (op : Op)
+    (hchk : checkStep e (.assign dst op) = true)
+    (hrun : runStep c blk st (.assign dst op) = .ok st') :
+    e.holds st'.regs := by
+  simp only [runStep, bind, Except.bind] at hrun
+  split at hrun
+  · exact absurd hrun (by simp)
+  · next v hev =>
+    simp only [Except.ok.injEq] at hrun
+    subst hrun
+    intro i
+    by_cases hi : dst = i
+    · subst hi
+      by_cases hd : dst < st.regs.size
+      · rw [Array.getElem!_set!_self _ _ _ hd]
+        have hsub : (transfer e op).subset (e.at dst) = true := by
+          simpa [checkStep] using hchk
+        exact Iv.subset_sound hsub (transfer_sound h op hev)
+      · -- The write is dropped, so the register keeps the value whose
+        -- claim already held.
+        have hge : st.regs.size ≤ dst := Nat.le_of_not_lt hd
+        have : st.regs.set! dst v = st.regs := by
+          simp [Array.set!_eq_setIfInBounds, Array.setIfInBounds, hd]
+        rw [this]
+        exact h dst
+    · rw [Array.getElem!_set!_ne _ _ _ _ hi]
+      exact h i
 
 end RKV
