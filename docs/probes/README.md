@@ -147,12 +147,20 @@ the edge out of the branch that proves it, which is what this probe does in
 Python. A kernel that stays in bounds only because it checks its own index
 now gets a verdict.
 
-What the Lean side does not yet do is find the certificate. The probe
-computes the environments; `rangeSoundAt` checks one it is given. Until the
-frontend emits them, split-K still gets no verdict here even though both
-halves of the reasoning now exist.
+**The frontend now finds the certificate.** `frontend/range_cert.py`
+carries this probe's analysis, and `rkv.py check` can be asked for `p0_7`.
+The probe stays as the record of how the reasoning was arrived at and of
+the readings it got wrong; the tool is where the verdicts come from.
+
+Split-K now gets an answer here, and the answer is a refusal:
+
+    UNDECIDED  block 4, load: the offset is not bounded, which is what a
+               loop-carried address looks like
 
 The two loop-carried matrix loads do not bound at all, in either place.
+They need a relational claim between the loop counter and the address,
+which an interval cannot carry. The tool declines rather than guessing,
+and says which access it declined on.
 
 **The fourth wrong reading**, and the one that cost most. The three above
 were about the figures. This one was about what they meant: 131840 was read

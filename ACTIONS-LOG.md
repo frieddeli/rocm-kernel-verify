@@ -1059,3 +1059,18 @@ never give. Better to leave it precisely described than half proved.
    on a runner, out of 30; the named steps add roughly ten.
 3. Raised the budget to 50 minutes. The suite has grown from 478 checks
    to 566 this session, so the job genuinely needs longer.
+
+## 0.18.2 — the same red build, twice
+
+1. Version 0.18.1's build was red for the reason 0.13.0's was: the
+   workflow held a second copy of a check this suite makes, and only this
+   suite's copy had been updated. A step about P0-7 still asserted the
+   notes 0.18.0 removed.
+2. Added `--only <name>` to the suite, and pointed four workflow steps at
+   it. The check now lives in one place, and the step still says which
+   claim it is about.
+3. Taught the suite to read the workflow and refuse a step that mentions
+   P0-7 and keeps its own copy of a verdict. Checked that the rule bites
+   by putting a stale assertion back and watching it fail.
+4. Kept the rule narrow. The older steps assert verdicts too, but each is
+   the only copy of its check, so none of them can drift from another.

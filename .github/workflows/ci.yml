@@ -821,131 +821,36 @@ jobs:
           PY
 
       - name: The emitter must propose the certificate that is kept
+        # The kept certificate is the emitter's own output.
+        # The check lives in the suite; this step names it
+        # rather than holding a second copy, because two
+        # releases shipped red when a copy went stale.
         run: |
-          python3 - <<'PY'
-          import pathlib
-          import sys
-          sys.path.insert(0, "frontend")
-          import llir
-          import range_cert
-          import slicing
-          ll = pathlib.Path("examples/family/fill_ok.gfx906.ll")
-          fns = llir.parse_module(ll.read_text())
-          fn = fns["fill_kernel"] if isinstance(fns, dict) else \
-              [f for f in fns if f.name == "fill_kernel"][0]
-          kir = slicing.build_kir(fn, {0: "out", 1: "n"})
-          sb = {"gx": 1, "gy": 0, "gz": 0, "lx": 63, "ly": 0, "lz": 0}
-          cert = range_cert.analyse(kir, sb, {1: 65})
-          # Lean decides; this only proposes. A proposal Lean rejects reads
-          # as UNDECIDED, so a change here cannot become a wrong PASS. It
-          # can still make the tool useless, which this step catches.
-          assert cert["settled"], cert
-          assert cert["envs"][1][8] == (0, 256), cert["envs"][1]
-          assert cert["guards"][0] == [{"cond": 6, "reg": 5, "w": 32,
-                                        "lim": 65, "limReg": 1,
-                                        "signed": True}], cert["guards"]
-          assert cert["bufs"][8] == 1, cert["bufs"]
-          print("the emitter proposes the certificate that is kept")
-          PY
-
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_range_real_kernel
       - name: The tool must be able to ask P0-7 about a case file
+        # The whole path, from case file to verdict.
+        # The check lives in the suite; this step names it
+        # rather than holding a second copy, because two
+        # releases shipped red when a copy went stale.
         run: |
-          set -e
           python3 rkv.py build
-          python3 rkv.py check --case examples/family/fill_ok.case.json \
-            --json > /tmp/ok.json || true
-          python3 rkv.py check --case examples/family/fill_bug.case.json \
-            --json > /tmp/bug.json || true
-          python3 - <<'PY'
-          import json
-          import pathlib
-          ok = json.loads(pathlib.Path("/tmp/ok.json").read_text())
-          bug = json.loads(pathlib.Path("/tmp/bug.json").read_text())
-          # The base launch is one block of 64 with n = 64, where the
-          # index never reaches 64, so both kernels are in bounds there.
-          for name, rep in (("fill_ok", ok), ("fill_bug", bug)):
-              got = rep["specs"]["p0_7"]
-              assert got["verdict"] == "PASS", (name, got)
-              notes = " ".join(got["notes"])
-              assert "ONE launch only" in notes, (name, notes)
-              assert "NOT covered" in notes, (name, notes)
-          # P0-1 fails on the buggy kernel, at n = 1, a launch P0-7 never
-          # looked at. A PASS beside a FAIL is not a contradiction, and
-          # the report has to say so on both.
-          assert bug["specs"]["p0_1"]["verdict"] == "FAIL", bug["specs"]
-          for name in ("p0_1", "p0_7"):
-              notes = " ".join(bug["specs"][name]["notes"])
-              assert ("not a disagreement" in notes
-                      or "does not contradict" in notes), (name, notes)
-          print("p0_7 runs, and its scope is reported")
-          PY
-
+          python3 tests/run_tests.py --only test_p0_7_is_wired_into_check
       - name: P0-7 must decline a kernel it cannot bound, and say why
+        # A refusal names the access, and blocks no other spec.
+        # The check lives in the suite; this step names it
+        # rather than holding a second copy, because two
+        # releases shipped red when a copy went stale.
         run: |
-          set -e
           python3 rkv.py build
-          # The kept case file does not ask for p0_7: asking would
-          # downgrade this kernel's headline from PASS to UNDECIDED, and
-          # nothing is wrong with the kernel. Ask on a copy.
-          python3 - <<'PY'
-          import json
-          import pathlib
-          d = json.loads(pathlib.Path("examples/splitk/case.json").read_text())
-          assert "p0_7" not in d["spec"], d["spec"]
-          d["spec"]["p0_7"] = {}
-          pathlib.Path("/tmp/sk-case.json").write_text(json.dumps(d))
-          PY
-          python3 rkv.py check --case /tmp/sk-case.json \
-            --gen /tmp/sk-Case.lean --json > /tmp/sk.json || true
-          python3 - <<'PY'
-          import json
-          import pathlib
-          rep = json.loads(pathlib.Path("/tmp/sk.json").read_text())
-          got = rep["specs"]["p0_7"]
-          notes = " ".join(got["notes"])
-          # Split-K's inner loads are addressed through a loop-carried
-          # value. No interval bounds that, so P0-7 must decline, name the
-          # access, and emit no certificate: the one for this kernel is 40
-          # blocks by 558 registers, and Lean ran out of recursion depth on
-          # the literal before deciding anything.
-          assert got["verdict"] == "UNDECIDED", got
-          assert "not bounded" in notes, notes
-          # And one spec refusing must leave the others alone.
-          for other in ("p0_1", "p0_2", "p0_4", "p0_5"):
-              assert rep["specs"][other]["verdict"] == "PASS", \
-                  (other, rep["specs"][other])
-          print("p0_7 declines with a reason, and blocks nothing")
-          PY
-
+          python3 tests/run_tests.py --only test_p0_7_declines_with_a_reason
       - name: P0-7 must cover every launch a family declares
+        # Every member gets its own certificate.
+        # The check lives in the suite; this step names it
+        # rather than holding a second copy, because two
+        # releases shipped red when a copy went stale.
         run: |
-          set -e
           python3 rkv.py build
-          for c in fill_ok fill_bug; do
-            python3 rkv.py check --case examples/family/$c.case.json \
-              --json > /tmp/$c.json || true
-          done
-          python3 - <<'PY'
-          import json
-          import pathlib
-          ok = json.loads(pathlib.Path("/tmp/fill_ok.json").read_text())
-          bug = json.loads(pathlib.Path("/tmp/fill_bug.json").read_text())
-          # A family declares several launches and P0-7 answers for each,
-          # so it covers the same set P0-1 does and the two must agree.
-          got = ok["specs"]["p0_7"]
-          assert got["verdict"] == "PASS", got
-          assert "covered 7 launches" in " ".join(got["notes"]), got
-          got = bug["specs"]["p0_7"]
-          notes = " ".join(got["notes"])
-          assert got["verdict"] == "UNDECIDED", got
-          assert "launch n=1" in notes, notes
-          assert "4-byte buffer" in notes, notes
-          # P0-1 must fail on the same launch, not a different one.
-          p1 = bug["specs"]["p0_1"]
-          assert p1["verdict"] == "FAIL", p1
-          assert "n=1:" in " ".join(p1["notes"]), p1
-          print("p0_7 covers the family, and agrees with p0_1")
-          PY
-
+          python3 tests/run_tests.py --only test_p0_7_covers_every_family_member
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

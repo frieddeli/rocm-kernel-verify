@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.18.2 — 2026-12-20
+
+### Fixed
+Version 0.18.1's build was red for the same reason 0.13.0's was: the
+workflow held a second copy of a check this suite makes, and only this
+suite's copy had been updated. A step about P0-7 still asserted the notes
+0.18.0 removed.
+
+Four steps now name one of the suite's tests instead of asserting in their
+own Python, so the check lives in one place and the step still says which
+claim it is about. `tests/run_tests.py --only <name>` runs one test.
+
+The suite now reads the workflow and refuses a step that mentions P0-7 and
+keeps its own copy of a verdict. The rule is narrow on purpose: the older
+steps assert verdicts too, but each is the only copy of its check and so
+cannot drift from another.
+
 ## 0.18.1 — 2026-12-20
 
 ### Fixed

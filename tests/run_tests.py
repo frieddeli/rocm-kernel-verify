@@ -1498,6 +1498,9 @@ def test_p0_7_is_wired_into_check() -> None:
     P0-7 PASS beside a P0-1 FAIL on one kernel is not a contradiction. The
     report has to say that, or it misleads.
     """
+    # Added here, not relied on from an earlier test, so `--only` can run
+    # this one on its own.
+    sys.path.insert(0, str(ROOT))
     import rkv
 
     check("the tool knows the spec", "p0_7" in rkv.SPEC_TITLE, "")
@@ -1732,6 +1735,35 @@ def test_ci_lean_snippets_are_current() -> None:
         path = ROOT / "lean" / (mod.replace(".", "/") + ".lean")
         check(f"the workflow's import {mod} exists", path.exists(),
               str(path))
+
+    # A step that names one of this suite's tests must name one that
+    # exists, or it passes by running nothing.
+    here = globals()
+    named = sorted(set(re.findall(r"--only (test_\w+)", text)))
+    check("the workflow names some of this suite's tests", named, "")
+    for name in named:
+        check(f"the workflow's {name} exists", callable(here.get(name)),
+              name)
+
+    # Version 0.13.0 and 0.18.1 both shipped red because the workflow held
+    # a second copy of a check this suite makes, and only this suite's
+    # copy had been updated. The copies that drifted were about P0-7, so
+    # the rule is narrow: a step that mentions p0_7 must name one of this
+    # suite's tests rather than assert in its own Python. The older steps
+    # assert verdicts too, but each is the only copy of its check and so
+    # cannot drift from another.
+    steps = re.split(r"\n      - name: ", text)
+    for step in steps[1:]:
+        title = step.split("\n", 1)[0].strip()
+        if "p0_7" not in step and "P0-7" not in title:
+            continue
+        if "--only test_" in step:
+            check(f"the step {title!r} names a test", True, "")
+            continue
+        asserts = re.findall(r'assert [^\n]*"(?:PASS|FAIL|UNDECIDED)"',
+                             step)
+        check(f"the step {title!r} keeps no second copy of a verdict",
+              not asserts, str(asserts[:1]))
 
 
 def test_range_arg_guard() -> None:
@@ -2564,7 +2596,32 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fast", action="store_true",
                     help="skip the tests that run Lean")
+    ap.add_argument("--only", metavar="NAME", action="append",
+                    help="run only the named test; may be given more than "
+                         "once. The workflow uses this so a step can name "
+                         "a claim without holding a second copy of the "
+                         "check: two releases shipped red because the "
+                         "workflow's copy had not been updated with this "
+                         "suite's.")
     a = ap.parse_args()
+
+    if a.only:
+        here = globals()
+        for name in a.only:
+            fn = here.get(name if name.startswith("test_")
+                          else "test_" + name)
+            if fn is None or not callable(fn):
+                print(f"no test named {name!r}")
+                return 2
+            fn()
+        print()
+        if failures:
+            print(f"{len(failures)} failure(s), {passed} passed")
+            for line in failures:
+                print(f"  - {line}")
+            return 1
+        print(f"all {passed} checks passed")
+        return 0
 
     test_parser()
     test_slicer()
