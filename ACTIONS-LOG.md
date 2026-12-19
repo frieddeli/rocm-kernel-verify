@@ -1083,3 +1083,22 @@ never give. Better to leave it precisely described than half proved.
 3. The probe write-up still said the Lean side could not find a
    certificate and that split-K got no verdict. The frontend finds one,
    and split-K gets an answer: a refusal naming the loop-carried load.
+
+## 0.19.0 — bounds that move with a launch's argument
+
+1. Took the roadmap's first entry at its word rather than reclassifying
+   it. A range of launches needs a bound that grows with `n`, because
+   over a range the address and the buffer both do.
+2. Built `RKV/Spec/Linear.lean`: a bound is `const + Σ coeff[i]*param[i]`,
+   with an `Int` constant so a guard against an argument can give a bound
+   one below it.
+3. Proved the comparison sound for every argument value at once. Ten new
+   hand-written theorems, so the audit reads 103, up from 93.
+4. Checked the result on the repository's own pair. `fill_ok` fits for
+   every `n`; `fill_bug` does not. The theorem quantifies over `n`.
+5. Hit two things core Lean does not have: `push_cast` and `ring` are
+   Mathlib, and `Int.natCast_add` is the name that exists. Also hit a
+   panic: compiled `xs[i]!` aborts on a short array, so every coefficient
+   read became the total `getD`.
+6. Said plainly what is NOT done. The kernel walk still carries numbers,
+   so P0-7 still enumerates. A range is decided by hand for now.

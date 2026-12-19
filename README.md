@@ -511,9 +511,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.18. Seven specs, ten worked examples, three wait-counter
-families, a host capture through nine entry points, and ninety-three
-theorems in the Lean kernel. Every spec on the roadmap is built, a case
+Version 0.19. Seven specs, ten worked examples, three wait-counter
+families, a host capture through nine entry points, and one hundred and
+three theorems in the Lean kernel. Every spec on the roadmap is built, a case
 file may ask about a declared set of launches rather than one, and P0-6
 decides a lane write conflict for every stored value the frontend can
 translate.
@@ -522,9 +522,25 @@ Not done, in order:
 
 1. A whole-range proof, for a **range of launches**. Done for every
    launch a case file declares: P0-7 holds for every work item each of
-   them admits, and `rkv.py check` can ask for it. What is not done is a
-   range, such as every `n` from 1 to 100000, which is relational rather
-   than a matter of enumeration.
+   them admits, and `rkv.py check` can ask for it.
+
+   A **range**, such as every `n` from 1 to 100000, needs a bound that
+   moves with `n`, because over a range the address and the buffer both
+   do. `RKV.Spec.Linear` bounds a register by a linear form in the
+   launch's scalar arguments, and proves the comparison sound for every
+   argument value at once. That separates the example pair with `n` left
+   as a variable:
+
+   ```
+   accessFits (4n - 4) 4 (4n)  =  true     -- fill_ok,  i < n
+   accessFits (4n)     4 (4n)  =  false    -- fill_bug, i <= n
+   ```
+
+   **What is still missing is the walk.** The arithmetic a range needs is
+   proved; the kernel walk that produces those two bounds is not. P0-7
+   still enumerates. Until the walk carries linear bounds, a range is
+   decided by hand, as `RKV/Examples/RangeOfLaunches.lean` does, not by
+   `rkv.py check`.
 
    Five of the other six verdicts are for the launches named in the case
    file, never for all of them; P0-5 is the exception, since it holds for

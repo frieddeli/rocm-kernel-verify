@@ -852,5 +852,16 @@ jobs:
         run: |
           python3 rkv.py build
           python3 tests/run_tests.py --only test_p0_7_covers_every_family_member
+      - name: A bound must be able to move with a launch's argument
+        # A range of launches needs a bound that grows with `n`, because
+        # over a range the address and the buffer both do.
+        # The check lives in the suite; this step names it rather than
+        # holding a second copy, because two releases shipped red when a
+        # copy went stale.
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_bounds_that_move_with_an_argument
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

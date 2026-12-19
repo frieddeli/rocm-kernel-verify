@@ -48,11 +48,13 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
            "RKV/Spec/Race.lean", "RKV/Spec/Family.lean",
            "RKV/Spec/Range.lean",
+           "RKV/Spec/Linear.lean",
     "RKV/Examples/RangeFits.lean",
     "RKV/Examples/GuardFits.lean",
     "RKV/Examples/ChainFits.lean",
     "RKV/Examples/ArgFits.lean",
     "RKV/Examples/FillOk.lean",
+    "RKV/Examples/RangeOfLaunches.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
@@ -153,6 +155,18 @@ CLASS_A = [
     "RKV.ivMinMax_sound",
     "RKV.ivCast_sound",
     "RKV.envsWidthOk_sound",
+    # Bounds that move with the launch's arguments, which is what a range
+    # of launches needs. RKV/Spec/Linear.lean.
+    "RKV.LinB.eval_ofNat",
+    "RKV.LinB.eval_const_of_empty",
+    "RKV.LinB.eval_step",
+    "RKV.LinB.eval_pad",
+    "RKV.LinB.le_sound",
+    "RKV.LinB.eval_add",
+    "RKV.LinB.eval_scale",
+    "RKV.accessFits_sound",
+    "RKV.accessFits_pos",
+    "RKV.accessFits_last",
     "RKV.runStepList_append",
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
@@ -162,7 +176,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.18.3"
+VERSION = "0.19.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -643,7 +657,8 @@ def cmd_audit(args) -> int:
     if cmd_build(args) != 0:
         print(f"{ERROR}: the Lean library did not build", file=sys.stderr)
         return 1
-    lines = ["import RKV.WirProofs", "import RKV.Spec.Range"]
+    lines = ["import RKV.WirProofs", "import RKV.Spec.Range",
+             "import RKV.Spec.Linear"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"

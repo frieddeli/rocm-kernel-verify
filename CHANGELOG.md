@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.19.0 — 2026-12-20
+
+### Added, bounds that move with a launch's argument
+Every bound in `RKV.Spec.Range` is a number, settled before the
+certificate is built. That settles one launch, and a list of them. It
+cannot settle a **range**: `fill_ok` writes `n` elements into a buffer of
+`n` elements, so over a range the address and the buffer both grow and no
+constant separates them.
+
+`RKV.Spec.Linear` bounds a register by a linear form in the launch's
+scalar arguments. Two such bounds compare without knowing the arguments,
+which separates the example pair with `n` left as a variable:
+
+```
+accessFits (4n - 4) 4 (4n)  =  true     -- fill_ok,  i < n
+accessFits (4n)     4 (4n)  =  false    -- fill_bug, i <= n
+```
+
+`accessFits_sound` turns the first into a statement about every `n` at
+once. The audit grew from 93 hand-written theorems to 103.
+
+The comparison is sound but not complete. `LinB.le` reads an inequality
+term by term, so it declines `2n ≤ n * n` and `n + 100 ≤ 2n`, both true
+for large `n`. Declining costs a verdict, never a wrong verdict.
+
+### What this does not yet do
+The arithmetic a range needs is proved. The kernel walk that produces
+those two bounds is not: P0-7 still enumerates the launches a case file
+declares. Until the walk carries linear bounds instead of numbers, a
+range is decided by hand, as `RKV/Examples/RangeOfLaunches.lean` does,
+and not by `rkv.py check`. The README and `docs/specs.md` say so in those
+words.
+
+### Fixed
+The suite spelled 103 as "one hundred three". It now reads numbers aloud
+the way the README writes them.
+
 ## 0.18.3 — 2026-12-20
 
 ### Fixed, two statements the releases had overtaken

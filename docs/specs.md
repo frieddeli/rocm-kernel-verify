@@ -570,6 +570,39 @@ matrix kernel's inner loads are. An interval claim cannot relate a loop
 counter to an address; that needs a relational claim, which this domain
 does not carry. Those accesses read as UNDECIDED.
 
+## Bounds that move with an argument
+
+Every bound in `RKV.Spec.Range` is a number. That is what settles one
+launch, and a list of them: the grid, the block and the argument values
+are all fixed before the certificate is built.
+
+A **range** of launches is different. `fill_ok` writes `n` elements into
+a buffer of `n` elements, so over a range the address and the buffer both
+grow and no constant separates them. The claim that holds is relational:
+the address stays under `4 * n`, whatever `n` is.
+
+`RKV.Spec.Linear` bounds a register by a linear form in the launch's
+scalar arguments. Comparing two such bounds needs no argument values:
+
+```
+accessFits (4n - 4) 4 (4n)  =  true     -- fill_ok,  i < n
+accessFits (4n)     4 (4n)  =  false    -- fill_bug, i <= n
+```
+
+`accessFits_sound` turns the first into a statement about every `n` at
+once, which is the statement `Range` cannot make.
+
+The comparison is sound but **not complete**. `LinB.le` says yes only
+when it can read the inequality term by term, so it declines `2n ≤ n * n`
+and `n + 100 ≤ 2n`, both of which are true for large `n`. Declining costs
+a verdict, never a wrong verdict.
+
+**What is not yet connected is the kernel walk.** The arithmetic is
+proved and the example pair is separated by hand in
+`RKV/Examples/RangeOfLaunches.lean`. P0-7 still enumerates the launches a
+case file declares. Until the walk carries linear bounds instead of
+numbers, `rkv.py check` cannot be asked about a range.
+
 ## Launch families
 
 Any of P0-1, P0-2, P0-3, P0-4 and P0-6 may be asked about a set of launches

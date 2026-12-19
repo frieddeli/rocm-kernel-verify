@@ -344,7 +344,9 @@ def test_docs() -> None:
             return _TENS[n // 10] + ("" if n % 10 == 0
                                      else "-" + _ONES[n % 10])
         if n < 1000:
-            rest = "" if n % 100 == 0 else " " + _spell(n % 100)
+            # "one hundred and three", not "one hundred three": the
+            # README spells numbers the way they are read aloud.
+            rest = "" if n % 100 == 0 else " and " + _spell(n % 100)
             return _ONES[n // 100] + " hundred" + rest
         raise AssertionError(f"spell out {n} by hand")
 
@@ -1707,6 +1709,90 @@ def test_range_real_kernel() -> None:
               got == want, f"emitted {got} kept {want}")
 
 
+def test_bounds_that_move_with_an_argument() -> None:
+    """A range of launches needs a bound that moves with `n`.
+
+    Every bound in `RKV.Spec.Range` is a number, settled before the
+    certificate is built. That is why it answers for one launch, and for a
+    list of them, but not for a range: over a range both the address and
+    the buffer grow with the argument, and no constant separates them.
+
+    `RKV.Spec.Linear` bounds a register by a linear form in the launch's
+    scalar arguments instead. This test checks the comparison it rests on,
+    and the claim that separates the repository's own example pair with
+    `n` left as a variable.
+    """
+    lean = ROOT / "lean/RKV/Spec/Linear.lean"
+    check("the module is there", lean.exists(), str(lean))
+    # Flattened, so a phrase that reads perfectly cannot be defeated by
+    # a line wrap. Version 0.16.0 shipped red on exactly that.
+    text = " ".join(lean.read_text().split())
+
+    # The comparison must be sound, not complete. Saying so in the module
+    # is what stops a later reader from "fixing" it into unsoundness.
+    for phrase in ("deliberately incomplete",
+                   "never a wrong verdict"):
+        check(f"the module says it is {phrase!r}", phrase in text, "")
+
+    # The constant has to be able to go below zero: a guard against an
+    # argument gives a bound one below it.
+    check("the constant term is an Int", "const : Int" in text, "")
+
+    build = ROOT / "lean" / ".build"
+    if not build.exists():
+        check("the Lean library is built", False, str(build))
+        return
+
+    probe = "\n".join([
+        "import RKV.Spec.Linear",
+        "open RKV",
+        "def sizeN : LinB := { const := 0, coeff := #[4] }",
+        "def offOk : LinB := { const := -4, coeff := #[4] }",
+        "def offBug : LinB := { const := 0, coeff := #[4] }",
+        "#eval accessFits offOk 4 sizeN",
+        "#eval accessFits offBug 4 sizeN",
+        "#eval offOk.eval #[100000]",
+        "#eval sizeN.eval #[100000]",
+        "#eval LinB.le { const := 0, coeff := #[2] } "
+        "{ const := 0, coeff := #[1] }",
+        "theorem for_every_n (n : Nat) (o : Nat)",
+        "    (ho : (o : Int) \u2264 offOk.eval #[n]) :",
+        "    (o : Int) + 4 \u2264 sizeN.eval #[n] :=",
+        "  accessFits_sound (by native_decide) #[n] o ho",
+        "#print axioms for_every_n",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "lin.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(build)
+        r = subprocess.run(["lean", str(f)], capture_output=True,
+                           text=True, cwd=ROOT / "lean", env=env)
+    out = r.stdout + r.stderr
+    check("the probe loads", r.returncode == 0, out[-400:])
+    if r.returncode != 0:
+        return
+    lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    check("fill_ok's store fits for every n",
+          lines and lines[0] == "true", out[:300])
+    check("fill_bug's store does not",
+          len(lines) > 1 and lines[1] == "false", out[:300])
+    # The bounds must move with the argument, or they are constants with
+    # extra steps.
+    check("the offset moves with n",
+          len(lines) > 2 and lines[2] == "399996", out[:300])
+    check("the size moves with n too",
+          len(lines) > 3 and lines[3] == "400000", out[:300])
+    check("a comparison it cannot read is declined",
+          len(lines) > 4 and lines[4] == "false", out[:300])
+    # The theorem quantifies over n. Only the evaluation of the
+    # comparison may add an axiom; the reasoning may not.
+    check("the theorem holds for every n, on native_decide alone",
+          "sorryAx" not in out
+          and "native_decide" in out, out[-300:])
+
+
 def test_ci_lean_snippets_are_current() -> None:
     """The workflow's Lean snippets must match the types they call.
 
@@ -2649,6 +2735,7 @@ def main() -> int:
     test_p0_7_is_wired_into_check()
     test_p0_7_declines_with_a_reason()
     test_p0_7_covers_every_family_member()
+    test_bounds_that_move_with_an_argument()
     test_ci_lean_snippets_are_current()
     test_expcnt()
     test_families_measured()
