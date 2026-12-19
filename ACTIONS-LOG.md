@@ -1049,3 +1049,13 @@ never give. Better to leave it precisely described than half proved.
    exact multiples of the block size where the bug is invisible.
 4. Removed the notes 0.16.0 added to explain that a P0-7 PASS and a P0-1
    FAIL were about different launches. They are not any more.
+
+## 0.18.1 — the build ran out of time
+
+1. Version 0.18.0's run was cancelled, not failed: the job's budget was 30
+   minutes and it used exactly that, stopping part way through the P0-7
+   steps.
+2. Measured where the time goes. The suite alone takes about 19 minutes
+   on a runner, out of 30; the named steps add roughly ten.
+3. Raised the budget to 50 minutes. The suite has grown from 478 checks
+   to 566 this session, so the job genuinely needs longer.

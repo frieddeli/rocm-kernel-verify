@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.18.1 — 2026-12-20
+
+### Fixed
+Version 0.18.0's build was cancelled rather than failed. The job's budget
+was 30 minutes and it used exactly that, stopping part way through the
+P0-7 steps. The suite alone now takes about 19 minutes on a runner, and
+the named steps add roughly ten, so the budget is 50.
+
 ## 0.18.0 — 2026-12-20
 
 ### Added, P0-7 covers every launch a family declares
