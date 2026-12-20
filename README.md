@@ -511,9 +511,10 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.21. Eight specs, ten worked examples, three wait-counter
-families, a host capture through nine entry points, and one hundred and
-eighteen theorems in the Lean kernel. Every spec on the roadmap is built,
+Version 0.22. Eight specs, ten worked examples, three wait-counter
+families, a host capture through nine entry points, and
+one hundred and twenty-six theorems in the Lean kernel. Every spec on the
+roadmap is built,
 a case file may ask about a declared set of launches or a range of them,
 and P0-6
 decides a lane write conflict for every stored value the frontend can
@@ -616,17 +617,47 @@ Not done, in order:
    `i <= n` bounds it at `n`, so the store reaches `4n + 4` and it does
    not. The tool's own output for both is shown above.
 
-   **The two matrix loads are what is left.** They are loop-carried: the
-   address depends on the loop counter, so bounding them needs a
-   relational claim between the counter and the address, which neither a
-   number nor a linear form in the *arguments* can carry. P0-8 declines
-   them by name rather than guessing, and P0-7 does the same.
+   **The two matrix loads are what is left, and the distance is now one
+   step.** They are loop-carried: the counter enters its block from two
+   places at once, from outside with its starting value and from the
+   block's own back edge with whatever the last pass produced.
+
+   The checker used to read every phi arm in the block's own
+   environment, whichever edge it arrived on. A counter that grows was
+   then unbounded by construction: the back arm is `counter + 256`
+   against a claim for `counter`, so no certificate could satisfy it,
+   however the certificate was written. That is fixed. `edgeEnv` names
+   what each edge delivers, `checkPhiAt` reads each arm in its own
+   edge's environment, and `runBlock_at` now carries which edge control
+   arrived on. On split-K's loop the back edge carries the guard it
+   passed: the counter is 1791 on it rather than the 2047 the block as a
+   whole must allow.
+
+   One step is left, and `lean/RKV/Examples/LoopCarried.lean` evaluates
+   exactly where it stops. The refinement bounds the register the guard
+   names and nothing else, so the value the back edge actually carries,
+   `counter + 256`, keeps the block's own claim of 2303 rather than
+   becoming 2047. Re-deriving a block's steps under its own outgoing
+   guard would close it, and needs a side condition the checker does not
+   yet ask for: that no later step overwrites an operand an earlier one
+   read. `provesGuard` already asks that question of a guard's own
+   registers, through `leaves`.
+
+   Three supporting pieces landed with the per-edge phi and are proved:
+   a right shift by a pinned amount divides the bound
+   (`ivLshr_sound`), a bitwise or of two `k`-bit values stays under
+   `2 ^ k` (`ivOr_sound`), and a limit held in a register needs only an
+   upper bound rather than an exact one (`guard_bound_le`). The first
+   two are what turn a counter of 2047 into an address of 252 instead of
+   2047; the third is what lets split-K's `smin K _` serve as a limit at
+   all. Until the last step is there, P0-8 declines these two accesses by
+   name rather than guessing, and P0-7 does the same.
 
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. Ninety-three hand-written
-   theorems now pass the axiom audit, up from twelve.
+   the cases where its bound would not hold. One hundred and twenty-six
+   hand-written theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
    error this tool must never make. A 32-bit add whose sum reaches 2^32 is

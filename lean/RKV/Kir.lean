@@ -249,9 +249,17 @@ def runFuel (k : Kernel) (c : Ctx) : Nat → St → Except Err (Array Event)
       | .inr ev => .ok ev
       | .inl st' => runFuel k c n st'
 
-/-- Run the kernel for one work item. `fuel` bounds how many blocks may run. -/
+/-- Run the kernel for one work item. `fuel` bounds how many blocks may run.
+
+    `prev` starts past the last block, because control reaches the entry
+    from outside rather than along an edge. Naming the entry itself would
+    say the entry is its own predecessor, which is not true of any block
+    LLVM emits: an entry block has no predecessors and so no phis. A
+    kernel whose entry block does carry a phi now fails with `noPhiArm`
+    rather than quietly reading an arm from itself. -/
 def run (k : Kernel) (c : Ctx) (fuel : Nat) : Except Err (Array Event) :=
   let regs := writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList
-  runFuel k c fuel { regs := regs, ev := #[], cur := k.entry, prev := k.entry }
+  runFuel k c fuel
+    { regs := regs, ev := #[], cur := k.entry, prev := k.blocks.size }
 
 end RKV

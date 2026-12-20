@@ -158,9 +158,24 @@ Split-K now gets an answer here, and the answer is a refusal:
                loop-carried address looks like
 
 The two loop-carried matrix loads do not bound at all, in either place.
-They need a relational claim between the loop counter and the address,
-which an interval cannot carry. The tool declines rather than guessing,
-and says which access it declined on.
+The tool declines rather than guessing, and says which access it declined
+on.
+
+**A fifth wrong reading, caught before it was published.** This entry
+said those loads need a relational claim between the counter and the
+address, which an interval cannot carry. That was not the obstacle. The
+obstacle was in the checker: `checkPhi` read every phi arm in the block's
+own environment, whichever edge the arm arrived on, so a counter that
+grows could not fit its own claim however the certificate was written.
+Version 0.22 gives each edge its own environment, and the back edge of
+split-K's loop now carries the guard it passed. Intervals were enough;
+what was missing was reading them on the right edge.
+
+The reading was caught the same way the fourth one should have been: by
+checking the claim against the thing itself. Four frontend changes made
+the loads bound, and running the Lean checker on the result showed it
+refused them, which located the obstacle in one step. See the roadmap for
+the one derivation still missing.
 
 **The fourth wrong reading**, and the one that cost most. The three above
 were about the figures. This one was about what they meant: 131840 was read

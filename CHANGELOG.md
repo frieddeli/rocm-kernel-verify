@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.22.0 — 2026-12-20
+
+### Added
+One environment per incoming edge, so a phi can be read in the
+environment its own edge sends rather than in the block's.
+
+A block's environment has to cover every pass through it. For a loop that
+includes the pass that leaves, so a counter's claim must allow its last
+value. `checkPhi` read every arm in that environment, whichever edge the
+arm arrived on, and a counter that grows was then unbounded by
+construction: the back arm is `counter + 256` against a claim for
+`counter`, which no certificate can satisfy however it is written.
+
+`edgeEnv` names what each edge delivers: the guard's refinement on the
+edge out of a proved branch, the target's own claim everywhere else.
+`checkPhiAt` reads each arm through it. `runBlock_at` carries which edge
+control arrived on, and `edgeEnv_subset` shows every edge still delivers
+at least the target's claim, so the stronger invariant implies the one
+the rest of the proof already used.
+
+On split-K's inner loop the back edge now carries the guard it passed:
+the counter is 1791 on it rather than the 2047 the block must allow.
+`lean/RKV/Examples/LoopCarried.lean` evaluates that, and the one step
+still missing: the refinement bounds the register the guard names, so the
+value the edge really carries, `counter + 256`, keeps the block's claim of
+2303 instead of becoming 2047.
+
+Three transfer functions were sharpened, each with its soundness proof:
+
+- `ivLshr` divides the bound when the shift amount is pinned to one value
+  that its own truncation leaves alone. An amount that is not pinned is
+  left alone, because truncation can turn a large claimed shift into a
+  small real one, and a smaller shift divides by less.
+- `ivOr` takes the tighter of two bounds. The sum always holds; when both
+  operands fit in `k` bits so does the or, which gives `2 ^ k - 1`. That
+  is the useful one where a small field is folded into a large one:
+  `255 ||| 31` is 255, not 286.
+- `guard_bound_le` concludes the same bound from a limit register that is
+  only bounded above, not pinned. `a < v` with `v ≤ lim` gives `a < lim`.
+  Pinning would refuse split-K's `smin K _`, which the walk bounds at `K`
+  without knowing which operand wins.
+
+Together the first two turn a counter of 2047 into an address of 252
+rather than leaving it at 2047.
+
+### Changed
+A run now starts with `prev` past the last block rather than naming the
+entry itself. Control reaches the entry from outside, not along an edge,
+and no block LLVM emits is its own predecessor. A kernel whose entry
+block carries a phi now fails with `noPhiArm` instead of quietly reading
+an arm from itself.
+
+The audit counts one hundred and twenty-six hand-written theorems, up
+from one hundred and eighteen.
+
 ## 0.21.2 — 2026-12-20
 
 ### Fixed

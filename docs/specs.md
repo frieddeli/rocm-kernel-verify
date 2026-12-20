@@ -523,7 +523,45 @@ A guard is read out of the IR, not assumed. A branch on `i < n` refines
 the claim for `i` on the taken edge only, and a conjunction that clang
 turned into `sel(a, b, 0)` is followed back to both comparisons. The limit
 may be a register, which is what a kernel really compares against, and
-then the certificate must pin that register to one value.
+then the certificate must bound that register above by the limit.
+Bounding it above is enough: `a < v` with `v ≤ lim` gives `a < lim`, which
+`guard_bound_le` proves. Pinning it to one value would refuse a limit like
+`smin K _`, which the walk bounds at `K` without knowing which operand
+wins.
+
+### One environment per edge
+
+A block's environment has to cover every pass through it. For a loop that
+includes the pass that leaves, so a counter's claim must allow its last
+value.
+
+The check used to read every phi arm in that environment, whichever edge
+the arm arrived on. A counter that grows was then unbounded by
+construction: the back arm is `counter + 256` against a claim for
+`counter`, and widening the claim widens the arm with it, so no
+certificate could satisfy the check however it was written.
+
+`edgeEnv` names what each edge delivers instead:
+
+- the edge out of a branch whose guards the block proves delivers the
+  refinement, because any value taking that edge passed the test;
+- every other edge delivers the target's own claim;
+- a branch whose two edges lead to one block delivers the target's own
+  claim as well, because control can arrive either way and only one way
+  proves the guard.
+
+`checkPhiAt` reads each arm through it, and `edgeEnv_subset` shows every
+edge still delivers at least the target's claim, so nothing the old check
+accepted is now refused.
+
+On a loop like split-K's the back edge now carries the guard it passed.
+What is still missing is one step: the refinement bounds the register the
+guard names, so a value the edge carries that was computed *from* that
+register keeps the block's own claim. Re-deriving a block's steps under
+its own outgoing guard would close it, and needs a side condition the
+checker does not yet ask for: that no later step overwrites an operand an
+earlier one read. `lean/RKV/Examples/LoopCarried.lean` evaluates both
+halves on the loop itself.
 
 ### What a false means
 
@@ -565,10 +603,12 @@ where the index never reaches the limit and the bug is invisible.
 
 ### What it does not cover
 
-An address built from a value loaded out of memory, which is what a tiled
-matrix kernel's inner loads are. An interval claim cannot relate a loop
-counter to an address; that needs a relational claim, which this domain
-does not carry. Those accesses read as UNDECIDED.
+An address built from a value loaded out of memory. An interval claim
+cannot carry what a load returned, so those accesses read as UNDECIDED.
+
+A loop-carried address is no longer refused for its shape, but is not yet
+bounded either: see "One environment per edge" above for exactly where it
+stops.
 
 ## Bounds that move with an argument
 

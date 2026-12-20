@@ -874,6 +874,17 @@ jobs:
           python3 tests/run_tests.py \
             --only test_bounds_that_move_with_an_argument
 
+      - name: A phi arm must be read on the edge it arrives on
+        # A block's claim covers the pass that leaves a loop as well, so
+        # reading a back-edge arm in it made a growing counter unbounded
+        # by construction. The check lives in the suite; this step names
+        # it rather than holding a second copy, because two releases
+        # shipped red when a copy went stale.
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_an_edge_carries_its_own_guard
+
       - name: P0-8 must answer about a range, in one statement
         # The separation must rest on the arithmetic, not on shape: both
         # example kernels are read, and only the guard's strictness

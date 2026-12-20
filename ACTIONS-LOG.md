@@ -1169,3 +1169,43 @@ never give. Better to leave it precisely described than half proved.
 3. Let the exit stand in that step, and asserted the decline there.
 4. The suite had no check on this path. Added one, so the same red build
    cannot come back.
+
+## 0.22.0 — one environment per incoming edge
+
+1. Attacked the roadmap's first open entry: split-K's two loop-carried
+   matrix loads. Experimented in a scratch copy of the frontend first,
+   so the repository stayed clean while the cause was being found.
+2. Four causes turned up on the proposer side, and the four together
+   took the block-4 load from "the offset is not bounded" to
+   "reaches byte 131196 of a 131072-byte buffer": 124 bytes over.
+3. Sharpening the bitwise `or` closed those 124 bytes. The two loads
+   then fitted, and the blocker moved to a different access.
+4. Checked the result against the Lean checker before believing it, and
+   the check failed. `checkPhi` reads every phi arm in the block's own
+   environment, so a counter that grows can never fit its own claim,
+   whatever the certificate says. The proposer had been improved past
+   what the checker could accept.
+5. Reverted the three proposer changes that outran the checker. A
+   proposer that emits certificates the checker refuses is a bug in the
+   proposer, not progress, even though a refused certificate degrades to
+   UNDECIDED and never to a wrong PASS.
+6. Kept the three improvements the checker does accept, each proved:
+   `ivLshr` divides by a pinned shift, `ivOr` takes the tighter of two
+   bounds, and `guard_bound_le` takes a limit register bounded above
+   rather than pinned. Cross-checked the `or` mirror against Lean on all
+   324 pairs of a value grid.
+7. Then did the checker work itself. `edgeEnv` names what each edge
+   delivers, `checkPhiAt` reads each arm through it, `runBlock_at`
+   carries which edge control arrived on, and `edgeEnv_subset` shows the
+   stronger invariant implies the weaker one the rest of the proof uses.
+8. A run now starts with `prev` past the last block. Control reaches the
+   entry from outside, not along an edge, and saying so is what makes
+   the entry case of the induction go through.
+9. Measured the result on the loop itself: the back edge now carries the
+   guard it passed, so the counter is 1791 on it rather than 2047.
+10. One step short. The refinement bounds the register the guard names,
+    so the value the edge really carries, `counter + 256`, keeps the
+    block's claim of 2303. Recorded that in `Examples/LoopCarried.lean`
+    as evaluated fact rather than prose, and said what would close it.
+11. Did NOT claim the entry closed. The roadmap says how far it got and
+    where it stops.

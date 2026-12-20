@@ -55,6 +55,7 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
     "RKV/Examples/ArgFits.lean",
     "RKV/Examples/FillOk.lean",
     "RKV/Examples/RangeOfLaunches.lean",
+    "RKV/Examples/LoopCarried.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
@@ -186,6 +187,17 @@ CLASS_A = [
     "RKV.guardBoundLe_eval",
     "RKV.guard_refines_le",
     "RKV.guardedAccessFitsLe_sound",
+    # A limit register needs only an upper bound.
+    "RKV.guard_bound_le",
+    # One environment per incoming edge, which is what lets a loop's back
+    # edge carry the guard it passed.
+    "RKV.Iv.subset_refl",
+    "RKV.Env.subset_refl",
+    "RKV.edgeEnv_subset",
+    "RKV.phi_pairs_at",
+    "RKV.runPhis_at",
+    "RKV.runStep_cur",
+    "RKV.runStepList_cur",
     "RKV.runStepList_append",
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
@@ -195,7 +207,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.21.2"
+VERSION = "0.22.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

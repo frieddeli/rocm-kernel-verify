@@ -56,15 +56,34 @@ example : checkInit kArg (esA.at kArg.entry) bA = true := by
     every real kernel guards its indices. -/
 example : checkKernelAt kArg sbA esA gtA bA #[256] 5 = true := by
   native_decide
-/-- A limit register the certificate does not pin to one value proves
-    nothing: the comparison would be against whatever it happened to
-    hold. -/
+/-- A limit register claimed above the guard's limit proves nothing: the
+    kernel would be comparing against a value the certificate allows to
+    exceed what it then relies on. -/
+def aOver : Env :=
+  #[some (0,0), some (0,65), some (0,255), some (0,1), some (0,0)]
+
+example : guardOk 5 5 aOver
+    { cond := 3, reg := 2, w := 32, lim := 64, limReg := some 1 }
+    = false := by native_decide
+
+/-- A limit register with no claim at all proves nothing either. -/
+def aBlank : Env :=
+  #[some (0,0), none, some (0,255), some (0,1), some (0,0)]
+
+example : guardOk 5 5 aBlank
+    { cond := 3, reg := 2, w := 32, lim := 64, limReg := some 1 }
+    = false := by native_decide
+
+/-- An upper bound is enough, and the lower one is free. `a < v` with
+    `v ≤ lim` gives `a < lim`, which `guard_bound_le` proves, so a limit
+    the walk bounds without pinning is still usable. Split-K's inner loop
+    is that case: its limit is `smin K _`. -/
 def aLoose : Env :=
   #[some (0,0), some (0,64), some (0,255), some (0,1), some (0,0)]
 
 example : guardOk 5 5 aLoose
     { cond := 3, reg := 2, w := 32, lim := 64, limReg := some 1 }
-    = false := by native_decide
+    = true := by native_decide
 
 /-- Pinned, the same guard is usable. -/
 example : guardOk 5 5 a0

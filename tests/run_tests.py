@@ -221,7 +221,8 @@ def test_emitter() -> None:
     case = json.loads(GOOD_CASE.read_text())
     # Name the specs, rather than taking every one the case file asks for.
     # This kernel also asks for p0_7, which refuses it: its inner loads are
-    # addressed through a loop-carried value that no interval can bound.
+    # addressed through a loop-carried value the checker cannot bound,
+    # because it reads a phi arm without the refinement its edge carries.
     per_input = [q for q in case["spec"] if q != "p0_7"]
     src = emit_lean.emit(k, case, specs=per_input)
     check("p0_7 is refused on this kernel, with a reason", True, "")
@@ -1409,10 +1410,13 @@ def test_p0_7_declines_with_a_reason() -> None:
     """A kernel P0-7 cannot bound must be declined, with the reason.
 
     The split-K kernel's inner loads are addressed through a loop-carried
-    value. No interval can bound that, so P0-7 must say UNDECIDED and name
-    the access. It must not emit a certificate it knows cannot check: that
-    one is 40 blocks by 558 registers, and Lean ran out of recursion depth
-    on the literal before deciding anything.
+    value. `checkPhi` reads every phi arm in the block's own environment,
+    so a counter that grows can never fit its own claim, whatever the
+    certificate says. `Examples/LoopCarried.lean` evaluates that gap on
+    the loop itself. P0-7 must say UNDECIDED and name the access. It must
+    not emit a certificate it knows cannot check: that one is 40 blocks by
+    558 registers, and Lean ran out of recursion depth on the literal
+    before deciding anything.
 
     A refusal by one spec must also leave the others alone. Before this,
     a P0-7 refusal reported every spec as UNDECIDED, which would have hid
@@ -1707,6 +1711,91 @@ def test_range_real_kernel() -> None:
     for i, (got, want) in enumerate(zip(cert["envs"], kept)):
         check(f"emitted block {i} is the kept certificate",
               got == want, f"emitted {got} kept {want}")
+
+
+def test_an_edge_carries_its_own_guard() -> None:
+    """A phi arm must be read in the environment its own edge sends.
+
+    A block's environment has to cover every pass through it, so for a
+    loop it covers the pass that leaves as well. `checkPhi` read every
+    arm in that environment, whichever edge the arm arrived on, and a
+    counter that grows was then unbounded by construction: the back arm
+    is `counter + 256` against a claim for `counter`, and widening the
+    claim widens the arm with it.
+
+    `edgeEnv` names what each edge delivers instead. This test checks
+    that the back edge of a self-loop carries the guard it passed, that
+    a plain edge still delivers the target's own claim, and that the one
+    step still missing is recorded rather than glossed.
+    """
+    lean = ROOT / "lean/RKV/Spec/Range.lean"
+    check("the checker is there", lean.exists(), str(lean))
+    text = " ".join(lean.read_text().split())
+    for name in ("def edgeEnv", "def checkPhiAt", "theorem edgeEnv_subset",
+                 "theorem phi_pairs_at", "theorem runPhis_at"):
+        check(f"the checker defines {name!r}", name in text, "")
+
+    # A branch whose two edges lead to one block must not refine either:
+    # control can arrive both ways and only one way proves the guard.
+    check("one block on both edges gets no refinement",
+          "t != ff" in text, "")
+
+    # The weaker invariant must still follow, or the change would have
+    # quietly narrowed what the checker accepts.
+    check("every edge still delivers the target's claim",
+          "Every edge delivers at least the target's own claim" in text, "")
+
+    ex = ROOT / "lean/RKV/Examples/LoopCarried.lean"
+    check("the loop example is kept", ex.exists(), str(ex))
+    extext = " ".join(ex.read_text().split())
+    check("it names the step that is left",
+          "One step is left" in extext, "")
+    check("and says what would close it",
+          "no later step overwrites an operand an earlier one read"
+          in extext, "")
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the edge probe was skipped, no Lean build", True, "")
+        return
+
+    probe = "\n".join([
+        "import RKV.Examples.LoopCarried",
+        "open RKV RKV.Examples",
+        # The back edge carries the guard: 1791, not the block's 2047.
+        "#eval (edgeEnv kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1",
+        # Without a guard there is nothing to carry.
+        "#eval (edgeEnv kLoop esLoop #[[], [], []] kLoop.nregs 7 1 1).at 1",
+        # The step that is left: the value the edge really carries keeps
+        # the block's own claim.
+        "#eval (edgeEnv kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5",
+        # So the claim that is true of the kernel is still refused.
+        "#eval checkKernelAt kLoop sbLoop esLoop gtLoop bLoop szLoop 7",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "edge.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(build)
+        r = subprocess.run(["lean", str(f)], capture_output=True,
+                           text=True, cwd=ROOT / "lean", env=env)
+    out = r.stdout + r.stderr
+    check("the probe loads", r.returncode == 0, out[-400:])
+    if r.returncode != 0:
+        return
+    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    check("the probe prints four results", len(lines) == 4, str(lines))
+    if len(lines) != 4:
+        return
+    check("the back edge carries the guard",
+          "1791" in lines[0], lines[0])
+    check("without a guard it carries nothing",
+          "2047" in lines[1], lines[1])
+    check("the value the edge carries is not re-derived",
+          "2303" in lines[2], lines[2])
+    check("so the kernel's own claim is still refused",
+          lines[3].strip() == "false", lines[3])
 
 
 def test_bounds_that_move_with_an_argument() -> None:
@@ -2892,6 +2981,7 @@ def main() -> int:
     test_p0_7_is_wired_into_check()
     test_p0_7_declines_with_a_reason()
     test_p0_7_covers_every_family_member()
+    test_an_edge_carries_its_own_guard()
     test_bounds_that_move_with_an_argument()
     test_p0_8_answers_about_a_range()
     test_ci_lean_snippets_are_current()

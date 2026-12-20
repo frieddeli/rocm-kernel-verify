@@ -70,9 +70,22 @@ def _and(a, b):
 
 
 def _or(a, b):
+    """Two bounds on a bitwise or, and the tighter of them.
+
+    A sum always holds, because an or never exceeds one. When both
+    operands fit in `k` bits so does the or, which gives `2^k - 1`. That
+    second bound is the useful one where a small field is folded into a
+    large one: `255 | 31` is 255, not 286, and the split-K kernel's
+    addresses are built that way. Mirrors `RKV.ivOr`.
+    """
     if a is None or b is None:
         return None
-    return (0, a[1] + b[1])
+    m = max(a[1], b[1])
+    # Lean writes the exponent as `Nat.log2 m + 1`. For m > 0 that is
+    # `m.bit_length()`; `Nat.log2 0` is 0, so for m = 0 it is 1, and the
+    # sum then wins anyway.
+    width = m.bit_length() if m else 1
+    return (0, min(a[1] + b[1], (1 << width) - 1))
 
 
 def _shl(a, b):
@@ -83,15 +96,20 @@ def _shl(a, b):
     return (0, a[1] * (1 << b[1]))
 
 
-def _lshr(a, b):
-    """A right shift never raises a value, so the bound stands.
+def _lshr(w, a, b):
+    """A right shift never raises a value, so the bound always stands.
 
-    It does not divide the bound by a constant shift amount: the shift
-    amount is itself truncated to the operation's width, so a claim of
-    "shift by `k`" does not mean the hardware shifts by `k`.
+    When the shift amount is pinned to one value that its own truncation
+    leaves alone, the bound also divides: the hardware really does shift
+    by that much. An amount that is not pinned is left alone, because
+    truncation can turn a large claimed amount into a small real one, and
+    a smaller shift divides by less. Mirrors `RKV.ivLshr`.
     """
     if a is None:
         return None
+    if (b is not None and b[0] == b[1] and b[1] < 64
+            and 0 < w < 64 and b[1] < (1 << w)):
+        return (0, a[1] >> b[1])
     return (0, a[1])
 
 
@@ -165,7 +183,7 @@ _BIN = {
     "and": lambda w, a, b: _and(a, b),
     "or": lambda w, a, b: _or(a, b),
     "shl": lambda w, a, b: _shl(a, b),
-    "lshr": lambda w, a, b: _lshr(a, b),
+    "lshr": lambda w, a, b: _lshr(w, a, b),
     "smin": lambda w, a, b: _minmax(a, b),
     "smax": lambda w, a, b: _minmax(a, b),
     "umin": lambda w, a, b: _minmax(a, b),
@@ -288,9 +306,15 @@ def _guards(kir, blk, env, nregs):
         else:
             lim_reg = int(d["b"]["r"])
             pin = env[lim_reg] if lim_reg < len(env) else None
-            if pin is None or pin[0] != pin[1]:
+            # An upper bound is enough. The kernel compares against the
+            # register's value, and `a < v` with `v <= lim` gives
+            # `a < lim`. `RKV.guard_bound_le` proves it, and `guardOk`
+            # checks only the upper component. Pinning would refuse
+            # split-K's `smin K _`, which the walk bounds at `K` without
+            # knowing which operand wins.
+            if pin is None:
                 continue
-            lim = pin[0]
+            lim = pin[1]
         hi = env[reg][1] if reg < len(env) and env[reg] is not None else None
         # Every condition `guardOk` and `provesGuard` will ask about. A
         # guard that fails one of them is left out rather than emitted,
@@ -330,6 +354,7 @@ def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs):
     single assignment makes one pass over the steps enough in the common
     case; the loop repeats it until nothing moves, so a register that
     enters with a value of its own still converges.
+
     """
     env = list(incoming)
     for _ in range(nregs + 2):
