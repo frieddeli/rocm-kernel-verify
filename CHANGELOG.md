@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.26.0 — 2026-12-20
+
+### Changed
+The `expcnt` gap is bounded from the compiler's source rather than counted.
+It used to rest on an observation: six kernels written to force such a
+wait, compiled for four architectures, emitted none. A count says nothing
+about the next kernel.
+
+Four paths in LLVM's `SIInsertWaitcnts.cpp` reach `EXP_CNT`, and a HIP
+compute kernel takes none of them:
+
+| Path | Event | Reaches a compute kernel? |
+|---|---|---|
+| A buffer or image store | `VMW_GPR_LOCK` | Only before Sea Islands |
+| An export | `EXP_GPR_LOCK` | Graphics only |
+| A GDS operation | `GDS_GPR_LOCK` | Not emitted from HIP |
+| `LDSDIR` | `EXP_LDS_ACCESS` | Graphics only, and a read |
+
+The store path is the one that looks like it should apply. It is guarded
+by `vmemWriteNeedsExpWaitcnt()`, which is `getGeneration() < SEA_ISLANDS`:
+false for gfx9, gfx10, gfx11 and gfx12 alike. A plain `global_store_dword`
+misses it twice over, because it is a `FLAT` instruction and the `FLAT`
+branch is taken first, counting on `vmcnt` or `vscnt`.
+
+So the model is not missing a hazard these kernels can have. What is left
+to model is a graphics shader, a hand-written GDS sequence, or a Southern
+Islands buffer store. The refusal already covers all three, and a kernel
+that waits on `expcnt` alone still gets no verdict.
+
+Building the model was considered and set aside at the question that
+decides soundness: which registers the counter holds. Marking too many
+gives a false fault, marking too few a false pass. The answer is now
+written down, so the work is specified rather than guessed.
+
 ## 0.25.1 — 2026-12-20
 
 ### Fixed

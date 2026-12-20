@@ -107,7 +107,13 @@ the line of the `.s` file.
 - a register range it cannot read;
 - a kernel label the file does not hold;
 - an `s_waitcnt` that names no counter;
-- an `s_waitcnt` that names `expcnt` and nothing else. The model has no
+- an `s_waitcnt` that names `expcnt` and nothing else. Four paths in LLVM
+  reach that counter, and a HIP compute kernel takes none of them: a buffer
+  or image store, but only when `vmemWriteNeedsExpWaitcnt()` is true, and
+  that is `getGeneration() < SEA_ISLANDS`; an export; a GDS operation; and
+  `LDSDIR`. A plain `global_store_dword` is a `FLAT` instruction and takes
+  the `FLAT` branch, which counts on `vmcnt` or `vscnt`. See
+  `docs/specs.md`. The model has no
   counter for it, so the step would wait for nothing and nothing in the WIR
   would tell that from a real wait. A wait that also names `vmcnt` or
   `lgkmcnt` is read for those;

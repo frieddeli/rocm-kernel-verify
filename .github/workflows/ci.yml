@@ -616,6 +616,11 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: The expcnt gap must stay bounded and refused
+        run: |
+          set -e
+          python3 tests/run_tests.py --only test_the_expcnt_gap_is_bounded
+
       - name: A release must be refused when the tree is not ready
         run: |
           set -e

@@ -306,6 +306,39 @@ verdict  : UNDECIDED
           model does not cover
 ```
 
+**And it cannot arise in a kernel this tool accepts.** That was first an
+observation: six kernels written to force such a wait, compiled for four
+architectures, emitted none, and no checked-in ISA has one. The reason is
+now read from the compiler rather than counted, and it is stronger than
+the observation.
+
+LLVM decides the counter in `SIInsertWaitcnts.cpp`. Four paths reach
+`EXP_CNT`, and a HIP compute kernel takes none of them:
+
+| Path | Event | Reaches a compute kernel? |
+|---|---|---|
+| A buffer or image store (`MUBUF`, `MIMG`) | `VMW_GPR_LOCK` | Only before Sea Islands |
+| An export | `EXP_GPR_LOCK` | Graphics only |
+| A GDS operation, or `ds_*` with the `gds` modifier | `GDS_GPR_LOCK` | Not emitted from HIP |
+| `LDSDIR` | `EXP_LDS_ACCESS` | Graphics only, and a read |
+
+The first row is the one that looks like it should apply, and does not.
+The store path is guarded by `vmemWriteNeedsExpWaitcnt()`, which is
+`getGeneration() < SEA_ISLANDS`: true for Southern Islands alone, and
+false for gfx9, gfx10, gfx11 and gfx12. Every target this tool holds a
+scheme for answers false.
+
+A plain `global_store_dword` does not reach that path at all. It is a
+`FLAT` instruction, and the `FLAT` branch is taken first; it sends
+`VMEM_ACCESS` or `VMEM_WRITE_ACCESS`, which are `vmcnt` and `vscnt`. A
+plain `ds_write` sends `LDS_ACCESS`, which is `lgkmcnt`.
+
+So the model is not missing a hazard these kernels can have. What is
+missing is a model for assembly this tool does not get: a graphics shader,
+a hand-written GDS sequence, or a Southern Islands buffer store. The
+refusal covers all three, and a verdict for them is the work this entry is
+waiting on.
+
 Refusing is the point. The model has no counter for `expcnt`, so reading
 such a wait would record a step that waits for nothing, and nothing in the
 WIR would distinguish that from a real wait. A wait that *also* names

@@ -1406,6 +1406,45 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_the_expcnt_gap_is_bounded() -> None:
+    """`expcnt` must be refused, and the refusal must say why it is narrow.
+
+    The gap used to be recorded as an observation: twelve compiles emitted
+    no `expcnt` wait. The reason is now read from LLVM's own pass, which
+    bounds it instead of counting it. Four paths reach `EXP_CNT` and a HIP
+    compute kernel takes none of them, so the refusal covers assembly this
+    tool does not get rather than a hazard its kernels can have.
+    """
+    # The refusal itself must still work.
+    text = (FIX / "expcnt_only.s").read_text()
+    check("the fixture still names expcnt alone",
+          "expcnt(0)" in text and "vmcnt(" not in text, "")
+    w = isa.wir_from_text(text, "expcnt_only")
+    check("a wait on expcnt alone is refused",
+          len(w["refusals"]) == 1, str(w["refusals"]))
+    check("and the refusal names the counter",
+          w["refusals"] and "expcnt" in w["refusals"][0]["reason"],
+          str(w["refusals"][:1]))
+
+    # And the reason must be written down, with the predicate that settles
+    # it. A number of compiles is weaker than a rule from the source.
+    doc = (ROOT / "docs/specs.md").read_text()
+    for want in ("vmemWriteNeedsExpWaitcnt", "SEA_ISLANDS", "VMW_GPR_LOCK",
+                 "EXP_GPR_LOCK", "GDS_GPR_LOCK", "EXP_LDS_ACCESS",
+                 "SIInsertWaitcnts.cpp"):
+        check(f"the reason names {want}", want in doc, "")
+    check("and says a plain global store does not reach it",
+          "global_store_dword" in doc and "FLAT" in doc, "")
+    check("and says what is left to model",
+          "graphics shader" in doc and "Southern Islands" in doc, "")
+
+    rd = (ROOT / "README.md").read_text()
+    check("the roadmap entry carries the bound",
+          "vmemWriteNeedsExpWaitcnt" in rd and "SEA_ISLANDS" in rd, "")
+    check("and no longer rests on a count alone",
+          "emitted none" in rd and "read from LLVM" in rd, "")
+
+
 def test_a_release_is_gated() -> None:
     """A release must be refused when the tree is not ready for it.
 
@@ -3403,6 +3442,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_the_expcnt_gap_is_bounded()
     test_a_release_is_gated()
     test_a_float_conflict_is_not_called_a_fault()
     test_example_verdicts_are_not_vacuous()

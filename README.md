@@ -511,7 +511,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.25. Eight specs, ten worked examples, three wait-counter
+Version 0.26. Eight specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and
 one hundred and fifty-five theorems in the Lean kernel.
 
@@ -938,17 +938,25 @@ Not done, in order:
    The last line is the one that matters most: reading a site as a float
    does not blind the checker to a real difference.
 
-2. A model of `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the
-   gfx10 store counter, and all four of gfx12's. The remaining counter
-   orders a write's data register against reuse, which is not the hazard
-   P0-5 asks about.
+2. A model of `expcnt`, for the assembly that can have one. P0-5 models
+   `vmcnt` and `lgkmcnt` on gfx9, the gfx10 store counter, and all four of
+   gfx12's. The remaining counter orders a write's data register against
+   reuse, which is not the hazard P0-5 asks about. A wait naming `expcnt`
+   **alone** is refused, and the kernel gets no verdict.
 
-   What is settled is the behaviour when one appears: a wait naming
-   `expcnt` **alone** is refused and the kernel gets no verdict, rather than
-   being read as a wait for nothing. Six kernels written to force such a
-   wait, compiled for gfx906, gfx1030, gfx1100 and gfx1200, emitted none,
-   and no checked-in ISA has one. So the refusal covers a case that does
-   not arise here rather than a common one; see `docs/specs.md`.
+   **The gap is now bounded, and it is narrow.** Six kernels written to
+   force such a wait, compiled for four architectures, emitted none. The
+   reason is read from LLVM rather than counted: four paths reach
+   `EXP_CNT`, and a HIP compute kernel takes none of them. A buffer or
+   image store takes one, but only when `vmemWriteNeedsExpWaitcnt()` is
+   true, and that is `getGeneration() < SEA_ISLANDS` — false for gfx9,
+   gfx10, gfx11 and gfx12 alike. A plain `global_store_dword` is a `FLAT`
+   instruction and never reaches the path. The other three are exports,
+   GDS, and `LDSDIR`, which a compute kernel does not emit.
+
+   So what is left to model is a graphics shader, a hand-written GDS
+   sequence, or a Southern Islands buffer store. The refusal covers all
+   three; see `docs/specs.md` for the table.
 3. A verdict on a graph's **non-kernel** nodes. A graph's kernel nodes are
    now tied to the runs that use them: a node records its graph,
    `hipGraphInstantiate` ties an executable graph to the graph it came from,

@@ -1320,3 +1320,27 @@ never give. Better to leave it precisely described than half proved.
    refuses a dirty tree, and runs the suite rather than only a version
    check.
 5. Used the gate to release this.
+
+## 0.26.0 — the expcnt gap, bounded from the source
+
+1. Read the roadmap's `expcnt` entry. It rested on a count: twelve
+   compiles across four architectures emitted no such wait. A count is
+   weaker than a reason, and it says nothing about the next kernel.
+2. Considered building the model, then stopped at the question that
+   decides soundness: which registers does the counter hold? Marking too
+   many gives a false fault, marking too few gives a false pass. Neither
+   is acceptable, and I did not know the answer.
+3. Read AMD's ISA guide and LLVM's own `SIInsertWaitcnts.cpp` instead of
+   guessing. Four paths reach `EXP_CNT`: a buffer or image store, an
+   export, a GDS operation, and `LDSDIR`.
+4. Found the predicate that settles the only path that looked like it
+   should apply. `vmemWriteNeedsExpWaitcnt()` is
+   `getGeneration() < SEA_ISLANDS`, so it is false for gfx9, gfx10, gfx11
+   and gfx12 alike.
+5. And found why a compute kernel misses it twice over: a plain
+   `global_store_dword` is a `FLAT` instruction, and the `FLAT` branch is
+   taken first. It counts on `vmcnt` or `vscnt`, never `expcnt`.
+6. Wrote the reason down with the table, and a test that fails if the
+   reason goes missing or the refusal stops working. The gap is now
+   bounded and narrow: a graphics shader, a hand-written GDS sequence, or
+   a Southern Islands buffer store.
