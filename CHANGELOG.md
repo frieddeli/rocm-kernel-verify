@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.25.1 — 2026-12-20
+
+### Fixed
+Version 0.25.0's build was red. The README's worked-example count went from
+ten to eleven for a Lean example module, which is not a worked example, and
+the edit landed after the last test run. The suite checks that count, so
+the check existed and simply was not run again.
+
+### Added
+`rkv.py release`, which refuses a tree that is not ready: uncommitted
+changes, a failing fast suite, a failing audit, or a failing full suite.
+`RELEASING.md` writes the steps down.
+
+This is the second release trap closed by a check rather than by care. The
+first was a CI step holding its own copy of a check, which cost five
+releases. **Run the suite after the last edit, not before it** is the whole
+rule, and the gate is the rule as a command.
+
 ## 0.25.0 — 2026-12-20
 
 ### Fixed

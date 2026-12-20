@@ -1306,3 +1306,17 @@ never give. Better to leave it precisely described than half proved.
    exhibits, and labelled it as hand-written. It measures all three
    verdicts, including the one that proves the fix does not blind the
    checker.
+
+## 0.25.1 — the second release trap, closed
+
+1. Version 0.25.0 shipped red: the README's worked-example count was
+   edited after the last test run. The suite checks the count, so the
+   check was there and was simply not re-run.
+2. Fixed the count. A Lean example module is not a worked example.
+3. Closed the trap the same way as the first one -- with a check, not with
+   care. `rkv.py release` refuses an uncommitted tree, a failing fast
+   suite, a failing audit, or a failing full suite.
+4. Wrote `RELEASING.md`, and a suite test that asserts the gate exists,
+   refuses a dirty tree, and runs the suite rather than only a version
+   check.
+5. Used the gate to release this.

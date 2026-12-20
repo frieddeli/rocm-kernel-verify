@@ -1406,6 +1406,55 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_a_release_is_gated() -> None:
+    """A release must be refused when the tree is not ready for it.
+
+    Version 0.25.0 shipped red because the README's worked-example count
+    was edited after the last test run. The suite checks that count, so the
+    check existed and simply was not run again. Run the suite after the
+    last edit, not before it.
+
+    `rkv.py release` is that rule as a command, so it does not depend on
+    anybody remembering it.
+    """
+    out = subprocess.run(["python3", "-I", "rkv.py", "release", "--help"],
+                         cwd=ROOT, capture_output=True, text=True)
+    check("the release gate exists", out.returncode == 0,
+          (out.stdout + out.stderr)[-300:])
+    for want in ("--fast", "--dirty"):
+        check(f"and takes {want}", want in out.stdout, out.stdout)
+
+    # It must refuse a tree with uncommitted changes, because that tree is
+    # not what a tag would name.
+    with tempfile.TemporaryDirectory() as tmp:
+        work = pathlib.Path(tmp) / "repo"
+        subprocess.run(["git", "clone", "--quiet", "--no-local",
+                        str(ROOT), str(work)], check=True,
+                       capture_output=True)
+        # The clone is of HEAD, which may not hold the gate yet while the
+        # gate itself is the change under test. Copy in the one being
+        # tested; it resolves its root from its own path, so it checks the
+        # clone and not this tree.
+        (work / "rkv.py").write_bytes((ROOT / "rkv.py").read_bytes())
+        (work / "DIRTY.txt").write_text("uncommitted\n")
+        out = subprocess.run(["python3", "-I", "rkv.py", "release", "--fast"],
+                             cwd=work, capture_output=True, text=True)
+        check("it refuses an uncommitted tree",
+              "NOT READY" in out.stdout and "uncommitted" in out.stdout,
+              (out.stdout + out.stderr)[-300:])
+
+    src = (ROOT / "rkv.py").read_text()
+    check("and it runs the suite, not just a version check",
+          "tests/run_tests.py" in src and "the axiom audit" in src, "")
+    doc = (ROOT / "RELEASING.md")
+    check("the steps are written down", doc.exists(), str(doc))
+    if doc.exists():
+        text = doc.read_text()
+        check("and they name the gate", "rkv.py release" in text, "")
+        check("and say to test after the last edit",
+              "after the last edit" in text, "")
+
+
 def test_a_float_conflict_is_not_called_a_fault() -> None:
     """P0-6 must not call a fault what a reader of the float would not see.
 
@@ -3354,6 +3403,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_release_is_gated()
     test_a_float_conflict_is_not_called_a_fault()
     test_example_verdicts_are_not_vacuous()
     test_an_alignment_rounds_a_bound()

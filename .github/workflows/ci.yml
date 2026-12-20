@@ -616,6 +616,11 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A release must be refused when the tree is not ready
+        run: |
+          set -e
+          python3 tests/run_tests.py --only test_a_release_is_gated
+
       - name: A worked example's verdict must not be vacuous
         # The checks live in the suite, in one test that covers every
         # example's verdict. Five releases shipped red when a step held

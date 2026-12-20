@@ -241,7 +241,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.25.0"
+VERSION = "0.25.1"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1026,6 +1026,56 @@ def cmd_capture(args) -> int:
     return 0
 
 
+def cmd_release(args: argparse.Namespace) -> int:
+    """Refuse a release the tree is not ready for.
+
+    This exists because of how releases went wrong here, twice over.
+
+    Five of them shipped red because a CI step held its own copy of a check
+    that a signature change had made untrue. That is fixed in the workflow
+    itself: a step names a suite test now and never repeats one.
+
+    The other way is subtler and this command is the answer to it. The
+    README states counts the suite verifies -- how many theorems, how many
+    worked examples -- and an edit after the last test run breaks one
+    without anybody noticing. Run the suite after the last edit, not before
+    it. A tool that enforces it beats remembering it.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    bad = subprocess.run(["git", "status", "--porcelain"], cwd=root,
+                         capture_output=True, text=True).stdout.strip()
+    if bad and not args.dirty:
+        print("NOT READY: the tree has uncommitted changes. Commit them "
+              "first, or pass --dirty to check the tree as it stands.")
+        for line in bad.splitlines()[:10]:
+            print(f"  {line}")
+        return 1
+
+    steps = [("the fast suite", ["python3", "-I", "tests/run_tests.py",
+                                 "--fast"])]
+    if not args.fast:
+        steps.append(("the axiom audit", ["python3", "-I", "rkv.py",
+                                          "audit"]))
+        steps.append(("the full suite", ["python3", "-I",
+                                         "tests/run_tests.py"]))
+    for label, cmd in steps:
+        print(f"... {label}")
+        out = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        if out.returncode != 0:
+            print(f"NOT READY: {label} failed.")
+            tail = (out.stdout + out.stderr).strip().splitlines()
+            for line in tail[-12:]:
+                print(f"  {line}")
+            return 1
+        print(f"    ok, {label} passed")
+
+    print(f"READY: version {VERSION} may be tagged.")
+    print("Tag it with the version this tree states, and nothing else:")
+    print(f"  git tag -a v{VERSION} -m '<what changed>'")
+    print(f"  git push origin HEAD && git push origin v{VERSION}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="rkv")
     ap.add_argument("--version", action="version",
@@ -1089,6 +1139,14 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--export", action="store_true",
                    help="print it as RKV_SIG=... , ready for the shell")
     g.set_defaults(func=cmd_signature)
+
+    r = sub.add_parser("release",
+                       help="refuse a release the tree is not ready for")
+    r.add_argument("--fast", action="store_true",
+                   help="the fast suite only, for a quick look")
+    r.add_argument("--dirty", action="store_true",
+                   help="check the tree as it stands, uncommitted and all")
+    r.set_defaults(func=cmd_release)
 
     args = ap.parse_args(argv)
     try:
