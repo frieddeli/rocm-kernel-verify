@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A real GDS kernel must get a verdict
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_a_real_gds_kernel_gets_a_verdict
+
       - name: A compiled float broadcast must not be called a fault
         run: |
           set -e

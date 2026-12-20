@@ -1428,3 +1428,23 @@ never give. Better to leave it precisely described than half proved.
    six earlier lane-conflict verdicts unchanged -- `lane_int` included,
    whose `[64 x i32]` buffer keeps the other side honest.
 9. Deleted every job and claim when done.
+
+## 0.30.0 — the expcnt wait, measured at last
+
+1. The roadmap said no compiled kernel here emitted an `expcnt` wait, so a
+   model had nothing to check itself against. With a compiler in reach,
+   that became a question to answer rather than a limit to accept.
+2. LLVM says GDS is the one path to `EXP_CNT` a compute kernel can take.
+   Wrote a kernel using the GWS builtins, which are GDS operations the
+   compiler tracks rather than opaque assembly.
+3. It emits them: `s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)` before each
+   `ds_gws_*`. Measured on gfx906, gfx1030 and gfx1100.
+4. Checked the shape, which is what decides whether the tool refuses.
+   Every one names `vmcnt` and `lgkmcnt` too. None names `expcnt` alone.
+5. Ran the tool on it. The frontend reads it with zero refusals, and P0-5
+   returns PASS.
+6. gfx1200 does not compile the kernel at all: `ds_gws_barrier` needs
+   target feature `gws`, which gfx12 does not have. That is a clean
+   finding, not a failure.
+7. Kept the assembly as a fixture, with a test that fails if the refusal
+   stops working or the waits change shape.

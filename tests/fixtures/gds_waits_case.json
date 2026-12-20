@@ -1,0 +1,15 @@
+{
+  "case": "gds_waits",
+  "kernel": "gds_gws_kernel",
+  "target": "gfx906",
+  "isa": "tests/fixtures/gds_waits.s",
+  "spec": {
+    "p0_5": {
+      "fuel": 200,
+      "note": "a real GDS kernel, whose waits name expcnt beside vmcnt and lgkmcnt"
+    }
+  },
+  "toolchain": {
+    "isa_flags": "clang++ -x hip --offload-arch=gfx906 --cuda-device-only -O2 -gline-tables-only -S -fno-gpu-rdc (ROCm 7.2.0)"
+  }
+}

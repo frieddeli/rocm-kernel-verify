@@ -1406,6 +1406,73 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_a_real_gds_kernel_gets_a_verdict() -> None:
+    """A compiled GDS kernel, whose waits name `expcnt`, must get a verdict.
+
+    The roadmap recorded that no compiled kernel here emitted an `expcnt`
+    wait, so a model had nothing to check itself against. A GDS kernel
+    emits them: LLVM maps `GDS_GPR_LOCK` to `EXP_CNT`, and the GWS
+    builtins are GDS operations the compiler tracks.
+
+    What it emits is `s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)`, never
+    `expcnt` alone. So the tool reads such a kernel for its `vmcnt` and
+    `lgkmcnt` and gives it a verdict, and the refusal covers a shape the
+    compiler does not produce.
+    """
+    asm = (FIX / "gds_waits.s")
+    check("the GDS assembly is kept", asm.exists(), str(asm))
+    if not asm.exists():
+        return
+    text = asm.read_text()
+    check("it is compiler output for gfx906",
+          '.amdgcn_target "amdgcn-amd-amdhsa--gfx906"' in text, "")
+    check("it really runs GDS operations",
+          "ds_gws_init" in text and "gds" in text, "")
+    check("and its waits name expcnt",
+          "expcnt(0)" in text, "")
+
+    # The decisive measurement: every expcnt wait names another counter
+    # too. A wait naming expcnt ALONE is what the tool refuses, and the
+    # compiler does not emit one even here.
+    alone = re.findall(r"s_waitcnt\s+expcnt\(\d+\)\s*$",
+                       text, re.M)
+    check("no wait names expcnt alone", not alone, str(alone[:3]))
+    withs = re.findall(r"s_waitcnt[^\n]*expcnt\(\d+\)[^\n]*", text)
+    check("and the ones that name it name vmcnt and lgkmcnt too",
+          withs and all("vmcnt" in w and "lgkmcnt" in w for w in withs),
+          str(withs[:2]))
+
+    # The frontend must read it without refusing anything.
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import isa as _isa  # noqa: E402
+    w = _isa.wir_from_text(text, "gds_gws_kernel")
+    check("the frontend reads it with no refusal",
+          not w["refusals"], str(w["refusals"]))
+    check("and finds its blocks", len(w["blocks"]) >= 2,
+          str(len(w["blocks"])))
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the GDS verdict was skipped, no Lean build", True, "")
+        return
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "check", "--case",
+         "tests/fixtures/gds_waits_case.json"],
+        cwd=ROOT, capture_output=True, text=True)
+    line = next((l for l in out.stdout.splitlines()
+                 if l.strip().startswith("p0_5")), "")
+    check("and P0-5 decides it", "PASS" in line,
+          line or out.stdout[-300:])
+
+    # The expcnt-only fixture must still be refused, because that shape is
+    # the one the model cannot read.
+    r = subprocess.run(
+        ["python3", "-I", "rkv.py", "check", "--case",
+         "tests/fixtures/expcnt_only_case.json"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("while a wait on expcnt alone is still refused",
+          "UNDECIDED" in r.stdout, r.stdout[-300:])
+
+
 def test_a_compiled_float_broadcast_is_not_a_fault() -> None:
     """The float verdict, end to end on compiled IR.
 
@@ -1649,7 +1716,8 @@ def test_the_expcnt_gap_is_bounded() -> None:
     check("the roadmap entry carries the bound",
           "vmemWriteNeedsExpWaitcnt" in rd and "SEA_ISLANDS" in rd, "")
     check("and no longer rests on a count alone",
-          "emitted none" in rd and "read from LLVM" in rd, "")
+          "vmemWriteNeedsExpWaitcnt" in rd
+          and "None names `expcnt`" in rd, "")
 
 
 def test_a_release_is_gated() -> None:
@@ -3649,6 +3717,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_real_gds_kernel_gets_a_verdict()
     test_a_compiled_float_broadcast_is_not_a_fault()
     test_the_flat_reading_is_strict_and_said_so()
     test_a_copy_node_gets_a_verdict()

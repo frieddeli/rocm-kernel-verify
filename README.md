@@ -514,7 +514,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.29. Nine specs, eleven worked examples, three wait-counter
+Version 0.30. Nine specs, eleven worked examples, three wait-counter
 families, a host capture through ten entry points, and
 one hundred and fifty-nine theorems in the Lean kernel.
 
@@ -954,19 +954,36 @@ Not done, in order:
    reuse, which is not the hazard P0-5 asks about. A wait naming `expcnt`
    **alone** is refused, and the kernel gets no verdict.
 
-   **The gap is now bounded, and it is narrow.** Six kernels written to
-   force such a wait, compiled for four architectures, emitted none. The
-   reason is read from LLVM rather than counted: four paths reach
-   `EXP_CNT`, and a HIP compute kernel takes none of them. A buffer or
-   image store takes one, but only when `vmemWriteNeedsExpWaitcnt()` is
-   true, and that is `getGeneration() < SEA_ISLANDS` — false for gfx9,
-   gfx10, gfx11 and gfx12 alike. A plain `global_store_dword` is a `FLAT`
-   instruction and never reaches the path. The other three are exports,
-   GDS, and `LDSDIR`, which a compute kernel does not emit.
+   **The gap is now bounded, and the bound was measured.** Four paths
+   reach `EXP_CNT` in LLVM: a buffer or image store, an export, a GDS
+   operation, and `LDSDIR`. The store path is guarded by
+   `vmemWriteNeedsExpWaitcnt()`, which is
+   `getGeneration() < SEA_ISLANDS` — false for gfx9, gfx10, gfx11 and
+   gfx12 alike — and a plain `global_store_dword` is a `FLAT` instruction
+   that never reaches it anyway. Exports and `LDSDIR` are graphics.
 
-   So what is left to model is a graphics shader, a hand-written GDS
-   sequence, or a Southern Islands buffer store. The refusal covers all
-   three; see `docs/specs.md` for the table.
+   That leaves GDS, and **a GDS kernel was compiled to see what it does.**
+   The GWS builtins are GDS operations the compiler tracks, and it does
+   insert `expcnt` waits for them:
+
+   ```
+   s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+   ds_gws_init v0 gds
+   ```
+
+   Every such wait names `vmcnt` and `lgkmcnt` too. **None names `expcnt`
+   alone**, which is the only shape the tool refuses. So the tool reads a
+   real GDS kernel with no refusal at all and gives it a verdict —
+   `tests/fixtures/gds_waits.s` is that kernel, and P0-5 passes it.
+   Measured on gfx906, gfx1030 and gfx1100; gfx12 has no GWS feature, so
+   it cannot produce one this way.
+
+   What is left unmodelled is therefore not a wait the tool cannot read.
+   It is the hazard `expcnt` guards — a write to a register that a GDS
+   operation or export must still read — which is a write-after-read
+   question rather than the read-after-write one P0-5 asks. Answering it
+   would be a spec of its own, and it would need assembly where the
+   compiler got it wrong to be worth checking. See `docs/specs.md`.
 2. A verdict on a graph's **host callback** nodes, which cannot have one.
    A graph's kernel nodes are tied to the runs that use them: a node
    records its graph, `hipGraphInstantiate` ties an executable graph to the

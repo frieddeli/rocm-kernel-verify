@@ -366,11 +366,31 @@ A plain `global_store_dword` does not reach that path at all. It is a
 `VMEM_ACCESS` or `VMEM_WRITE_ACCESS`, which are `vmcnt` and `vscnt`. A
 plain `ds_write` sends `LDS_ACCESS`, which is `lgkmcnt`.
 
-So the model is not missing a hazard these kernels can have. What is
-missing is a model for assembly this tool does not get: a graphics shader,
-a hand-written GDS sequence, or a Southern Islands buffer store. The
-refusal covers all three, and a verdict for them is the work this entry is
-waiting on.
+That leaves GDS, and a GDS kernel was compiled to see what it does. The
+GWS builtins are GDS operations the compiler tracks, and it does insert
+`expcnt` waits for them:
+
+```
+	s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+	ds_gws_init v0 gds
+	s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+	ds_gws_barrier v0 gds
+```
+
+Every such wait names `vmcnt` and `lgkmcnt` too. **None names `expcnt`
+alone**, which is the only shape this frontend refuses. So the frontend
+reads a real GDS kernel with no refusal at all, and P0-5 decides it:
+`tests/fixtures/gds_waits.s` is that kernel, compiled for gfx906, and it
+passes. The same source compiles with the same waits for gfx1030 and
+gfx1100. For gfx1200 it does not compile at all — `ds_gws_barrier` needs
+target feature `gws`, which gfx12 does not have.
+
+So the model is not missing a wait it cannot read. What is missing is a
+model of the hazard `expcnt` guards: a write to a register that a GDS
+operation or an export must still read. That is a write-after-read
+question rather than the read-after-write one this spec asks, so it would
+be a spec of its own, and it would need assembly where the compiler got it
+wrong to be worth checking against.
 
 Refusing is the point. The model has no counter for `expcnt`, so reading
 such a wait would record a step that waits for nothing, and nothing in the
