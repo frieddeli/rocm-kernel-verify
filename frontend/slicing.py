@@ -49,6 +49,23 @@ def _vector_bytes(ty: str) -> int | None:
     return None if elem is None else int(m.group(1)) * elem
 
 
+_FP_TYS = {"float": 32, "double": 64, "half": 16, "bfloat": 16,
+           "fp128": 128, "x86_fp80": 80}
+
+
+def _fp_width_of(ins) -> int:
+    """The stored value's width in bits if it is a float, else 0.
+
+    The type is read from the instruction's own text, which is where LLVM
+    writes it: `store float %x, ptr addrspace(3) %p`. A type this table
+    does not name reads as 0, which keeps the stricter answer -- P0-6 then
+    compares bit patterns, and may call a fault what a float reader would
+    not see.
+    """
+    ty = (ins.attrs.get("value_ty") or "").strip()
+    return _FP_TYS.get(ty, 0)
+
+
 def _ty_bytes_of(ins: Instr) -> int:
     ty = str(ins.attrs.get("value_ty", ""))
     b = _LOAD_TY_BYTES.get(ty)
@@ -537,6 +554,12 @@ class Slicer:
                             # P0-6 needs this to tell a legal broadcast
                             # from an unordered write.
                             step["lane"] = self.lane_dep(ins.args[0])
+                            # And whether the value is a float, with its
+                            # width. P0-6 needs it to tell two patterns of
+                            # one number from two numbers: `-0.0` and
+                            # `0.0` differ in bits and not in value, and
+                            # so do two `nan` payloads.
+                            step["fp"] = _fp_width_of(ins)
                             # And the value itself when step 1b could
                             # translate it, so two lanes can be compared
                             # rather than only their dependence.

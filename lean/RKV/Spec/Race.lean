@@ -177,6 +177,33 @@ def LaneShadow.empty (cells : Nat) : LaneShadow :=
     wave := Array.replicate cells 0,
     val  := Array.replicate cells none }
 
+/-- Whether two stored bit patterns are the same number, read as a float
+    of `w` bits. Lean's own `Float` and `Float32` decide it, so there is no
+    second model of IEEE 754 here for the first one to disagree with.
+
+    Equality is not the whole question. IEEE 754 says a `nan` is equal to
+    nothing, itself included, and that is not what a reader of the byte
+    sees: every reader of either payload sees a `nan`. So both-`nan`
+    counts as the same number too.
+
+    A width this function does not know falls back to comparing the bits,
+    which is the stricter answer.
+
+    Note what this does **not** claim. Two lanes that store `0.0` and
+    `-0.0` to one byte leave the byte's contents unspecified, and a reader
+    of the bytes rather than the float still sees a difference. That is
+    why the verdict here is undecided and not a pass. -/
+def fpSame (w : Nat) (a b : BitVec 64) : Bool :=
+  if w == 32 then
+    let x := Float32.ofBits a.toNat.toUInt32
+    let y := Float32.ofBits b.toNat.toUInt32
+    x == y || (x.isNaN && y.isNaN)
+  else if w == 64 then
+    let x := Float.ofBits a.toNat.toUInt64
+    let y := Float.ofBits b.toNat.toUInt64
+    x == y || (x.isNaN && y.isNaN)
+  else a == b
+
 /-- Walk one work item's writes and fold them into the lane shadow. -/
 def scanLanes (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
     (wg c : Ctx) (wave item : Nat) (ev : Array Event) (sh0 : LaneShadow) :
@@ -217,9 +244,22 @@ def scanLanes (k : Kernel) (m : LdsMap) (maxEpochs : Nat)
                 -- rather than guessed at. Equal is a broadcast and fine;
                 -- different means the byte's contents are unspecified.
                 if mine != theirs then
-                  return .error (.laneDiffers wg (siteName k e.site) c
-                                  (sh.item[i]! - 1) epoch e.buf (off + d)
-                                  mine.v theirs.v)
+                  -- A float whose two patterns are the same number is the
+                  -- third answer: the byte's contents are unspecified, and
+                  -- every reader of the float still sees one value. That
+                  -- is undecided, not a fault. The buffer tag has to match
+                  -- as well, because the same number in two buffers is two
+                  -- different things.
+                  let w := fpWidthOf k e.site
+                  if w != 0 && mine.buf == theirs.buf
+                      && fpSame w mine.v theirs.v then
+                    return .error (.laneConflict wg (siteName k e.site) c
+                                    (sh.item[i]! - 1) epoch e.buf (off + d)
+                                    (laneDepOf k e.site))
+                  else
+                    return .error (.laneDiffers wg (siteName k e.site) c
+                                    (sh.item[i]! - 1) epoch e.buf (off + d)
+                                    mine.v theirs.v)
             | _, _ =>
                 -- At least one value is unknown. A store proved to read no
                 -- lane id is still a broadcast: every lane stores one

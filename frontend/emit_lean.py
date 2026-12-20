@@ -186,6 +186,25 @@ def _buf_sizes(kir: dict, case: dict) -> str:
 _LANE_OK = ("invariant", "varying", "unknown")
 
 
+def _fp_width(kir: dict, site: int) -> int:
+    """The stored value's float width at one site, 0 if it stores none.
+
+    A width the slicer could not name is 0, and so is a site with no LDS
+    store. Both keep the stricter answer: P0-6 compares bit patterns, and
+    may call a fault what a reader of the float would not see.
+    """
+    for b in kir["blocks"]:
+        for st in b["steps"]:
+            if st.get("op") == "ldsStore" and int(st["site"]) == site:
+                w = int(st.get("fp", 0))
+                if w not in (0, 16, 32, 64, 80, 128):
+                    raise EmitError(
+                        f"the slicer gave an unknown float width {w} "
+                        f"for site {site}")
+                return w
+    return 0
+
+
 def _lane_dep(kir: dict, site: int) -> str:
     """What the frontend said the lanes store at one site."""
     for b in kir["blocks"]:
@@ -350,7 +369,13 @@ def emit(kir: dict, case: dict, module: str = "Case",
     # entry would mean anyway, so nothing is claimed by omission.
     deps = ["LaneDep." + _lane_dep(kir, i)
             for i in range(len(kir["sites"]))]
-    lines += [f"  , laneDep := #[{', '.join(deps)}] }}", ""]
+    lines.append(f"  , laneDep := #[{', '.join(deps)}]")
+    # The stored value's float width, by site, and 0 where it stores no
+    # float. A site with no LDS store reads as 0, which is what an absent
+    # entry would mean, so nothing is claimed by omission. 0 is also the
+    # stricter answer: P0-6 then compares bit patterns.
+    fps = [str(_fp_width(kir, i)) for i in range(len(kir["sites"]))]
+    lines += [f"  , fpWidth := #[{', '.join(fps)}] }}", ""]
 
     # A family is a finite, declared set of launches, each decided on its
     # own. It is not a proof over a range, and the wording here must not

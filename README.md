@@ -511,7 +511,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.24. Eight specs, ten worked examples, three wait-counter
+Version 0.25. Eight specs, eleven worked examples, three wait-counter
 families, a host capture through nine entry points, and
 one hundred and fifty-five theorems in the Lean kernel.
 
@@ -913,12 +913,30 @@ bound now: see `docs/probes/` for the probes and how to repeat them.
 
 Not done, in order:
 
-1. A verdict on a lane write conflict whose stored value is a **float**.
-   Two lanes that write the same address with the same value do not race,
-   and P0-6 says so when the value is an integer. For a float it asks
-   whether the bit patterns match, which is the wrong question for a
-   `nan` and for the two zeros. Demonstrating a fix needs newly compiled
-   IR, and no machine here has a compiler.
+1. A **float** lane write conflict, end to end on compiled IR. The
+   verdict itself is fixed: P0-6 used to compare bit patterns, which
+   calls a fault what a reader of the float would not see. `0.0` and
+   `-0.0` have different bits and are one number, and so do two `nan`
+   payloads. The contract now carries the stored value's float width per
+   site, read off the IR, and P0-6 reports undecided rather than a fault
+   when the two patterns are one number. Lean's own `Float` decides
+   that, so there is no second model of IEEE 754 here to disagree with
+   the first.
+
+   What is missing is a **compiled** kernel that does it. No kernel in
+   this repository stores two patterns of one float to one byte, so the
+   demonstration is a hand-written Lean kernel in
+   `RKV/Examples/LaneFloat.lean`, and producing a compiled one needs a
+   compiler that no machine here has. The three verdicts it measures:
+
+   ```
+   0.0 vs -0.0, read as a float    ->  laneConflict   (undecided)
+   0.0 vs -0.0, read as an integer ->  laneDiffers    (a fault)
+   0.0 vs  2.0, read as a float    ->  laneDiffers    (a fault)
+   ```
+
+   The last line is the one that matters most: reading a site as a float
+   does not blind the checker to a real difference.
 
 2. A model of `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the
    gfx10 store counter, and all four of gfx12's. The remaining counter

@@ -1406,6 +1406,95 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_a_float_conflict_is_not_called_a_fault() -> None:
+    """P0-6 must not call a fault what a reader of the float would not see.
+
+    Two lanes writing one byte at one instruction with different bit
+    patterns leave the byte unspecified. For an integer that is a fault.
+    For a float the two patterns may be one number: `0.0` and `-0.0`
+    differ in bits, and so do two `nan` payloads. Then every reader of the
+    float sees one value, a reader of the bytes does not, and the honest
+    verdict is undecided.
+    """
+    # The frontend must read the stored type's width from the IR.
+    sl = (ROOT / "frontend/slicing.py").read_text()
+    for want in ('def _fp_width_of(', '"float": 32', '"double": 64',
+                 'step["fp"] = _fp_width_of(ins)'):
+        check(f"the slicer reads a float width: {want}", want in sl, "")
+    em = (ROOT / "frontend/emit_lean.py").read_text()
+    for want in ("def _fp_width(", ", fpWidth := #["):
+        check(f"the emitter writes it: {want}", want in em, "")
+    kir = (ROOT / "lean/RKV/Kir.lean").read_text()
+    check("the contract carries it", "fpWidth : Array Nat := #[]" in kir, "")
+    cov = (ROOT / "lean/RKV/Spec/Coverage.lean").read_text()
+    check("and a site with none reads as 0", "def fpWidthOf" in cov, "")
+
+    # The width must come off real compiled IR, not a hand-written case.
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir, slicing  # noqa: E402
+    ll = ROOT / "examples/lane-conflict/lane_uniform.gfx906.ll"
+    case = json.loads(
+        (ROOT / "examples/lane-conflict/lane_uniform.case.json").read_text())
+    mod = llir.parse_module(ll.read_text())
+    fn = mod[case["kernel"]]
+    k = slicing.build_kir(fn, {i: a for i, a in enumerate(case["args"])})
+    widths = [st.get("fp") for b in k["blocks"] for st in b["steps"]
+              if st["op"] == "ldsStore"]
+    check("a compiled float store reads as 32 bits", widths == [32],
+          str(widths))
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the float probe was skipped, no Lean build", True, "")
+        return
+
+    # And the predicate itself, on the patterns that make the point.
+    src = [
+        "import RKV.Spec.Race",
+        "import RKV.Examples.LaneFloat",
+        "open RKV RKV.Examples",
+        # float: the two zeros, and two nan payloads, are one number
+        "#eval fpSame 32 (BitVec.ofNat 64 0x80000000) (BitVec.ofNat 64 0)",
+        "#eval fpSame 32 (BitVec.ofNat 64 0x7FC00001)"
+        " (BitVec.ofNat 64 0x7FC00002)",
+        # float: a real difference stays one
+        "#eval fpSame 32 (BitVec.ofNat 64 0x3F800000)"
+        " (BitVec.ofNat 64 0x40000000)",
+        # double: the same two questions
+        "#eval fpSame 64 (BitVec.ofNat 64 0x8000000000000000)"
+        " (BitVec.ofNat 64 0)",
+        "#eval fpSame 64 (BitVec.ofNat 64 0x7FF8000000000001)"
+        " (BitVec.ofNat 64 0x7FF8000000000002)",
+        # an integer site compares bits, so the two zeros differ
+        "#eval fpSame 0 (BitVec.ofNat 64 0x80000000) (BitVec.ofNat 64 0)",
+        # a nan is not the same number as a real one
+        "#eval fpSame 32 (BitVec.ofNat 64 0x7FC00001)"
+        " (BitVec.ofNat 64 0x3F800000)",
+        # and the whole walk, on a kernel where two lanes store 0.0 and
+        # -0.0 to one byte: undecided as a float, a fault as an integer,
+        # and a fault again when the two really are different numbers.
+        "#eval (flVerdict 31 32).get!.brief.take 13",
+        "#eval (flVerdict 31 0).get!.brief.take 12",
+        "#eval (flVerdict 30 32).get!.brief.take 12",
+    ]
+    want = ["true", "true", "false", "true", "true", "false", "false",
+            "laneConflict", "laneDiffers", "laneDiffers"]
+    env = dict(os.environ)
+    env["LEAN_PATH"] = str(build)
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "fp.lean"
+        f.write_text("\n".join(src) + "\n")
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+    check("the float probe loads", out.returncode == 0,
+          (out.stdout + out.stderr)[-500:])
+    if out.returncode != 0:
+        return
+    got = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+    check("the float predicate answers as measured", got == want,
+          f"got {got}, want {want}")
+
+
 def test_example_verdicts_are_not_vacuous() -> None:
     """Every worked example's verdict, true and false alike.
 
@@ -3265,6 +3354,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_float_conflict_is_not_called_a_fault()
     test_example_verdicts_are_not_vacuous()
     test_an_alignment_rounds_a_bound()
     test_p0_7_declines_with_a_reason()

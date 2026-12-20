@@ -496,6 +496,34 @@ into UNDECIDED and take meaning away from a verdict that already works.
 `examples/lane-conflict` holds two kernels one line apart: P0-4 passes both,
 and P0-6 separates them.
 
+### A float is not its bits
+
+Two lanes writing one byte at one instruction with different values leave
+the byte's contents unspecified. For an integer that is a fault: every
+reader of the byte sees the difference as a difference in the number.
+
+A float is not so simple. `0.0` and `-0.0` have different bits and are the
+same number. Two `nan` payloads have different bits and both read as
+`nan`. A reader of the float sees one value; a reader of the bytes does
+not. Calling that a fault says more than is true, and calling it a pass
+says more than is true as well.
+
+The contract carries the stored value's float width per site, read off the
+IR, and 0 where the site stores no float. P0-6 reports undecided rather
+than a fault when two patterns are one number. A site the frontend said
+nothing about reads as 0, which keeps the stricter answer.
+
+Lean's own `Float` and `Float32` decide what "one number" means, so there
+is no second model of IEEE 754 here for the first one to disagree with.
+Equality alone is not the test: IEEE 754 says a `nan` equals nothing,
+itself included, which is not what a reader of the byte sees. Both-`nan`
+counts as one number too.
+
+The float decision runs in the evaluator, never in the Lean kernel, so it
+changes nothing about which theorems are hand-written. A wrong width
+cannot turn a fault into a pass: marking a site as a float only moves a
+fault to undecided, and undecided is not a pass.
+
 ## P0-7: in bounds for every work item of one launch
 
 Opt-in. A case file asks for `p0_7`.

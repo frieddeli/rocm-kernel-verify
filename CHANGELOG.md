@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.25.0 — 2026-12-20
+
+### Fixed
+P0-6 called a fault what a reader of a float would not see. Two lanes that
+write one byte at one instruction with different bit patterns leave the
+byte unspecified, and for an integer that is a fault. For a float the two
+patterns may be one number: `0.0` and `-0.0` differ in bits, and so do two
+`nan` payloads. P0-6 compared bits and reported a fault.
+
+The contract now carries the stored value's float width per site, read off
+the IR, and 0 where the site stores no float. P0-6 reports undecided
+rather than a fault when the two patterns are one number. Undecided is the
+honest answer, not a pass: the byte's contents are still unspecified, and
+a reader of the bytes rather than the float still sees a difference.
+
+Lean's own `Float` and `Float32` decide what one number means, so there is
+no second model of IEEE 754 here for the first one to disagree with.
+Equality alone is not the test, because IEEE 754 says a `nan` equals
+nothing, itself included, which is not what a reader of the byte sees.
+
+The float decision runs in the evaluator, never in the Lean kernel, so the
+hand-written count is unchanged at 155. A wrong width cannot turn a fault
+into a pass: marking a site as a float only moves a fault to undecided.
+
+### Added
+`RKV/Examples/LaneFloat.lean`, a hand-written kernel where two lanes store
+`0.0` and `-0.0` to one LDS byte. It measures the three verdicts:
+
+```
+0.0 vs -0.0, read as a float    ->  laneConflict   (undecided)
+0.0 vs -0.0, read as an integer ->  laneDiffers    (a fault)
+0.0 vs  2.0, read as a float    ->  laneDiffers    (a fault)
+```
+
+The last line is the point: reading a site as a float does not blind the
+checker to a real difference. The kernel is hand-written and labelled as
+such, because no compiled kernel in this repository stores two patterns of
+one float to one byte.
+
+### Changed
+The workflow's budget is 90 minutes, up from 50. Version 0.24.1's run took
+about 85.
+
 ## 0.24.1 — 2026-12-20
 
 ### Fixed

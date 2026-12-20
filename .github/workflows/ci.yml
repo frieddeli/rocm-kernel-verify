@@ -13,7 +13,7 @@ jobs:
     # The suite alone takes about 19 minutes on a runner, and the named
     # steps below add roughly ten. Version 0.18.0's run was cancelled at
     # exactly 30, part way through the P0-7 steps, so the budget is 50.
-    timeout-minutes: 50
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 

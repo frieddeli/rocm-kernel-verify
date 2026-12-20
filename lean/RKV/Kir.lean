@@ -102,6 +102,21 @@ structure Kernel where
   /-- Whether the lanes store the same thing, by site. Only P0-6 reads it,
       and a site the frontend said nothing about reads as `unknown`. -/
   laneDep : Array LaneDep := #[]
+  /-- The width in bits of the stored value, by site, when the site stores
+      a float, and 0 when it does not. Only P0-6 reads it.
+
+      Two lanes that write one byte with different bit patterns put
+      unspecified contents in it either way. When the value is an integer
+      that is a fault, because every reader of the byte sees the
+      difference as a difference in the number. A float is not so simple:
+      `-0.0` and `0.0` have different bits and are the same number, and
+      two `nan` payloads have different bits and both read as `nan`. A
+      reader of the float sees one value; a reader of the bytes does not.
+      That is undecided, not a fault.
+
+      A site the frontend said nothing about reads as 0, which keeps the
+      stricter answer. -/
+  fpWidth : Array Nat := #[]
   deriving Repr, Inhabited
 
 inductive EvKind where

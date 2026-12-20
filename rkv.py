@@ -56,6 +56,7 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
     "RKV/Examples/FillOk.lean",
     "RKV/Examples/RangeOfLaunches.lean",
     "RKV/Examples/LoopCarried.lean",
+    "RKV/Examples/LaneFloat.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
 
@@ -240,7 +241,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.24.1"
+VERSION = "0.25.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

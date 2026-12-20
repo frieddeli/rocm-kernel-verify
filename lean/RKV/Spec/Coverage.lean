@@ -79,6 +79,12 @@ def briefOf : Option Finding → String
 @[inline] def laneDepOf (k : Kernel) (i : Nat) : LaneDep :=
   if i < k.laneDep.size then k.laneDep[i]! else .unknown
 
+/-- The stored value's float width at one site, 0 if it stores no float.
+    A site the frontend said nothing about reads as 0, which is the
+    stricter answer: it compares bit patterns. -/
+@[inline] def fpWidthOf (k : Kernel) (i : Nat) : Nat :=
+  if h : i < k.fpWidth.size then k.fpWidth[i] else 0
+
 /-- Fold one work item's events into the seen-map. -/
 def takeEvents (k : Kernel) (r : Region) (c : Ctx)
     (seen : Array Bool) (ev : Array Event) :

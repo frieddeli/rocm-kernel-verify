@@ -1281,3 +1281,28 @@ never give. Better to leave it precisely described than half proved.
 4. Six steps became one: five fewer Lean builds per run.
 5. Fixed the README's roadmap, where the closed split-K entry's body had
    been left attached to the next open entry.
+
+## 0.25.0 — a float is not its bits
+
+1. Read the roadmap's float entry and checked its claim before building.
+   It was right, but not for the reason written: bit equality is the
+   correct test for whether the BYTES are deterministic. What is wrong is
+   calling the difference a fault, because a reader of the float sees one
+   number where a reader of the bytes sees two.
+2. Found Lean core has `Float.ofBits`, `Float32.ofBits` and `isNaN`, so
+   the predicate needs no second model of IEEE 754. Measured first: the
+   two zeros compare equal with different bits, and `==` is false for a
+   `nan` against itself.
+3. Added the stored value's float width to the contract, per site, as a
+   defaulted field beside `laneDep`. Nothing existing had to change.
+4. Read the width off real compiled IR. All three lane-conflict kernels
+   store a 32-bit float to LDS, and the slicer says so.
+5. Checked the direction of any error: a wrong width moves a fault to
+   undecided, never to a pass. The verdict that means something is safe
+   either way.
+6. Re-ran every lane-conflict case. All six verdicts unchanged, including
+   the integer fault, which must stay a fault.
+7. Wrote a hand-written Lean kernel for the case no compiled kernel here
+   exhibits, and labelled it as hand-written. It measures all three
+   verdicts, including the one that proves the fix does not blind the
+   checker.
