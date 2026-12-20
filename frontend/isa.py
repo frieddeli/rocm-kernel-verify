@@ -231,13 +231,20 @@ def classify(op: str, family: str = GFX9) -> tuple[str | None, str | None,
     """
     if op.startswith(_FLAT_PREFIX):
         if family == GFX12:
-            # A flat operation reaches two of the four gfx12 counters, and
-            # no kernel compiled here emits one on that target, so there is
-            # nothing to check a model against. Refused rather than guessed.
+            # On gfx12 the counters are split four ways, so a strict
+            # reading would have to name WHICH two, and the pair depends on
+            # the pointer's address space: a load takes loadcnt plus
+            # dscnt, a store storecnt plus dscnt. An assembly file does not
+            # carry that address space, so the pair cannot be chosen.
+            # Refused rather than picked; see docs/specs.md.
             raise IsaRefusal(f"flat operation {op!r} on gfx12 is not "
                              "modelled")
         # A flat operation may reach LDS, so it counts on both counters and
-        # both have to be waited.
+        # both have to be waited. This is the STRICT reading of an unknown:
+        # LLVM sends the LDS event only for a LOCAL or FLAT operand, and
+        # the assembly does not say which the operand was. Strict is safe
+        # in the direction that matters, because more counters pending
+        # makes a PASS harder to earn and never easier.
         returns = any(k in op for k in _RETURNS) or "_atomic" in op
         return FLAT, FLAT, returns
     if op.startswith(_DS_PREFIX):

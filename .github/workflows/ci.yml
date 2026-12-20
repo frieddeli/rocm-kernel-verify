@@ -616,6 +616,12 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A flat operation must read strictly, and say why
+        run: |
+          set -e
+          python3 tests/run_tests.py \
+            --only test_the_flat_reading_is_strict_and_said_so
+
       - name: A graph's copy node must get a verdict
         run: |
           set -e

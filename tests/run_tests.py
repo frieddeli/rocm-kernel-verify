@@ -1406,6 +1406,56 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_the_flat_reading_is_strict_and_said_so() -> None:
+    """A `flat_*` operation reads strictly, and the docs must say why.
+
+    LLVM sends the LDS event for a flat operation only when the memory
+    operand's address space is LOCAL or FLAT. An assembly file does not
+    carry that address space, so P0-5 cannot tell a global flat operation
+    from a generic one. Counting on both counters is the strict reading of
+    that unknown, and strict is safe in the one direction that matters: a
+    PASS gets harder to earn, never easier.
+
+    On gfx12 the counters are split four ways, so a strict reading would
+    have to name which two, and that pair depends on the same unknown. It
+    is refused instead.
+    """
+    src = (ROOT / "frontend/isa.py").read_text()
+    check("a flat operation on gfx12 is refused",
+          'flat operation {op!r} on gfx12 is not ' in src, "")
+    check("and the code says the assembly cannot settle the pair",
+          "does not\n            # carry that address space" in src
+          or "carry that address space" in src, "")
+    check("and marks the other targets' reading as strict",
+          "STRICT reading of an unknown" in src, "")
+
+    doc = (ROOT / "docs/specs.md").read_text()
+    for want in ("does not carry that address space",
+                 "LDS_ACCESS", "LOCAL", "GLOBAL",
+                 "makes a PASS *harder* to earn"):
+        check(f"the docs explain it: {want}", want in doc, "")
+    check("and say a wrong PASS cannot come of it",
+          "cannot produce one" in doc, "")
+
+    # The measurement the note rests on: this repository emits no flat
+    # memory operation at all, so the accepting path is unexercised. If a
+    # kernel ever does emit one, this check fails and the note is revisited
+    # rather than left standing on a stale measurement.
+    hits = []
+    for d in ("tests/fixtures", "examples"):
+        for f in sorted((ROOT / d).rglob("*")):
+            if not f.is_file() or f.suffix not in (".s", ".ll", ".hip"):
+                continue
+            for m in re.findall(r"\bflat_[a-z_0-9]+", f.read_text()):
+                if m not in ("flat_scratch", "flat_scratch_init",
+                             "flat_workgroup_size"):
+                    hits.append(f"{f.name}: {m}")
+    check("no kernel here emits a flat memory operation",
+          not hits, str(hits[:5]))
+    check("and the docs say so", "emits a flat memory operation at all"
+          in doc, "")
+
+
 def test_a_copy_node_gets_a_verdict() -> None:
     """P0-9: a graph's memory-copy nodes stay inside their buffers.
 
@@ -3506,6 +3556,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_the_flat_reading_is_strict_and_said_so()
     test_a_copy_node_gets_a_verdict()
     test_the_expcnt_gap_is_bounded()
     test_a_release_is_gated()

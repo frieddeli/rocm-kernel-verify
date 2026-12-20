@@ -208,7 +208,8 @@ Three points where the model is deliberately strict:
   different `lgkm` class, leaves either result behind. Two loads in the
   *same* queue are fine, because they retire in order.
 
-`flat_*` operations count on both counters, and need both waited.
+`flat_*` operations count on both counters, and need both waited. That
+reading is strict for a reason the assembly cannot settle; see below.
 
 ### Two counter families
 
@@ -261,9 +262,41 @@ dependency inside the ALU, not on a memory counter, so it is accounted for
 and otherwise ignored. Any other `s_wait_*` form, such as a combined
 `s_wait_loadcnt_dscnt`, is refused rather than read as nothing.
 
-A `flat_*` operation on gfx12 reaches two counters at once. No kernel
-compiled here emits one on that target, so there is nothing to validate a
-model against, and it is refused.
+### A `flat_*` operation, and what the assembly does not say
+
+`flat_*` operations count on both counters here, and need both waited.
+That reading is **strict**, and it is worth being exact about why.
+
+LLVM does not prove a flat address avoids LDS. It reads the address space
+recorded on each memory operand: a `LOCAL` or `FLAT` operand sends
+`LDS_ACCESS` as well as the memory event, and a `GLOBAL` one does not. So
+a flat operation on a global pointer counts on the memory counter alone,
+and a flat operation on a generic pointer counts on two.
+
+**An assembly file does not carry that address space.** The operand's
+address space is a fact of the compiler's own data structures, and nothing
+in `flat_load_dword v5, v[0:1]` says which it was. P0-5 reads assembly, so
+it cannot tell the two apart.
+
+Counting on both is the strict reading of that unknown, and strictness
+here is safe in the one direction that matters: more counters pending
+makes a PASS *harder* to earn, never easier. A wrong PASS is the one
+answer this tool must never give, and this reading cannot produce one. It
+could in principle produce a wrong FAIL, on a kernel whose flat operation
+was on a global pointer and which therefore waited on one counter only.
+
+**On gfx12 it is refused instead.** There the counters are split four
+ways, so the strict reading would have to name which two, and the pair
+depends on the same address space the assembly does not carry: a load
+takes `loadcnt` plus `dscnt`, a store `storecnt` plus `dscnt`. Refusing
+says that plainly rather than picking a pair.
+
+**No kernel in this repository emits a flat memory operation at all.** The
+only `flat_` matches in its fixtures and examples are the `flat_scratch`
+register and `flat_workgroup_size` metadata. So the accepting path on
+gfx9 and gfx10 is strict, sound in the direction that matters, and
+unexercised; a compiled kernel that uses one would be the thing to check
+it against, and this repository has none.
 
 Nothing in this model ever waits on the store counter, because a store fills
 no register. The counter is kept apart only so that a store does not advance

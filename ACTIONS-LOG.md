@@ -1381,3 +1381,25 @@ never give. Better to leave it precisely described than half proved.
    minute, so it runs in `release --fast` too.
 5. Measured it: 556 checks pass in the clone, against 637 with a build.
    The difference is the Lean-dependent checks saying they are skipping.
+
+## 0.28.0 — what a flat operation needs, settled
+
+1. Read the roadmap's targets entry. "Targets past gfx12" needs a target
+   that does not exist yet, but the entry named a part that could be
+   settled: a `flat_*` operation on gfx12, refused for want of a model.
+2. Read LLVM rather than guessed, as with `expcnt`. The compiler does not
+   prove a flat address avoids LDS. It reads the address space on each
+   memory operand, sending the LDS event for `LOCAL` or `FLAT` and not for
+   `GLOBAL`.
+3. Saw what that means for a tool that reads assembly: the address space
+   is a fact of the compiler's own data, and `flat_load_dword v5, v[0:1]`
+   does not carry it. The model cannot decide, because its input cannot
+   say.
+4. Checked the direction of the existing strict reading before defending
+   it. More counters pending makes a PASS harder to earn, so a wrong PASS
+   cannot come of it. A wrong FAIL could.
+5. Measured the repository itself: no kernel here emits a flat memory
+   operation at all. The accepting path is strict, sound in the direction
+   that matters, and unexercised -- and now says so.
+6. Wrote a test that keeps the measurement honest, so a kernel that ever
+   emits one makes the note be revisited.

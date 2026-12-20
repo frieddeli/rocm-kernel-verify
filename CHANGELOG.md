@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.28.0 — 2026-12-21
+
+### Changed
+What a `flat_*` operation needs is now known exactly, and it is not a
+missing model. This was the last part of the roadmap's targets entry that
+could be settled without a target that does not exist yet.
+
+LLVM does not prove a flat address avoids LDS. It reads the address space
+recorded on each memory operand, sending `LDS_ACCESS` for a `LOCAL` or
+`FLAT` operand and not for a `GLOBAL` one. **An assembly file carries no
+such address space**, so P0-5, which reads assembly, cannot tell a global
+flat operation from a generic one.
+
+Counting on both counters is the strict reading of that unknown. Strict is
+safe in the one direction that matters: more counters pending makes a PASS
+harder to earn, never easier, so a wrong PASS cannot come of it. It could
+in principle produce a wrong FAIL, on a kernel whose flat operation was on
+a global pointer and which therefore waited on one counter only.
+
+On gfx12 the counters are split four ways, so a strict reading would have
+to name which two — `loadcnt` plus `dscnt` for a load, `storecnt` plus
+`dscnt` for a store — and that pair depends on the same unknown. It stays
+refused, and the reason is now the real one rather than a count of
+compiles.
+
+Measured: no kernel in this repository emits a flat memory operation at
+all. The only `flat_` matches in its fixtures and examples are the
+`flat_scratch` register and `flat_workgroup_size` metadata. A test keeps
+that measurement honest, so a kernel that ever emits one makes the note be
+revisited rather than left standing.
+
 ## 0.27.1 — 2026-12-21
 
 ### Fixed

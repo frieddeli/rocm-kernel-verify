@@ -514,7 +514,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.27. Nine specs, ten worked examples, three wait-counter
+Version 0.28. Nine specs, ten worked examples, three wait-counter
 families, a host capture through ten entry points, and
 one hundred and fifty-nine theorems in the Lean kernel.
 
@@ -1023,9 +1023,26 @@ Not done, in order:
 
    So gfx950 and gfx1151 are covered by evidence rather than by a prefix
    that happens to match. A target outside the three prefixes still refuses
-   rather than being read with the wrong counter model, and a `flat_*`
-   operation on gfx12 is refused too, since none of these kernels emits one
-   there and a model would have nothing to check itself against.
+   rather than being read with the wrong counter model.
+
+   **What a `flat_*` operation needs is now known exactly, and it is not a
+   missing model.** LLVM does not prove a flat address avoids LDS: it reads
+   the address space on each memory operand, sending the LDS event for a
+   `LOCAL` or `FLAT` operand and not for a `GLOBAL` one. An assembly file
+   carries no such address space, so P0-5 cannot tell the two apart.
+   Counting on both counters is the strict reading of that unknown, and
+   strict is safe in the one direction that matters: more counters pending
+   makes a PASS harder to earn, never easier, so a wrong PASS cannot come
+   of it. On gfx12 the counters are split four ways, so a strict reading
+   would have to name which two — `loadcnt` plus `dscnt` for a load,
+   `storecnt` plus `dscnt` for a store — and that pair depends on the same
+   unknown, so it is refused instead of picked.
+
+   No kernel in this repository emits a flat memory operation at all; the
+   only `flat_` matches are the `flat_scratch` register and
+   `flat_workgroup_size` metadata. A test keeps that measurement honest,
+   so a kernel that ever emits one makes this note be revisited rather
+   than left standing.
 
 ## Licence
 
