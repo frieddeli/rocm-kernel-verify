@@ -1406,6 +1406,93 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_the_other_expcnt_hazard_is_decided() -> None:
+    """P0-10: no register is overwritten while something still has to read it.
+
+    This is the hazard `expcnt` guards, and it is not the one P0-5 asks
+    about. P0-5 asks whether a register is read before the load that fills
+    it has landed. This asks whether a register is written while an export
+    or GDS operation still has to read it.
+
+    Three kernels decide it, and the third is the one that matters:
+
+      gds_waits      the compiler's own GWS kernel        PASS
+      gds_overwrite  the same, with one wait weakened     FAIL
+      gds_asm_kernel a GDS write inside inline assembly   FAIL
+
+    The third is unmodified compiler output. LLVM models inline assembly as
+    one opaque instruction, so it never scored `EXP_CNT` for the GDS write
+    and never inserted a wait; the very next instruction overwrites the
+    address register. That is the assembly the roadmap said a model would
+    need to check itself against.
+    """
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import expcnt as ef  # noqa: E402
+
+    # The allow-list must be by exact mnemonic. A prefix rule cannot tell
+    # `v_add_u32` (one destination) from `v_add_co_u32` (two), and missing
+    # a write means missing a hazard, which is a wrong PASS.
+    src = (ROOT / "frontend/expcnt.py").read_text()
+    check("the write set is an exact allow-list",
+          "DEST0 = frozenset({" in src, "")
+    for op in ("v_add_co_u32", "v_addc_co_u32", "v_sub_co_u32",
+               "v_mad_u64_u32", "v_div_scale_f32", "v_cmp_lt_f32",
+               "v_dual_mov_b32"):
+        check(f"{op} is not on the allow-list", op not in ef.DEST0, op)
+    for op in ("v_add_u32", "v_mov_b32", "s_mov_b32", "v_lshlrev_b32"):
+        check(f"{op} is", op in ef.DEST0, op)
+
+    # The frontend must read the compiler's kernel without refusing, and
+    # must refuse a shape it cannot classify.
+    good = ef.ewir_from_text((FIX / "gds_waits.s").read_text(),
+                             "gds_gws_kernel")
+    check("the GWS kernel is read with no refusal",
+          not good["refusals"], str(good["refusals"]))
+    kinds = [st["k"] for b in good["blocks"] for st in b["steps"]]
+    check("and its GDS operations are read as sources",
+          kinds.count("source") == 2, str(kinds))
+    check("and its expcnt waits as waits",
+          kinds.count("ewait") == 2, str(kinds))
+
+    vopd = (ROOT / "examples/splitk-gfx12")
+    sfile = next(iter(sorted(vopd.glob("*.s"))), None)
+    if sfile:
+        import json as _j
+        kern = _j.loads((vopd / "case.json").read_text())["kernel"]
+        w = ef.ewir_from_text(sfile.read_text(), kern)
+        check("a two-destination instruction is refused, not guessed at",
+              any("v_dual" in r["where"] for r in w["refusals"]),
+              str(w["refusals"][:1]))
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the P0-10 verdicts were skipped, no Lean build", True, "")
+        return
+
+    for isa, kern, want, why in (
+            ("gds_waits.s", "gds_gws_kernel", "PASS",
+             "the compiler waits on expcnt, twice"),
+            ("gds_overwrite.s", "gds_gws_kernel", "FAIL",
+             "one wait was weakened by hand"),
+            ("gds_waits.s", "gds_asm_kernel", "FAIL",
+             "the compiler cannot see inside inline assembly")):
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "expcnt",
+             "--isa", f"tests/fixtures/{isa}", "--kernel", kern],
+            cwd=ROOT, capture_output=True, text=True)
+        check(f"{kern} in {isa} reads as {want}, because {why}",
+              want in out.stdout, out.stdout[-240:])
+
+    # The fault must name the instruction and the register, or it tells a
+    # reader nothing they can act on.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "expcnt", "--isa",
+         "tests/fixtures/gds_waits.s", "--kernel", "gds_asm_kernel"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("and the fault names the instruction",
+          "v_lshlrev_b32_e32 v1, 2, v0" in out.stdout, out.stdout[-240:])
+    check("and the register", "reg=v1" in out.stdout, out.stdout[-240:])
+
+
 def test_a_real_gds_kernel_gets_a_verdict() -> None:
     """A compiled GDS kernel, whose waits name `expcnt`, must get a verdict.
 
@@ -1713,11 +1800,12 @@ def test_the_expcnt_gap_is_bounded() -> None:
           "graphics shader" in doc and "Southern Islands" in doc, "")
 
     rd = (ROOT / "README.md").read_text()
-    check("the roadmap entry carries the bound",
-          "vmemWriteNeedsExpWaitcnt" in rd and "SEA_ISLANDS" in rd, "")
-    check("and no longer rests on a count alone",
-          "vmemWriteNeedsExpWaitcnt" in rd
-          and "None names `expcnt`" in rd, "")
+    check("the README says expcnt has a spec now",
+          "`expcnt` has a spec now" in rd, "")
+    check("and that it is no longer an open entry",
+          "A model of `expcnt`, for the assembly" not in rd, "")
+    check("and says which hazard it is, against P0-5's",
+          "different** hazard" in rd or "a different hazard" in rd, "")
 
 
 def test_a_release_is_gated() -> None:
@@ -3717,6 +3805,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_the_other_expcnt_hazard_is_decided()
     test_a_real_gds_kernel_gets_a_verdict()
     test_a_compiled_float_broadcast_is_not_a_fault()
     test_the_flat_reading_is_strict_and_said_so()

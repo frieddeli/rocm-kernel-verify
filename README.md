@@ -514,9 +514,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.30. Nine specs, eleven worked examples, three wait-counter
+Version 0.31. Ten specs, eleven worked examples, three wait-counter
 families, a host capture through ten entry points, and
-one hundred and fifty-nine theorems in the Lean kernel.
+one hundred and sixty-eight theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -946,45 +946,46 @@ fault to undecided, and undecided is not a pass.
 `examples/lane-conflict/lane_int` keeps the other side honest, with a
 `[64 x i32]` buffer whose conflict is still a fault.
 
+**`expcnt` has a spec now, and it found a real fault.** The roadmap asked
+for a model of `expcnt`, and the honest blocker was that no compiled kernel
+here emitted such a wait, so a model had nothing to check itself against.
+Both halves are answered.
+
+A GDS kernel emits them. Every one names `vmcnt` and `lgkmcnt` too, never
+`expcnt` alone, so P0-5 reads a real GDS kernel with no refusal and decides
+it. What `expcnt` guards is a **different** hazard from the one P0-5 asks
+about: P0-5 asks whether a register is read before the load that fills it
+has landed, and `expcnt` asks whether a register is written while an export
+or GDS operation still has to read it. So it is a spec of its own, P0-10.
+
+| Kernel | P0-10 |
+|---|---|
+| `gds_waits.s`, `gds_gws_kernel` | `PASS` |
+| `gds_overwrite.s`, `gds_gws_kernel` | `FAIL` |
+| `gds_waits.s`, `gds_asm_kernel` | `FAIL` |
+
+The first is the compiler's own kernel: it waits on `expcnt(0)` before each
+reuse, twice. The second is the same assembly with one wait weakened by
+hand. **The third is unmodified compiler output**, and it fails for a
+reason worth knowing: the kernel writes GDS through inline assembly, LLVM
+models inline assembly as one opaque instruction, so it never scored
+`EXP_CNT` and never inserted a wait. The next instruction overwrites the
+address register. The `"memory"` clobber orders the assembly against
+memory, not against register reuse.
+
+Deciding this needs to know which register each instruction writes, and
+that is where a guess would report a fault that is not one — or worse, miss
+one. So the allow-list is by exact mnemonic, never by prefix: a prefix
+cannot tell `v_add_u32`, which writes one register, from `v_add_co_u32`,
+which writes a carry register too. Anything not on the list is refused.
+`examples/splitk-gfx12` is refused because it uses `v_dual_mov_b32`, the
+gfx11 form that writes two. That is the spec working.
+
+Nine theorems, all hand-written, 168 in all. See `docs/specs.md`.
+
 Not done, in order:
 
-1. A model of `expcnt`, for the assembly that can have one. P0-5 models
-   `vmcnt` and `lgkmcnt` on gfx9, the gfx10 store counter, and all four of
-   gfx12's. The remaining counter orders a write's data register against
-   reuse, which is not the hazard P0-5 asks about. A wait naming `expcnt`
-   **alone** is refused, and the kernel gets no verdict.
-
-   **The gap is now bounded, and the bound was measured.** Four paths
-   reach `EXP_CNT` in LLVM: a buffer or image store, an export, a GDS
-   operation, and `LDSDIR`. The store path is guarded by
-   `vmemWriteNeedsExpWaitcnt()`, which is
-   `getGeneration() < SEA_ISLANDS` — false for gfx9, gfx10, gfx11 and
-   gfx12 alike — and a plain `global_store_dword` is a `FLAT` instruction
-   that never reaches it anyway. Exports and `LDSDIR` are graphics.
-
-   That leaves GDS, and **a GDS kernel was compiled to see what it does.**
-   The GWS builtins are GDS operations the compiler tracks, and it does
-   insert `expcnt` waits for them:
-
-   ```
-   s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
-   ds_gws_init v0 gds
-   ```
-
-   Every such wait names `vmcnt` and `lgkmcnt` too. **None names `expcnt`
-   alone**, which is the only shape the tool refuses. So the tool reads a
-   real GDS kernel with no refusal at all and gives it a verdict —
-   `tests/fixtures/gds_waits.s` is that kernel, and P0-5 passes it.
-   Measured on gfx906, gfx1030 and gfx1100; gfx12 has no GWS feature, so
-   it cannot produce one this way.
-
-   What is left unmodelled is therefore not a wait the tool cannot read.
-   It is the hazard `expcnt` guards — a write to a register that a GDS
-   operation or export must still read — which is a write-after-read
-   question rather than the read-after-write one P0-5 asks. Answering it
-   would be a spec of its own, and it would need assembly where the
-   compiler got it wrong to be worth checking. See `docs/specs.md`.
-2. A verdict on a graph's **host callback** nodes, which cannot have one.
+1. A verdict on a graph's **host callback** nodes, which cannot have one.
    A graph's kernel nodes are tied to the runs that use them: a node
    records its graph, `hipGraphInstantiate` ties an executable graph to the
    graph it came from, and `hipGraphLaunch` records which executable graph
@@ -1028,7 +1029,7 @@ Not done, in order:
    that joins to `run 2 time(s)`, with the node's grid and block intact and
    the kernel writing the same results with and without the library. That
    trace is kept as a fixture.
-3. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
+2. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
    gfx1200, and a target's family is decided from its prefix. That prefix
    rule is measured, not assumed: the same fence kernel compiled for twelve
    targets separates into exactly the three families the rule predicts.

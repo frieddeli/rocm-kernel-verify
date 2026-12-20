@@ -1448,3 +1448,32 @@ never give. Better to leave it precisely described than half proved.
    finding, not a failure.
 7. Kept the assembly as a fixture, with a test that fails if the refusal
    stops working or the waits change shape.
+
+## 0.31.0 — P0-10, and a fault the compiler left behind
+
+1. Measuring the expcnt wait (0.30.0) showed what was really missing. The
+   waits themselves are readable. What had no model was the hazard expcnt
+   guards, which is write-after-read, not the read-after-write P0-5 asks
+   about. So it is a spec of its own, not a patch to P0-5.
+2. Built it beside P0-5, not inside it, with its own small state. No
+   theorem about the other model changes meaning.
+3. Proved nine theorems by hand before trusting any verdict: a wait at zero
+   clears everything, a wait that does not name expcnt changes nothing, the
+   merge keeps the stricter count, and the verdict holds only when the
+   fixpoint settled.
+4. Probed the model on seven hand-built cases before writing a frontend,
+   including a branch where one arm waits and the other does not. All seven
+   behaved as designed.
+5. Faced the real design question: deciding this needs to know which
+   register each instruction writes. A prefix rule cannot tell v_add_u32
+   from v_add_co_u32, and a missed write is a missed hazard, which is a
+   wrong PASS. So the allow-list is by exact mnemonic, and everything else
+   is refused.
+6. Checked the refusal does real work: examples/splitk-gfx12 is refused
+   because it uses v_dual_mov_b32, which writes two registers.
+7. Validated three ways. The compiler's own kernel passes. A hand-weakened
+   copy fails. And the inline-assembly kernel -- unmodified compiler output
+   -- fails, because LLVM cannot see a GDS operation inside inline assembly
+   and so never inserted the wait.
+8. The third case is what the roadmap said this needed: assembly where the
+   compiler got it wrong. It was already in the file.

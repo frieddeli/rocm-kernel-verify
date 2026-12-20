@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.31.0 — 2026-12-21
+
+### Added
+**P0-10: no register is overwritten while an export or GDS operation still
+has to read it.** A tenth spec, and the one the roadmap asked for under
+`expcnt`.
+
+`expcnt` guards a different hazard from the one P0-5 asks about. P0-5 asks
+whether a register is read before the load that fills it has landed:
+read-after-write. This asks whether a register is written while something
+still has to read it: write-after-read. AMD's ISA guide says `EXP_CNT`
+reports when the data has been read out of the register, "at which time it
+is safe to overwrite the contents of that VGPR".
+
+Three kernels decide it:
+
+| Kernel | P0-10 |
+|---|---|
+| `gds_waits.s`, `gds_gws_kernel` | `PASS` |
+| `gds_overwrite.s`, `gds_gws_kernel` | `FAIL` |
+| `gds_waits.s`, `gds_asm_kernel` | `FAIL` |
+
+The first is the compiler's own GWS kernel: it waits on `expcnt(0)` before
+each reuse, twice. The second is the same assembly with one wait weakened
+by hand, so the spec is checked for catching the hazard and not merely for
+agreeing with the compiler.
+
+**The third is unmodified compiler output, and it fails.** The kernel
+writes GDS through inline assembly. LLVM models inline assembly as one
+opaque instruction, so it never scored `EXP_CNT` and never inserted a wait;
+the next instruction overwrites the address register. The `"memory"`
+clobber orders the assembly against memory, not against register reuse.
+That is the assembly the roadmap said a model of `expcnt` would need to
+check itself against.
+
+Nine new hand-written theorems, 168 in all, no axiom beyond Lean's own.
+
+### Changed
+The allow-list for which register an instruction writes is by **exact
+mnemonic**, never by prefix. A prefix cannot tell `v_add_u32`, which writes
+one register, from `v_add_co_u32`, which writes a carry register too, nor
+`v_mov_b32` from `v_dual_mov_b32`, the gfx11 form that writes two. Missing
+a write means missing a hazard, and that is a wrong PASS. Anything not on
+the list is refused: `examples/splitk-gfx12` is refused because it uses
+`v_dual_mov_b32`.
+
+New command: `rkv.py expcnt --isa <file> --kernel <name>`.
+
 ## 0.30.0 — 2026-12-21
 
 ### Changed

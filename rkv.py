@@ -45,22 +45,30 @@ import slicing as slicer  # noqa: E402
 
 LEAN_DIR = ROOT / "lean"
 BUILD_DIR = LEAN_DIR / ".build"
-MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
-           "RKV/Spec/Bounds.lean", "RKV/Spec/Barrier.lean",
-           "RKV/Spec/Race.lean", "RKV/Spec/Family.lean",
+# Build order is import order: a module is compiled after everything it
+# imports. `RKV/Spec/Expcnt.lean` imports `RKV.Wir`, so it comes after it.
+MODULES = ["RKV/Ops.lean",
+           "RKV/Kir.lean",
+           "RKV/Spec/Coverage.lean",
+           "RKV/Spec/Bounds.lean",
+           "RKV/Spec/Barrier.lean",
+           "RKV/Spec/Race.lean",
+           "RKV/Spec/Family.lean",
            "RKV/Spec/Range.lean",
            "RKV/Spec/Linear.lean",
-    "RKV/Spec/Copy.lean",
-    "RKV/Examples/RangeFits.lean",
-    "RKV/Examples/GuardFits.lean",
-    "RKV/Examples/ChainFits.lean",
-    "RKV/Examples/ArgFits.lean",
-    "RKV/Examples/FillOk.lean",
-    "RKV/Examples/RangeOfLaunches.lean",
-    "RKV/Examples/LoopCarried.lean",
-    "RKV/Examples/LaneFloat.lean",
+           "RKV/Spec/Copy.lean",
+           "RKV/Examples/RangeFits.lean",
+           "RKV/Examples/GuardFits.lean",
+           "RKV/Examples/ChainFits.lean",
+           "RKV/Examples/ArgFits.lean",
+           "RKV/Examples/FillOk.lean",
+           "RKV/Examples/RangeOfLaunches.lean",
+           "RKV/Examples/LoopCarried.lean",
+           "RKV/Examples/LaneFloat.lean",
            "RKV/Wir.lean",
-           "RKV/Spec/Waitcnt.lean", "RKV/WirProofs.lean"]
+           "RKV/Spec/Expcnt.lean",
+           "RKV/Spec/Waitcnt.lean",
+           "RKV/WirProofs.lean"]
 
 # Theorems proved by hand, in the Lean kernel. They must depend on nothing
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
@@ -243,12 +251,21 @@ CLASS_A = [
     "RKV.sideFits_pos",
     "RKV.copyFits_sound",
     "RKV.copiesFit_sound",
+    "RKV.eWait_zero",
+    "RKV.ePending_after_zero",
+    "RKV.eWait_none",
+    "RKV.eMerge_le",
+    "RKV.eBump_le_cap",
+    "RKV.eMerge_pending",
+    "RKV.ePending_init",
+    "RKV.noEarlyOverwrite_settled",
+    "RKV.noEarlyOverwrite_clean",
     # CLASS_A ends here. The suite patches this list to prove the audit can
     # fail, and anchors on this line: a name would move whenever a theorem
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.30.0"
+VERSION = "0.31.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -393,6 +410,8 @@ SPEC_TITLE = {
     "p0_7": "P0-7 in bounds for every work item of each launch",
     "p0_8": "P0-8 in bounds for every launch in a range",
     "p0_9": "P0-9 every memory-copy node stays inside its buffers",
+    "p0_10": "P0-10 no register is overwritten while an export or GDS "
+               "operation still has to read it",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -761,7 +780,8 @@ def cmd_audit(args) -> int:
         print(f"{ERROR}: the Lean library did not build", file=sys.stderr)
         return 1
     lines = ["import RKV.WirProofs", "import RKV.Spec.Range",
-             "import RKV.Spec.Linear", "import RKV.Spec.Copy"]
+             "import RKV.Spec.Linear", "import RKV.Spec.Copy",
+             "import RKV.Spec.Expcnt"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1034,6 +1054,120 @@ def cmd_capture(args) -> int:
     return 0
 
 
+def cmd_expcnt(args: argparse.Namespace) -> int:
+    """P0-10: no register is overwritten while an export or GDS operation
+    still has to read it.
+
+    This is the hazard `expcnt` guards, and it is not the one P0-5 asks
+    about. P0-5 asks whether a register is read before the load filling it
+    has landed. This asks whether a register is written while something
+    still has to read it.
+
+    Deciding it needs to know which register each instruction writes, and a
+    guess there reports a fault that is not one. So the frontend refuses
+    every instruction whose write set it cannot name exactly, and a kernel
+    with one refusal gets no verdict.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    sys.path.insert(0, str(root / "frontend"))
+    import expcnt as efront                       # noqa: E402
+
+    text = pathlib.Path(args.isa).read_text()
+    try:
+        w = efront.ewir_from_text(text, args.kernel)
+    except Exception as e:
+        print(f"{UNDECIDED}: {e}")
+        return 0
+
+    if w["refusals"]:
+        print(f"{UNDECIDED}: the frontend refused "
+              f"{len(w['refusals'])} instruction(s)")
+        for r in w["refusals"][:5]:
+            print(f"  - {r['reason']}")
+            print(f"    at: {r['where'].strip()}")
+        print("  A guess at which register an instruction writes reports a "
+              "fault")
+        print("  that is not one, so this spec refuses rather than guess.")
+        return 0
+
+    def steps_of(b):
+        out = []
+        for st in b["steps"]:
+            if st["k"] == "source":
+                out.append(".source #[%s] %d"
+                           % (", ".join(str(u) for u in st["uses"]),
+                              st["site"]))
+            elif st["k"] == "write":
+                out.append(".write #[%s] %d"
+                           % (", ".join(str(d) for d in st["defs"]),
+                              st["site"]))
+            else:
+                n = ("none" if st["n"] is None else f"(some {st['n']})")
+                out.append(f".ewait {n} {st['site']}")
+        return out
+
+    blocks = []
+    for b in w["blocks"]:
+        blocks.append(
+            "{ steps := #[%s], succs := #[%s], preds := #[%s] }"
+            % (", ".join(steps_of(b)),
+               ", ".join(str(x) for x in b["succs"]),
+               ", ".join(str(x) for x in b["preds"])))
+
+    mod = ["import RKV.Spec.Expcnt", "open RKV", "",
+           "def rkvEwir : EWir :=",
+           "  { nregs := %d, entry := %d," % (w["nregs"], w["entry"]),
+           "    sites := #[%s],"
+           % ", ".join(json.dumps(x) for x in w["sites"]),
+           "    regs := #[%s],"
+           % ", ".join(json.dumps(x) for x in w["regs"]),
+           "    blocks := #[%s] }"
+           % ",\n              ".join(blocks), "",
+           "-- The verdict, and what it rests on.",
+           f"#eval noEarlyOverwrite rkvEwir {args.fuel}",
+           f"#eval expBriefOf (expcntSafe? rkvEwir {args.fuel})",
+           "#eval writeCount rkvEwir", ""]
+
+    with tempfile.TemporaryDirectory() as td:
+        gen = pathlib.Path(td) / "Expcnt.lean"
+        gen.write_text("\n".join(mod))
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(BUILD_DIR)
+        out = subprocess.run(["lean", str(gen)], cwd=root / "lean",
+                             capture_output=True, text=True, env=env)
+    if out.returncode != 0:
+        print(f"{ERROR}: Lean did not accept the contract")
+        print(out.stdout[-900:] or out.stderr[-900:])
+        return 1
+
+    vals = [l.strip() for l in out.stdout.splitlines() if l.strip()]
+    if len(vals) < 3:
+        print(f"{ERROR}: Lean printed {len(vals)} value(s), expected 3")
+        print(out.stdout[-500:])
+        return 1
+    ok, brief, nwrites = vals[0], vals[1], vals[2]
+
+    print(f"kernel   : {args.kernel}")
+    print(f"spec     : P0-10 no register is overwritten while an export or "
+          f"GDS operation still has to read it")
+    print(f"writes   : {nwrites}")
+    if ok == "true":
+        if nwrites == "0":
+            print(f"{UNDECIDED}: the kernel writes no register this spec "
+                  f"tracks")
+            print("  A spec that checked nothing would satisfy its own "
+                  "theorem, so")
+            print("  a kernel with no write to check gets no verdict.")
+            return 0
+        print(f"{PASS}: P0-10, over {nwrites} write(s)")
+        print("  - trust base: native_decide, plus "
+              "RKV.noEarlyOverwrite_settled")
+        return 0
+    print(f"{FAIL}: P0-10")
+    print(f"  {brief.strip(chr(34))}")
+    return 1
+
+
 def cmd_copies(args: argparse.Namespace) -> int:
     """P0-9: a graph's memory-copy nodes stay inside their buffers.
 
@@ -1296,6 +1430,15 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--trace", required=True,
                     help="a trace from the capture library")
     cp.set_defaults(func=cmd_copies)
+
+    ec = sub.add_parser("expcnt",
+                        help="P0-10: nothing is overwritten while an export "
+                             "or GDS operation still has to read it")
+    ec.add_argument("--isa", required=True, help="an assembly file")
+    ec.add_argument("--kernel", required=True, help="the kernel's name")
+    ec.add_argument("--fuel", type=int, default=200,
+                    help="fixpoint rounds before refusing (default 200)")
+    ec.set_defaults(func=cmd_expcnt)
 
     r = sub.add_parser("release",
                        help="refuse a release the tree is not ready for")

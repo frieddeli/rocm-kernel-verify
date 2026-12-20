@@ -1047,6 +1047,97 @@ no AMD counterpart at all. P0-4 is new.
 | P1-1 TMEM reuse | none | there is no TMEM |
 | P1-3 async-proxy fences | none | there is no async proxy |
 
+## P0-10: no register is overwritten while an export or GDS operation still has to read it
+
+This is the hazard `expcnt` guards, and it is **not** the one P0-5 asks
+about. P0-5 asks whether a register is read before the load that fills it
+has landed: read-after-write. This asks whether a register is written while
+something still has to read it: write-after-read.
+
+AMD's ISA guide puts it plainly. `EXP_CNT` counts exports and GDS
+operations, and it says when the data has been read out of the register,
+"at which time it is safe to overwrite the contents of that VGPR".
+
+### The contract
+
+| Step | What it means |
+|---|---|
+| `source uses` | An export or GDS operation. It will read `uses` some time after it is issued, and raises `expcnt` until it has. |
+| `write defs` | An instruction that writes `defs`. |
+| `ewait (some n)` | `s_waitcnt expcnt(n)`: every operation at or behind `n` has read its registers. |
+| `ewait none` | A wait that does not name `expcnt`. It changes nothing here. |
+
+Per register, the state holds how many `expcnt` operations were issued after
+the one that must still read it, or `clear`. Two paths merge with `min`,
+which keeps the stricter count: a wait on one arm of a branch does not
+excuse the other. `eMerge_pending` is that property, proved.
+
+### What it refuses, and why that is the whole design
+
+Deciding this needs to know which register each instruction **writes**. A
+guess there reports a fault that is not one, and a *missed* write is worse:
+it is a missed hazard, which is a wrong PASS.
+
+So the allow-list is by **exact mnemonic**, never by prefix. A prefix rule
+cannot tell `v_add_u32`, which writes one register, from `v_add_co_u32`,
+which writes a carry register too. Nor `v_mov_b32` from `v_dual_mov_b32`,
+the gfx11 VOPD form that writes two. Every entry on the list has one
+destination, at operand 0, checked against the operand form it takes.
+Anything else is refused, and the kernel gets no P0-10 verdict.
+
+`examples/splitk-gfx12` is refused for exactly this reason: it uses
+`v_dual_mov_b32`. That is the spec working, not failing.
+
+### Three kernels decide it
+
+| Kernel | Verdict |
+|---|---|
+| `gds_waits.s`, `gds_gws_kernel` | `PASS` |
+| `gds_overwrite.s`, `gds_gws_kernel` | `FAIL` |
+| `gds_waits.s`, `gds_asm_kernel` | `FAIL` |
+
+The first is the compiler's own GWS kernel. It waits on `expcnt(0)` before
+each reuse, twice, and passes.
+
+The second is the same assembly with one wait weakened by hand, to check
+that the spec catches the hazard rather than only agreeing with the
+compiler.
+
+**The third is unmodified compiler output, and it fails.** The kernel writes
+GDS through inline assembly:
+
+```cpp
+asm volatile("ds_write_b32 %0, %1 gds" :: "v"(0), "v"(v) : "memory");
+```
+
+```
+	v_mov_b32_e32 v1, 0
+	;;#ASMSTART
+	ds_write_b32 v1, v0 gds
+	;;#ASMEND
+	v_lshlrev_b32_e32 v1, 2, v0
+```
+
+The GDS write raises `expcnt` for `v1` and `v0`. The very next instruction
+overwrites `v1`, and no wait on `expcnt` appears anywhere in the kernel.
+
+LLVM did not insert one because it models inline assembly as a single
+opaque instruction: it never saw a GDS operation, so it never scored
+`EXP_CNT`. The `"memory"` clobber orders the assembly against memory, not
+against register reuse. An assembly author who hides a GDS operation this
+way has to write the wait themselves, and this one did not.
+
+That is the assembly the roadmap said a model of `expcnt` would need to
+check itself against. It is here, and it came from the compiler.
+
+### What it does not cover
+
+`m0` is not tracked. A GWS operation reads the resource id from `m0`, and
+`m0` is not a register this frontend names. `expcnt` guards the data
+registers an export or GDS operation reads out, which are VGPRs, so this
+does not hide the hazard the spec is about. It is stated rather than
+implied.
+
 ## P0-9: every memory-copy node stays inside its buffers
 
 A graph node need not be a kernel. It may be a memory copy, and a copy that
