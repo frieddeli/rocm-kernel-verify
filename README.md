@@ -513,12 +513,403 @@ the right finding.
 
 Version 0.24. Eight specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and
-one hundred and fifty-five theorems in the Lean kernel. Every spec on the
-roadmap is built,
-a case file may ask about a declared set of launches or a range of them,
-and P0-6
-decides a lane write conflict for every stored value the frontend can
-translate.
+one hundred and fifty-five theorems in the Lean kernel.
+
+Every spec on the roadmap is built. A case file may ask about a declared
+set of launches or about a range of them. P0-6 decides a lane write
+conflict for every stored value the frontend can translate. And P0-7
+proves the split-K kernel in bounds: 40 blocks, 558 registers, two
+software-pipelined loops and an LDS double buffer, with every access
+inside a buffer for every work item the launch admits.
+
+Done, and how it was reached:
+
+A **range**, such as every `n` from 1 to 100000, needs a bound that
+moves with `n`, because over a range the address and the buffer both
+do. `RKV.Spec.Linear` bounds a register by a linear form in the
+launch's scalar arguments, and proves the comparison sound for every
+argument value at once. That separates the example pair with `n` left
+as a variable:
+
+```
+accessFits (4n - 4) 4 (4n)  =  true     -- fill_ok,  i < n
+accessFits (4n)     4 (4n)  =  false    -- fill_bug, i <= n
+```
+
+The reasoning that reaches those bounds is proved too. A guard
+against an argument gives `i ≤ n - 1`, the element size scales it to
+bytes, and the result is compared with the buffer:
+
+```
+guardedAccessFits 0 4 0 4 (4n)  =  true   -- i < n, 4-byte store
+guardedAccessFits 0 8 0 8 (4n)  =  false  -- 8-byte elements
+guardedAccessFits 0 4 4 4 (4n)  =  false  -- one element of slack
+```
+
+`guardedAccessFits_sound` concludes that the store stays in the
+buffer, with `n`, the register file and the index all left as
+variables. That is the claim a range needs.
+
+**P0-8 asks this of a real kernel.** A case file declares a `range`
+beside its family's `values`, and the tool answers in one statement:
+
+```
+$ rkv.py check --case examples/family/fill_ok.case.json
+  p0_8  PASS      P0-8 in bounds for every launch in a range
+        - covered every launch with n in 1 .. 100000, as one statement
+
+$ rkv.py check --case examples/family/fill_bug.case.json
+  p0_8  UNDECIDED P0-8 in bounds for every launch in a range
+        - asked about every launch with n in 1 .. 100000; no launch
+          is covered
+```
+
+Nothing grows with the range's size: `[1, 100000]` costs what
+`[1, 10]` costs. `docs/specs.md` has the full section, including the
+four things it declines.
+
+Five of the other seven verdicts are for the launches named in the
+case file, never for all of them. P0-5 and P0-8 are the exceptions:
+P0-5 holds for every input, and P0-8 for every launch in its range.
+
+A **launch family** narrows this without closing it: a case file may name
+a set of launches, and the verdict then covers every member of that set.
+That is bounded enumeration, not quantification, and the report says so
+in those words. See "Launch families" in `docs/specs.md`.
+
+A probe tested the obvious way to close it, and the result is why this
+entry still stands. Interval analysis over the KIR needs no per-kernel
+reasoning and answers the range question in one pass, and it does bound
+sixteen of the split-K kernel's eighteen accesses. It still cannot be
+used, because on that kernel it is wrong in the one direction that
+matters:
+
+| | Highest byte reached | 131072-byte buffer |
+|---|---|---|
+| What the kernel does | 130292 | fits |
+| What intervals conclude | 131840 | 768 bytes over |
+
+The entry has two halves, and the probe in `docs/probes/` now separates
+them.
+
+**A concrete launch is solved.** The probe first read split-K's stores as
+reaching byte 131840 of a 131072-byte buffer, and that was published as a
+limit of non-relational analysis. It was not. `splitk.hip` guards its
+edge stores with `if (r < M && c < N)`, and the probe ignored branches.
+Respect the guard and the same interval analysis bounds all sixteen
+stores at 131072 of 131072: in bounds. It stays sound, since the kernel
+really reaches 130292, so the slack is now inside the buffer. On the
+`family` pair it is exact, separating a correct `i < n` from a buggy
+`i <= n` at 256 against 260 bytes.
+
+**A range of launches is now solved too.** This entry recorded that
+intervals answer 262144 for either kernel over any `n` from 1 to
+100000, because the buffer is `n` elements and the bound moves with
+it. That is a limit of intervals, not of the question.
+`RKV.Spec.Linear` bounds a register by a linear form in the launch's
+arguments instead, so the bound and the buffer move together and can
+be compared. P0-8 reads one off the kernel and separates the pair:
+`fill_ok` PASSes for every `n` in 1 .. 100000, and `fill_bug` does
+not, and the verdict turns on one term: `i < n` bounds the index at
+`n - 1`, so the store reaches `4n` and the `4n` buffer holds it;
+`i <= n` bounds it at `n`, so the store reaches `4n + 4` and it does
+not. The tool's own output for both is shown above.
+
+**The two matrix loads now bound.** They are loop-carried: the
+counter enters its block from two places at once, from outside with
+its starting value and from the block's own back edge with whatever
+the last pass produced.
+
+Two things were wrong, both in the checker. It read every phi arm in
+the block's own environment, whichever edge the arm arrived on; and a
+block's environment has to cover the pass that leaves the loop, so a
+counter that grows was unbounded by construction. The back arm is
+`counter + 256` against a claim for `counter`, and widening the claim
+widens the arm with it, so no certificate could satisfy the check
+however it was written. Then, once each edge had its own environment,
+the guard still bounded only the register its comparison names, while
+the value the edge really carries is computed from that register.
+
+`edgeEnv` names what each edge delivers and `checkPhiAt` reads each
+arm through it. `reDerive` reads the block's steps again under the
+edge's refinement, met with the claim already there, so an edge can
+only narrow what the block claims. `reReadable` is the side condition
+that makes re-reading sound: no later step may overwrite what an
+earlier one read or wrote, and no step may read the register it
+writes. Static single assignment makes all three true, and the check
+asks rather than assuming.
+
+On a loop with the counter running 0, 256, ... while
+`counter < 1792`:
+
+| | claim |
+|---|---|
+| the block, which must cover the pass that leaves | counter 2047, next 2303 |
+| the back edge, which carries the guard | counter 1791, next 2047 |
+
+The address takes `counter >>> 5` times four bytes, which is 252, and
+`checkKernelAt` says the load is inside a 256-byte buffer. Four bytes
+short it is refused, and without the guard it is refused, so the bound
+is one the kernel earned. `lean/RKV/Examples/LoopCarried.lean`
+evaluates all of it.
+
+Three supporting pieces are proved alongside: a right shift by a
+pinned amount divides the bound (`ivLshr_sound`), a bitwise or of two
+`k`-bit values stays under `2 ^ k` (`ivOr_sound`), and a limit held in
+a register needs only an upper bound rather than an exact one
+(`guard_bound_le`). The first two turn a counter of 2047 into an
+address of 252; the third is what lets split-K's `smin K _` serve as a
+limit at all.
+
+**The last access needed an alignment, and now has one.** One LDS
+read was bounded at 8196 bytes of an 8192-byte tile. Its address is
+`(lx >>> 2 &&& 252) <<< 7 ||| 384`, and no interval could sharpen it:
+with `a <= 8064` and nothing else known, `8063 ||| 384` is `8191`, so
+8191 was exact. The bound only improves if something rules 8063 out,
+and what rules it out is that `a` is a multiple of 128.
+
+`AlignEnv` carries that, one claim per register, beside `Env` as
+`BufEnv` is. `alignOf` says what a step's result is provably a
+multiple of and `ivRound` rounds the bound down to one. Two
+operations are read, and each is a theorem: a shift by `k` places
+leaves a multiple of `2 ^ k` whatever it shifts (`shl_mod`), and an
+or of two multiples is a multiple (`or_mod`). Everything else claims
+`2 ^ 0`, which every value satisfies. A claim counts only where the
+operation justifies it, a phi's only where every arm does, and a
+starting value's only where it holds before anything runs.
+
+`ivAnd` needed no environment for its share: when the second operand
+is one value it is a mask, and the bits it clears are bits the result
+cannot carry.
+
+| register | claim |
+|---|---|
+| `lx` | 255 |
+| `>>> 2` | 63 |
+| `&&& 252` | 60 |
+| `<<< 7` | 7680, a multiple of 128 |
+| `||| 384` | 8064, still a multiple of 128 |
+
+**P0-7 proves the split-K kernel in bounds**: every access it can
+perform, for every work item the launch admits. That is 40 blocks and
+558 registers, two software-pipelined loops and an LDS double buffer,
+and the case file asks for it.
+
+**The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
+the proof core: a transfer function per operation, each with the theorem
+that makes it sound against the KIR's own semantics, and each refusing
+the cases where its bound would not hold. One hundred and fifty-five
+hand-written theorems now pass the axiom audit, up from twelve.
+
+The refusals are the substance, since an under-approximation is the one
+error this tool must never make. A 32-bit add whose sum reaches 2^32 is
+refused, because it really wraps to zero and no interval over the
+naturals holds a value below its own operands. A `gep` whose index
+reaches its sign bit is refused, because `sx` reads such an index as a
+value near 2^64. Both cases are paired in the suite with the evaluation
+that shows the refusal is needed rather than cautious.
+
+Soundness is enforced by Lean, not by the tests: weakening `ivAdd` to
+accept a wrapping sum makes the module fail to build, because the
+theorem is stated against `evalBin` itself.
+
+Above the per-operation lemmas the structure reaches the whole kernel.
+`transfer_sound` says the claim for any operation contains whatever
+`evalOp` really produces, including the operations the transfer
+function does not model, which claim nothing. `checkStep_sound` is the
+induction's step case. `block_full` folds that over a block,
+`runBlock_full` adds the phis and the terminator, `runFuel_full` runs
+the induction across blocks, and `rangeSound` is the result:
+
+    checkInit k e b = true →
+    checkKernel k sb e b sizes = true →
+    ∀ c, c.within sb → ∀ fuel evs,
+      run k c fuel = .ok evs →
+      ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok ()
+
+A kernel whose certificate checks performs no access outside its
+buffers, **for every work item the launch admits**. That is the
+quantifier this entry asked for. It is one theorem, not one per input,
+and it carries no compiler axiom.
+
+Three details decide whether that statement means anything.
+
+It is quantified over the work items of a launch, not over every
+context the type allows. A kernel indexed by `lx` has no bound at all
+if `lx` may be any 32-bit number, so the analysis carries one bound per
+symbol and `Ctx.within` names the launch. `Ctx.within_default` proves
+every context satisfies the default bounds, since `evalOp` truncates to
+32 bits, so the default claims nothing it has not earned.
+
+The access check needs a buffer tag as well as an interval, because an
+interval bounds an offset and says nothing about which buffer it
+reaches, while an access is in bounds only relative to one buffer's
+size. `BufEnv` carries the tag, and `checkAccess_sound` is stated
+against `checkEvent` from the bounds spec rather than a second
+definition that might differ from it.
+
+A buffer claim means "where this register points when it points at
+all". Every register starts as a plain integer and only later becomes a
+pointer, so demanding exact equality at every state would make any such
+claim false before its first assignment, and no certificate could be
+written. Allowing the integer costs nothing, because `runStep` refuses
+an access through one before pushing any event.
+
+The fold is stated against the `Array.foldlM` that `runBlock` actually
+performs, not a list function defined nearby, which took a bridge
+lemma. Without it the result would have been about this file's own code
+rather than the tool's.
+
+**A verdict that verifies nothing would satisfy the theorem.** A
+`checkKernel` that answered `false` always makes `rangeSound` true and
+useless. `lean/RKV/Examples/RangeFits.lean` is the evidence against
+that reading: a worked kernel, launch and certificate that check, with
+four variants that do not. Those are evaluations by `native_decide`,
+Class B, and none is counted among the hand-written theorems.
+
+**The guard is read too.** A single certificate cannot say "and here
+`r` is below `M`", so `rangeSoundAt` gives each block its own
+environment and applies the guard on the edge out of the branch that
+proves it. A kernel that stays in bounds only because it checks its own
+index now gets a verdict instead of a refusal.
+
+Refining on the edge, rather than inside the block, is what avoids
+computing dominance: a block reached from two predecessors gets
+whatever both edges deliver, and the check demands that each edge's
+outgoing claim fit the successor's incoming claim.
+
+Reading a guard back out of a branch took three links, and each is a
+fact about one execution rather than an assumption.
+`runStepList_untouched` says nothing between the comparison and the
+branch wrote either register. `provesGuard_sound` says the flag the
+branch tests really is that comparison's result, and the operand really
+is what was compared. `guard_bound` says a true flag bounds the
+register, which needs both width conditions: the value must already fit
+the comparison's width, or `zx` would compare something other than what
+the certificate bounds, and so must the limit.
+
+The register file's size had to be carried as well. A read past the end
+of the file comes back as the default, so a guard about a register
+outside it would be a claim about a zero nothing wrote. Nothing ever
+changes the size, which `writeBack_size` and `runStep_size` establish.
+
+`lean/RKV/Examples/GuardFits.lean` is the evidence that the refinement
+does any work: a kernel whose 256 work items write a 256-byte buffer
+only because it tests `lx < 64`. The certificate checks; the same
+certificate with no guard claimed is refused, and so is one naming the
+wrong register.
+
+**The guard a real kernel writes is a conjunction**, and that does not
+survive compilation as two branches. `if (r < M && c < N)` becomes two
+comparisons combined by a `sel` feeding one branch, so the register the
+branch reads is neither comparison's result, and reading only that
+register would bound nothing.
+
+`forcedNz` walks the block backwards from the branch's register and
+collects what a non-zero flag forces to be non-zero. Backwards is the
+order in which each fact becomes available, because a `sel` is written
+after the comparisons it combines. `growForced_sound` carries the
+argument: a `sel` whose false arm is zero is non-zero only when its
+condition and its true arm are both non-zero, and the `leaves`
+conditions keep each fact true at the branch rather than only where it
+was learned.
+
+`lean/RKV/Examples/ChainFits.lean` is the worked case: `lx < 64 &&
+ly < 4` as the compiler leaves it. Both comparisons are read. Dropping
+either guard is refused, and so is a guard whose flag the branch does
+not force.
+
+A guard records whether the kernel compared **signed**, and signed is
+the default: clang emits `icmp slt` for a plain `int` index, and across
+this repository's examples the IR holds 44 `slt` and no `ult`. An
+unsigned-only guard would never have fired on a real kernel.
+
+**The limit is a register, not a literal.** A kernel guards its indices
+against its own arguments, so `if (i < n)` compares a register against
+a register, and every `icmp slt` in this repository's examples does. A
+guard may name that register, and the certificate must pin it to
+exactly one value; otherwise the comparison would be against whatever
+it happened to hold. `lean/RKV/Examples/ArgFits.lean` is the worked
+case, with the unpinned register beside it, refused.
+
+**It runs on a kernel this repository compiled.**
+`examples/family/fill_ok.hip` is two lines of HIP. Clang turns the
+index into a shift, an add, a signed compare against the argument `n`,
+a sign extension and a `getelementptr`, which is why `transfer` covers
+a subtraction, a bitwise and, or, a left shift, a right shift, the four
+minimum and maximum operations and the three casts, each with its
+soundness theorem. `lean/RKV/Examples/FillOk.lean` carries the
+frontend's own KIR for that file, register numbering and all, and
+`checkKernelAt` accepts its certificate: every access the kernel can
+perform, for every work item two blocks of 64 admit, is inside `out`.
+
+`frontend/range_cert.py` builds that certificate from the KIR and the
+launch. **Lean alone decides whether it holds.** The emitter only
+proposes, so a mistake in it cannot become a wrong PASS: a proposal
+Lean rejects reads as the analysis declining to answer. A `false` from
+P0-7 is never a counterexample. Finding a real out-of-bounds access is
+P0-1's job, which runs the kernel.
+
+The same kernel with `i <= n` instead of `i < n` compiles to `icmp
+sgt` with the branch inverted, which this checker does not read as a
+guard, so P0-7 refuses rather than answering. That refusal is the
+discipline, not a gap: the off-by-one is P0-1's to find.
+
+**`rkv.py check` can run it.** A case file asks for `p0_7` the way it
+asks for any other spec. The tool builds the certificate, writes it
+into the generated Lean, and reports a verdict. **A false is never a
+counterexample**: it says the analysis could not bound every access,
+so the verdict is UNDECIDED, and P0-1 is what returns a real one.
+
+**It covers every launch a case file declares.** A `family` block
+declares several, and each gets its own certificate, its own guards
+and its own kernel with that member's argument values. A member the
+analysis cannot bound declines the whole spec and names it, because a
+verdict over a declared set means every member of it.
+
+On the family pair that separates the two kernels exactly:
+
+| | P0-1 | P0-7 |
+|---|---|---|
+| `fill_ok`, `i < n` | PASS, 7 launches | PASS, 7 launches |
+| `fill_bug`, `i <= n` | FAIL at n=1 | UNDECIDED at n=1 |
+
+Both point at the same launch and the same store. `fill_bug` is
+bounded only at n=64 and n=128, the exact multiples of the block size
+where the index never reaches the limit and the bug is invisible.
+`docs/specs.md` has the full section.
+
+That is why both width conditions are stated against the sign bit
+rather than the width. A value at or above `2 ^ (w - 1)` is negative to
+a signed comparison: it would compare below the limit while being far
+above it. `guardOk` refuses such a range, and refuses such a limit, and
+both refusals are in the suite paired with the sound case.
+
+**What is still missing is a range of launches.** A certificate is
+built for one launch, so asking the `family` pair about any `n` from 1
+to 100000 is still out of reach: the buffer is `n` elements, so the
+bound and the thing it must be compared against move together. That is
+the relational argument this entry named first, and it is untouched.
+
+**The tool now says so itself.** Ask P0-7 about split-K and it reports
+
+    UNDECIDED  block 4, load: the offset is not bounded, which is what
+               a loop-carried address looks like
+
+rather than leaving the limitation to a document. It declines in the
+frontend, before writing any Lean, because the certificate it would
+otherwise emit is 40 blocks by 558 registers and Lean runs out of
+recursion depth on that literal before deciding anything.
+
+The walk settles on a kernel with a loop because a bound still rising
+after 25 passes over one block is given up on. That number is measured:
+at 3 passes the analysis gives up on 61% of its claims, at 25 on 3.7%,
+and past 25 nothing improves but the cost. The 836 claims left are the
+loop-carried addresses.
+
+The two accesses that did not bound at all were the loop-carried matrix
+loads, and the last one to bound was the LDS read above. All of them
+bound now: see `docs/probes/` for the probes and how to repeat them.
 
 Not done, in order:
 
@@ -529,393 +920,6 @@ Not done, in order:
    `nan` and for the two zeros. Demonstrating a fix needs newly compiled
    IR, and no machine here has a compiler.
 
-   A **range**, such as every `n` from 1 to 100000, needs a bound that
-   moves with `n`, because over a range the address and the buffer both
-   do. `RKV.Spec.Linear` bounds a register by a linear form in the
-   launch's scalar arguments, and proves the comparison sound for every
-   argument value at once. That separates the example pair with `n` left
-   as a variable:
-
-   ```
-   accessFits (4n - 4) 4 (4n)  =  true     -- fill_ok,  i < n
-   accessFits (4n)     4 (4n)  =  false    -- fill_bug, i <= n
-   ```
-
-   The reasoning that reaches those bounds is proved too. A guard
-   against an argument gives `i ≤ n - 1`, the element size scales it to
-   bytes, and the result is compared with the buffer:
-
-   ```
-   guardedAccessFits 0 4 0 4 (4n)  =  true   -- i < n, 4-byte store
-   guardedAccessFits 0 8 0 8 (4n)  =  false  -- 8-byte elements
-   guardedAccessFits 0 4 4 4 (4n)  =  false  -- one element of slack
-   ```
-
-   `guardedAccessFits_sound` concludes that the store stays in the
-   buffer, with `n`, the register file and the index all left as
-   variables. That is the claim a range needs.
-
-   **P0-8 asks this of a real kernel.** A case file declares a `range`
-   beside its family's `values`, and the tool answers in one statement:
-
-   ```
-   $ rkv.py check --case examples/family/fill_ok.case.json
-     p0_8  PASS      P0-8 in bounds for every launch in a range
-           - covered every launch with n in 1 .. 100000, as one statement
-
-   $ rkv.py check --case examples/family/fill_bug.case.json
-     p0_8  UNDECIDED P0-8 in bounds for every launch in a range
-           - asked about every launch with n in 1 .. 100000; no launch
-             is covered
-   ```
-
-   Nothing grows with the range's size: `[1, 100000]` costs what
-   `[1, 10]` costs. `docs/specs.md` has the full section, including the
-   four things it declines.
-
-   Five of the other seven verdicts are for the launches named in the
-   case file, never for all of them. P0-5 and P0-8 are the exceptions:
-   P0-5 holds for every input, and P0-8 for every launch in its range.
-
-   A **launch family** narrows this without closing it: a case file may name
-   a set of launches, and the verdict then covers every member of that set.
-   That is bounded enumeration, not quantification, and the report says so
-   in those words. See "Launch families" in `docs/specs.md`.
-
-   A probe tested the obvious way to close it, and the result is why this
-   entry still stands. Interval analysis over the KIR needs no per-kernel
-   reasoning and answers the range question in one pass, and it does bound
-   sixteen of the split-K kernel's eighteen accesses. It still cannot be
-   used, because on that kernel it is wrong in the one direction that
-   matters:
-
-   | | Highest byte reached | 131072-byte buffer |
-   |---|---|---|
-   | What the kernel does | 130292 | fits |
-   | What intervals conclude | 131840 | 768 bytes over |
-
-   The entry has two halves, and the probe in `docs/probes/` now separates
-   them.
-
-   **A concrete launch is solved.** The probe first read split-K's stores as
-   reaching byte 131840 of a 131072-byte buffer, and that was published as a
-   limit of non-relational analysis. It was not. `splitk.hip` guards its
-   edge stores with `if (r < M && c < N)`, and the probe ignored branches.
-   Respect the guard and the same interval analysis bounds all sixteen
-   stores at 131072 of 131072: in bounds. It stays sound, since the kernel
-   really reaches 130292, so the slack is now inside the buffer. On the
-   `family` pair it is exact, separating a correct `i < n` from a buggy
-   `i <= n` at 256 against 260 bytes.
-
-   **A range of launches is now solved too.** This entry recorded that
-   intervals answer 262144 for either kernel over any `n` from 1 to
-   100000, because the buffer is `n` elements and the bound moves with
-   it. That is a limit of intervals, not of the question.
-   `RKV.Spec.Linear` bounds a register by a linear form in the launch's
-   arguments instead, so the bound and the buffer move together and can
-   be compared. P0-8 reads one off the kernel and separates the pair:
-   `fill_ok` PASSes for every `n` in 1 .. 100000, and `fill_bug` does
-   not, and the verdict turns on one term: `i < n` bounds the index at
-   `n - 1`, so the store reaches `4n` and the `4n` buffer holds it;
-   `i <= n` bounds it at `n`, so the store reaches `4n + 4` and it does
-   not. The tool's own output for both is shown above.
-
-   **The two matrix loads now bound.** They are loop-carried: the
-   counter enters its block from two places at once, from outside with
-   its starting value and from the block's own back edge with whatever
-   the last pass produced.
-
-   Two things were wrong, both in the checker. It read every phi arm in
-   the block's own environment, whichever edge the arm arrived on; and a
-   block's environment has to cover the pass that leaves the loop, so a
-   counter that grows was unbounded by construction. The back arm is
-   `counter + 256` against a claim for `counter`, and widening the claim
-   widens the arm with it, so no certificate could satisfy the check
-   however it was written. Then, once each edge had its own environment,
-   the guard still bounded only the register its comparison names, while
-   the value the edge really carries is computed from that register.
-
-   `edgeEnv` names what each edge delivers and `checkPhiAt` reads each
-   arm through it. `reDerive` reads the block's steps again under the
-   edge's refinement, met with the claim already there, so an edge can
-   only narrow what the block claims. `reReadable` is the side condition
-   that makes re-reading sound: no later step may overwrite what an
-   earlier one read or wrote, and no step may read the register it
-   writes. Static single assignment makes all three true, and the check
-   asks rather than assuming.
-
-   On a loop with the counter running 0, 256, ... while
-   `counter < 1792`:
-
-   | | claim |
-   |---|---|
-   | the block, which must cover the pass that leaves | counter 2047, next 2303 |
-   | the back edge, which carries the guard | counter 1791, next 2047 |
-
-   The address takes `counter >>> 5` times four bytes, which is 252, and
-   `checkKernelAt` says the load is inside a 256-byte buffer. Four bytes
-   short it is refused, and without the guard it is refused, so the bound
-   is one the kernel earned. `lean/RKV/Examples/LoopCarried.lean`
-   evaluates all of it.
-
-   Three supporting pieces are proved alongside: a right shift by a
-   pinned amount divides the bound (`ivLshr_sound`), a bitwise or of two
-   `k`-bit values stays under `2 ^ k` (`ivOr_sound`), and a limit held in
-   a register needs only an upper bound rather than an exact one
-   (`guard_bound_le`). The first two turn a counter of 2047 into an
-   address of 252; the third is what lets split-K's `smin K _` serve as a
-   limit at all.
-
-   **The last access needed an alignment, and now has one.** One LDS
-   read was bounded at 8196 bytes of an 8192-byte tile. Its address is
-   `(lx >>> 2 &&& 252) <<< 7 ||| 384`, and no interval could sharpen it:
-   with `a <= 8064` and nothing else known, `8063 ||| 384` is `8191`, so
-   8191 was exact. The bound only improves if something rules 8063 out,
-   and what rules it out is that `a` is a multiple of 128.
-
-   `AlignEnv` carries that, one claim per register, beside `Env` as
-   `BufEnv` is. `alignOf` says what a step's result is provably a
-   multiple of and `ivRound` rounds the bound down to one. Two
-   operations are read, and each is a theorem: a shift by `k` places
-   leaves a multiple of `2 ^ k` whatever it shifts (`shl_mod`), and an
-   or of two multiples is a multiple (`or_mod`). Everything else claims
-   `2 ^ 0`, which every value satisfies. A claim counts only where the
-   operation justifies it, a phi's only where every arm does, and a
-   starting value's only where it holds before anything runs.
-
-   `ivAnd` needed no environment for its share: when the second operand
-   is one value it is a mask, and the bits it clears are bits the result
-   cannot carry.
-
-   | register | claim |
-   |---|---|
-   | `lx` | 255 |
-   | `>>> 2` | 63 |
-   | `&&& 252` | 60 |
-   | `<<< 7` | 7680, a multiple of 128 |
-   | `||| 384` | 8064, still a multiple of 128 |
-
-   **P0-7 proves the split-K kernel in bounds**: every access it can
-   perform, for every work item the launch admits. That is 40 blocks and
-   558 registers, two software-pipelined loops and an LDS double buffer,
-   and the case file asks for it.
-
-   **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
-   the proof core: a transfer function per operation, each with the theorem
-   that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. One hundred and fifty-five
-   hand-written theorems now pass the axiom audit, up from twelve.
-
-   The refusals are the substance, since an under-approximation is the one
-   error this tool must never make. A 32-bit add whose sum reaches 2^32 is
-   refused, because it really wraps to zero and no interval over the
-   naturals holds a value below its own operands. A `gep` whose index
-   reaches its sign bit is refused, because `sx` reads such an index as a
-   value near 2^64. Both cases are paired in the suite with the evaluation
-   that shows the refusal is needed rather than cautious.
-
-   Soundness is enforced by Lean, not by the tests: weakening `ivAdd` to
-   accept a wrapping sum makes the module fail to build, because the
-   theorem is stated against `evalBin` itself.
-
-   Above the per-operation lemmas the structure reaches the whole kernel.
-   `transfer_sound` says the claim for any operation contains whatever
-   `evalOp` really produces, including the operations the transfer
-   function does not model, which claim nothing. `checkStep_sound` is the
-   induction's step case. `block_full` folds that over a block,
-   `runBlock_full` adds the phis and the terminator, `runFuel_full` runs
-   the induction across blocks, and `rangeSound` is the result:
-
-       checkInit k e b = true →
-       checkKernel k sb e b sizes = true →
-       ∀ c, c.within sb → ∀ fuel evs,
-         run k c fuel = .ok evs →
-         ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok ()
-
-   A kernel whose certificate checks performs no access outside its
-   buffers, **for every work item the launch admits**. That is the
-   quantifier this entry asked for. It is one theorem, not one per input,
-   and it carries no compiler axiom.
-
-   Three details decide whether that statement means anything.
-
-   It is quantified over the work items of a launch, not over every
-   context the type allows. A kernel indexed by `lx` has no bound at all
-   if `lx` may be any 32-bit number, so the analysis carries one bound per
-   symbol and `Ctx.within` names the launch. `Ctx.within_default` proves
-   every context satisfies the default bounds, since `evalOp` truncates to
-   32 bits, so the default claims nothing it has not earned.
-
-   The access check needs a buffer tag as well as an interval, because an
-   interval bounds an offset and says nothing about which buffer it
-   reaches, while an access is in bounds only relative to one buffer's
-   size. `BufEnv` carries the tag, and `checkAccess_sound` is stated
-   against `checkEvent` from the bounds spec rather than a second
-   definition that might differ from it.
-
-   A buffer claim means "where this register points when it points at
-   all". Every register starts as a plain integer and only later becomes a
-   pointer, so demanding exact equality at every state would make any such
-   claim false before its first assignment, and no certificate could be
-   written. Allowing the integer costs nothing, because `runStep` refuses
-   an access through one before pushing any event.
-
-   The fold is stated against the `Array.foldlM` that `runBlock` actually
-   performs, not a list function defined nearby, which took a bridge
-   lemma. Without it the result would have been about this file's own code
-   rather than the tool's.
-
-   **A verdict that verifies nothing would satisfy the theorem.** A
-   `checkKernel` that answered `false` always makes `rangeSound` true and
-   useless. `lean/RKV/Examples/RangeFits.lean` is the evidence against
-   that reading: a worked kernel, launch and certificate that check, with
-   four variants that do not. Those are evaluations by `native_decide`,
-   Class B, and none is counted among the hand-written theorems.
-
-   **The guard is read too.** A single certificate cannot say "and here
-   `r` is below `M`", so `rangeSoundAt` gives each block its own
-   environment and applies the guard on the edge out of the branch that
-   proves it. A kernel that stays in bounds only because it checks its own
-   index now gets a verdict instead of a refusal.
-
-   Refining on the edge, rather than inside the block, is what avoids
-   computing dominance: a block reached from two predecessors gets
-   whatever both edges deliver, and the check demands that each edge's
-   outgoing claim fit the successor's incoming claim.
-
-   Reading a guard back out of a branch took three links, and each is a
-   fact about one execution rather than an assumption.
-   `runStepList_untouched` says nothing between the comparison and the
-   branch wrote either register. `provesGuard_sound` says the flag the
-   branch tests really is that comparison's result, and the operand really
-   is what was compared. `guard_bound` says a true flag bounds the
-   register, which needs both width conditions: the value must already fit
-   the comparison's width, or `zx` would compare something other than what
-   the certificate bounds, and so must the limit.
-
-   The register file's size had to be carried as well. A read past the end
-   of the file comes back as the default, so a guard about a register
-   outside it would be a claim about a zero nothing wrote. Nothing ever
-   changes the size, which `writeBack_size` and `runStep_size` establish.
-
-   `lean/RKV/Examples/GuardFits.lean` is the evidence that the refinement
-   does any work: a kernel whose 256 work items write a 256-byte buffer
-   only because it tests `lx < 64`. The certificate checks; the same
-   certificate with no guard claimed is refused, and so is one naming the
-   wrong register.
-
-   **The guard a real kernel writes is a conjunction**, and that does not
-   survive compilation as two branches. `if (r < M && c < N)` becomes two
-   comparisons combined by a `sel` feeding one branch, so the register the
-   branch reads is neither comparison's result, and reading only that
-   register would bound nothing.
-
-   `forcedNz` walks the block backwards from the branch's register and
-   collects what a non-zero flag forces to be non-zero. Backwards is the
-   order in which each fact becomes available, because a `sel` is written
-   after the comparisons it combines. `growForced_sound` carries the
-   argument: a `sel` whose false arm is zero is non-zero only when its
-   condition and its true arm are both non-zero, and the `leaves`
-   conditions keep each fact true at the branch rather than only where it
-   was learned.
-
-   `lean/RKV/Examples/ChainFits.lean` is the worked case: `lx < 64 &&
-   ly < 4` as the compiler leaves it. Both comparisons are read. Dropping
-   either guard is refused, and so is a guard whose flag the branch does
-   not force.
-
-   A guard records whether the kernel compared **signed**, and signed is
-   the default: clang emits `icmp slt` for a plain `int` index, and across
-   this repository's examples the IR holds 44 `slt` and no `ult`. An
-   unsigned-only guard would never have fired on a real kernel.
-
-   **The limit is a register, not a literal.** A kernel guards its indices
-   against its own arguments, so `if (i < n)` compares a register against
-   a register, and every `icmp slt` in this repository's examples does. A
-   guard may name that register, and the certificate must pin it to
-   exactly one value; otherwise the comparison would be against whatever
-   it happened to hold. `lean/RKV/Examples/ArgFits.lean` is the worked
-   case, with the unpinned register beside it, refused.
-
-   **It runs on a kernel this repository compiled.**
-   `examples/family/fill_ok.hip` is two lines of HIP. Clang turns the
-   index into a shift, an add, a signed compare against the argument `n`,
-   a sign extension and a `getelementptr`, which is why `transfer` covers
-   a subtraction, a bitwise and, or, a left shift, a right shift, the four
-   minimum and maximum operations and the three casts, each with its
-   soundness theorem. `lean/RKV/Examples/FillOk.lean` carries the
-   frontend's own KIR for that file, register numbering and all, and
-   `checkKernelAt` accepts its certificate: every access the kernel can
-   perform, for every work item two blocks of 64 admit, is inside `out`.
-
-   `frontend/range_cert.py` builds that certificate from the KIR and the
-   launch. **Lean alone decides whether it holds.** The emitter only
-   proposes, so a mistake in it cannot become a wrong PASS: a proposal
-   Lean rejects reads as the analysis declining to answer. A `false` from
-   P0-7 is never a counterexample. Finding a real out-of-bounds access is
-   P0-1's job, which runs the kernel.
-
-   The same kernel with `i <= n` instead of `i < n` compiles to `icmp
-   sgt` with the branch inverted, which this checker does not read as a
-   guard, so P0-7 refuses rather than answering. That refusal is the
-   discipline, not a gap: the off-by-one is P0-1's to find.
-
-   **`rkv.py check` can run it.** A case file asks for `p0_7` the way it
-   asks for any other spec. The tool builds the certificate, writes it
-   into the generated Lean, and reports a verdict. **A false is never a
-   counterexample**: it says the analysis could not bound every access,
-   so the verdict is UNDECIDED, and P0-1 is what returns a real one.
-
-   **It covers every launch a case file declares.** A `family` block
-   declares several, and each gets its own certificate, its own guards
-   and its own kernel with that member's argument values. A member the
-   analysis cannot bound declines the whole spec and names it, because a
-   verdict over a declared set means every member of it.
-
-   On the family pair that separates the two kernels exactly:
-
-   | | P0-1 | P0-7 |
-   |---|---|---|
-   | `fill_ok`, `i < n` | PASS, 7 launches | PASS, 7 launches |
-   | `fill_bug`, `i <= n` | FAIL at n=1 | UNDECIDED at n=1 |
-
-   Both point at the same launch and the same store. `fill_bug` is
-   bounded only at n=64 and n=128, the exact multiples of the block size
-   where the index never reaches the limit and the bug is invisible.
-   `docs/specs.md` has the full section.
-
-   That is why both width conditions are stated against the sign bit
-   rather than the width. A value at or above `2 ^ (w - 1)` is negative to
-   a signed comparison: it would compare below the limit while being far
-   above it. `guardOk` refuses such a range, and refuses such a limit, and
-   both refusals are in the suite paired with the sound case.
-
-   **What is still missing is a range of launches.** A certificate is
-   built for one launch, so asking the `family` pair about any `n` from 1
-   to 100000 is still out of reach: the buffer is `n` elements, so the
-   bound and the thing it must be compared against move together. That is
-   the relational argument this entry named first, and it is untouched.
-
-   **The tool now says so itself.** Ask P0-7 about split-K and it reports
-
-       UNDECIDED  block 4, load: the offset is not bounded, which is what
-                  a loop-carried address looks like
-
-   rather than leaving the limitation to a document. It declines in the
-   frontend, before writing any Lean, because the certificate it would
-   otherwise emit is 40 blocks by 558 registers and Lean runs out of
-   recursion depth on that literal before deciding anything.
-
-   The walk settles on a kernel with a loop because a bound still rising
-   after 25 passes over one block is given up on. That number is measured:
-   at 3 passes the analysis gives up on 61% of its claims, at 25 on 3.7%,
-   and past 25 nothing improves but the cost. The 836 claims left are the
-   loop-carried addresses.
-
-   The two accesses that do not bound at all are the loop-carried matrix
-   loads. They need a relational claim between the loop counter and the
-   address, which an interval cannot carry. See `docs/probes/` for the
-   probe and how to repeat it.
 2. A model of `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the
    gfx10 store counter, and all four of gfx12's. The remaining counter
    orders a write's data register against reuse, which is not the hazard

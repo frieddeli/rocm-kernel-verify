@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.24.1 — 2026-12-20
+
+### Fixed
+Version 0.24.0's build was red, for the fifth time from the same cause: a
+workflow step held its own copy of a check, and a signature change went
+past it. The step was "The whole-range verdict must not be vacuous", and
+0.24.0 gave `checkKernel` an alignment argument.
+
+Five other steps held copies of the same kind. All six are gone. Every
+example's verdict, true and false alike, is now checked in one suite test
+and the workflow names it. The workflow holds no Lean probe of its own,
+and the suite refuses one that appears: the stale-shape check follows the
+probes into the suite, and a new check reads the workflow and fails if a
+step starts writing its own.
+
+Six steps also became one, which is five fewer Lean builds on every run.
+
+### Changed
+The README's roadmap reads as it should now. The split-K story had become
+a long entry under "Not done" describing work that is done, with the
+closed entry's body left attached to the next open one. It moved to
+"Done, and how it was reached", and its last paragraph no longer says the
+loop-carried loads do not bound.
+
 ## 0.24.0 — 2026-12-20
 
 ### Added

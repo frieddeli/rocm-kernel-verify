@@ -1266,3 +1266,18 @@ never give. Better to leave it precisely described than half proved.
    re-reads. Made them ask the same question.
 9. P0-7 PASSES on split-K. Added it to the kept case file, which had
    left it out only because the kernel was declined.
+
+## 0.24.1 — the inline-copy trap, closed
+
+1. Version 0.24.0 shipped red: the step "The whole-range verdict must not
+   be vacuous" held its own copy of a `checkKernel` call, and 0.24.0 gave
+   that function an alignment argument. Fifth release lost the same way.
+2. Found five more steps of the same kind and removed all six. Every
+   example's verdict now lives in one suite test, and the workflow names
+   it instead of repeating it.
+3. Moved the stale-guard-table check to where the probes now are, and
+   added one that fails if a workflow step starts holding a Lean probe
+   again. The trap is closed by a check, not by care.
+4. Six steps became one: five fewer Lean builds per run.
+5. Fixed the README's roadmap, where the closed split-K entry's body had
+   been left attached to the next open entry.

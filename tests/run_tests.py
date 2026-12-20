@@ -1406,6 +1406,121 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_example_verdicts_are_not_vacuous() -> None:
+    """Every worked example's verdict, true and false alike.
+
+    A checker that answered false always would satisfy every theorem in
+    this repository and verify nothing. Each example therefore has to
+    check, and a broken variant of it has to fail.
+
+    These ran as six separate workflow steps, each holding its own copy
+    of a probe. Five releases shipped red when a copy went stale against
+    a signature change, so they live here now and the steps name this
+    test.
+    """
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the example verdicts were skipped, no Lean build", True, "")
+        return
+
+    probes = [
+        # A transfer function must refuse what it cannot bound. An add
+        # that wraps claims nothing, and a signed index that could be
+        # negative claims nothing.
+        ("a transfer refuses what it cannot bound", [
+            "import RKV.Spec.Range",
+            "open RKV",
+            "#eval ivAdd 32 (some (0, 4294967295)) (some (0, 1))",
+            "#eval (evalBin .add 32 (BitVec.ofNat 64 4294967295)"
+            " (BitVec.ofNat 64 1)).toNat",
+            "#eval ivGep 32 4 0 (some (0, 0)) (some (0, 2147483648))",
+            "#eval (sx 32 (BitVec.ofNat 64 2147483648)).toNat",
+        ], ["none", "0", "none", "18446744071562067968"]),
+        # The whole-range verdict, and two broken variants.
+        ("the worked certificate checks, and broken ones do not", [
+            "import RKV.Examples.RangeFits",
+            "open RKV RKV.Examples",
+            "#eval checkInit kFits ivFits noAlign bufFits",
+            "#eval checkKernel kFits sbFits ivFits noAlign bufFits szFits",
+            "#eval checkKernel kFits sbFits ivFits noAlign bufFits #[252]",
+            "#eval checkKernel kFits sbFits"
+            " #[some (0, 0), some (0, 63), some (0, 4)] noAlign bufFits"
+            " szFits",
+        ], ["true", "true", "false", "false"]),
+        # The guard refinement must do real work: take the guard away,
+        # or shrink the buffer, and the same certificate is refused.
+        ("the guard refinement does real work", [
+            "import RKV.Examples.GuardFits",
+            "open RKV RKV.Examples",
+            "#eval checkKernelAt kG sbG esG noAlign gtG bG szG 4",
+            "#eval checkKernelAt kG sbG esG noAlign #[[], [], []] bG szG 4",
+            "#eval checkKernelAt kG sbG esG noAlign gtG bG #[252] 4",
+        ], ["true", "false", "false"]),
+        # A compiled conjunction is two guards, and either one alone is
+        # not enough. A limit at the sign bit is no limit.
+        ("a compiled conjunction is read as two guards", [
+            "import RKV.Examples.ChainFits",
+            "open RKV RKV.Examples",
+            "#eval checkKernelAt kTwo sbTwo esTwo noAlign gtTwo bTwo"
+            " #[256] 7",
+            "#eval checkKernelAt kTwo sbTwo esTwo noAlign"
+            " #[[{ cond := 3, reg := 1, w := 32, lim := 64 }], [], []]"
+            " bTwo #[256] 7",
+            "#eval checkKernelAt kTwo sbTwo esTwo noAlign"
+            " #[[{ cond := 6, reg := 1, w := 32, lim := 64 }], [], []]"
+            " bTwo #[256] 7",
+            "#eval guardOk 7 7 t0"
+            " { cond := 3, reg := 1, w := 32, lim := 2147483648 }",
+        ], ["true", "false", "false", "false"]),
+        # A kernel this repository compiled must check, and must stop
+        # checking when the buffer shrinks or the grid grows.
+        ("a kernel this repository compiled checks", [
+            "import RKV.Examples.FillOk",
+            "open RKV RKV.Examples",
+            "#eval checkKernelAt kFill sbFill esFill noAlign gtFill bFill"
+            " szFill 9",
+            "#eval checkKernelAt kFill sbFill esFill noAlign gtFill bFill"
+            " #[256] 9",
+            "#eval checkKernelAt kFill { sbFill with gx := 2 } esFill"
+            " noAlign gtFill bFill szFill 9",
+        ], ["true", "false", "false"]),
+    ]
+    env = dict(os.environ)
+    env["LEAN_PATH"] = str(build)
+    for label, src, want in probes:
+        with tempfile.TemporaryDirectory() as tmp:
+            f = pathlib.Path(tmp) / "v.lean"
+            f.write_text("\n".join(src) + "\n")
+            out = subprocess.run(["lean", str(f)], capture_output=True,
+                                 text=True, cwd=ROOT / "lean", env=env)
+        if out.returncode != 0:
+            check(f"{label}: the probe loads", False,
+                  (out.stdout + out.stderr)[-400:])
+            continue
+        got = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+        check(label, got == want, f"got {got}, want {want}")
+
+    # The two whole-program theorems must stay free of any compiler
+    # axiom: they are what makes a checked certificate mean anything.
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "ax.lean"
+        f.write_text("import RKV.Spec.Range\n"
+                     "#print axioms RKV.rangeSound\n"
+                     "#print axioms RKV.rangeSoundAt\n"
+                     "#print axioms RKV.forcedNz_sound\n")
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+    check("the whole-program theorems load", out.returncode == 0,
+          (out.stdout + out.stderr)[-400:])
+    if out.returncode != 0:
+        return
+    check("and need no compiler axiom",
+          "native_decide" not in out.stdout
+          and "ofReduceBool" not in out.stdout, out.stdout.strip())
+    check("and are free of sorry", "sorryAx" not in out.stdout,
+          out.stdout.strip())
+
+
 def test_an_alignment_rounds_a_bound() -> None:
     """What a value is a multiple of, which an interval cannot carry.
 
@@ -2187,14 +2302,22 @@ def test_ci_lean_snippets_are_current() -> None:
     check("the workflow is kept", wf.exists(), str(wf))
     text = wf.read_text()
 
-    calls = re.findall(r"checkKernelAt[^\n]*", text)
-    check("the workflow checks whole kernels", len(calls) >= 3,
+    # The probes themselves live in this suite now, so the stale-shape
+    # check follows them here. A guard table is a table of lists, and
+    # `none` in that position is the shape 0.13.0 left behind.
+    calls = re.findall(r"checkKernelAt[^\n]*",
+                       pathlib.Path(__file__).read_text())
+    check("the suite checks whole kernels", len(calls) >= 3,
           str(len(calls)))
     for call in calls:
-        # A guard table is a table of lists. `none` in that position is
-        # the shape 0.13.0 left behind.
-        check("no stale guard table in the workflow",
+        check("no stale guard table in a probe",
               "#[none" not in call, call.strip())
+    # And the workflow must hold no probe of its own: a step that keeps a
+    # second copy goes stale against a signature change, which is how
+    # five releases shipped red.
+    check("the workflow keeps no Lean probe of its own",
+          "cat > /tmp/" not in text or ".lean" not in text.split(
+              "cat > /tmp/")[1][:40], "")
 
     # Every Lean file the workflow imports must exist, or the step fails
     # on the import rather than on what it meant to test.
@@ -3142,6 +3265,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_example_verdicts_are_not_vacuous()
     test_an_alignment_rounds_a_bound()
     test_p0_7_declines_with_a_reason()
     test_p0_7_covers_every_family_member()
