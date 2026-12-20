@@ -443,6 +443,49 @@ void recordRefusal(unsigned long seq, const char *entry,
   fflush(f);
 }
 
+// Record one memory-copy node. A graph node need not be a kernel, and a
+// copy that runs off the end of a buffer is as wrong as a store that does,
+// while being invisible to every spec that reads a kernel's instructions:
+// there are no instructions to read.
+//
+// Both pointers are resolved through the runtime, so an interior pointer
+// arrives as a base and an offset rather than a bare address. A pointer the
+// runtime will not answer for is recorded as refused, never guessed at: a
+// host pointer in a host-to-device copy is the ordinary case, and its
+// extent is not the runtime's to give.
+void recordCopy(const char *entry, const void *graph, const void *node,
+                const void *dst, const void *src, size_t bytes,
+                unsigned kind) {
+  uint64_t dbase = 0, dsize = 0, sbase = 0, ssize = 0;
+  const bool dok = dst && extentOf((uint64_t)(uintptr_t)dst, &dbase, &dsize);
+  const bool sok = src && extentOf((uint64_t)(uintptr_t)src, &sbase, &ssize);
+  FILE *f = out();
+  std::lock_guard<std::mutex> g(lock());
+  fprintf(f, "{\"record\":\"copy\",\"entry\":");
+  emitJsonString(f, entry);
+  fprintf(f, ",\"bytes\":%zu,\"kind\":%u", bytes, kind);
+  if (graph) fprintf(f, ",\"graph\":%llu",
+                     (unsigned long long)(uintptr_t)graph);
+  if (node) fprintf(f, ",\"node\":%llu",
+                    (unsigned long long)(uintptr_t)node);
+  if (dok)
+    fprintf(f, ",\"dst\":{\"base\":%llu,\"size\":%llu,\"off\":%llu}",
+            (unsigned long long)dbase, (unsigned long long)dsize,
+            (unsigned long long)((uint64_t)(uintptr_t)dst - dbase));
+  else
+    fprintf(f, ",\"dst\":{\"refused\":\"the runtime would not give this "
+               "pointer's extent\"}");
+  if (sok)
+    fprintf(f, ",\"src\":{\"base\":%llu,\"size\":%llu,\"off\":%llu}",
+            (unsigned long long)sbase, (unsigned long long)ssize,
+            (unsigned long long)((uint64_t)(uintptr_t)src - sbase));
+  else
+    fprintf(f, ",\"src\":{\"refused\":\"the runtime would not give this "
+               "pointer's extent\"}");
+  fprintf(f, "}\n");
+  fflush(f);
+}
+
 // Record one set of kernel-node parameters as a launch.
 // A record that names handles and nothing else. Instantiating a graph and
 // running one launch no kernels by themselves; they say which parameters a
@@ -656,6 +699,38 @@ hipError_t hipGraphKernelNodeSetParams(
   recordNode(pNodeParams, "hipGraphKernelNodeSetParams", nullptr, node,
              nullptr);
   return fn(node, pNodeParams);
+}
+
+typedef hipError_t (*AddMemcpyNode1DFn)(hipGraphNode_t *, hipGraph_t,
+                                        const hipGraphNode_t *, size_t,
+                                        void *, const void *, size_t,
+                                        hipMemcpyKind);
+
+hipError_t hipGraphAddMemcpyNode1D(hipGraphNode_t *pGraphNode,
+                                   hipGraph_t graph,
+                                   const hipGraphNode_t *pDependencies,
+                                   size_t numDependencies, void *dst,
+                                   const void *src, size_t count,
+                                   hipMemcpyKind kind) {
+  mark("hipGraphAddMemcpyNode1D: entered");
+  static AddMemcpyNode1DFn fn =
+      real<AddMemcpyNode1DFn>("hipGraphAddMemcpyNode1D");
+  if (!fn) return hipErrorNotSupported;
+  // As with a kernel node, the handle is an out-parameter, so record after
+  // the real call and pass the handle only when it was written.
+  const hipError_t rc = fn(pGraphNode, graph, pDependencies,
+                           numDependencies, dst, src, count, kind);
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const void *node =
+        (rc == hipSuccess && pGraphNode) ? (const void *)*pGraphNode
+                                         : nullptr;
+    recordCopy("hipGraphAddMemcpyNode1D", graph, node, dst, src, count,
+               (unsigned)kind);
+    g_inside.store(false);
+  }
+  return rc;
 }
 
 hipError_t hipGraphExecKernelNodeSetParams(

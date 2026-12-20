@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.27.0 — 2026-12-20
+
+### Added
+**P0-9: every memory-copy node stays inside its buffers.** This is the
+ninth spec, and it answers the roadmap's entry on a graph's non-kernel
+nodes.
+
+A graph node need not be a kernel. A copy that runs off the end of a
+buffer is as wrong as a store that does, and no spec that reads a kernel's
+instructions can see it: there are no instructions to read.
+
+The capture library interposes `hipGraphAddMemcpyNode1D` and records the
+byte count, the direction, and each pointer's base, size and offset,
+resolved through the runtime. `rkv.py copies --trace t.jsonl` decides it:
+
+```
+PASS: P0-9 every memory-copy node stays inside its buffers
+  2 copy node(s) decided, 0 refused
+```
+
+Both sides are asked, because a copy that reads past the end of its source
+is a fault even when the destination is large enough. A zero-byte copy is
+refused rather than passed: it is not an access, and admitting one would
+let a trace claim an empty copy was checked when nothing was.
+
+`RKV/Spec/Copy.lean` holds four new hand-written theorems, bringing the
+audit to 159. `copiesFit_sound` is the one a verdict rests on: not that
+some node was checked, but that none was missed.
+
+A **host pointer** has no device extent, so a host-to-device copy reads as
+`UNDECIDED`. That is a fact about the trace, not about the copy.
+
+A **host callback** node still gets no verdict, and cannot: it runs
+arbitrary code on the processor, and nothing in a trace says what it
+touches. Saying so is the only honest answer, and the spec says it.
+
+### Changed
+The capture library interposes ten entry points, up from nine.
+
 ## 0.26.0 — 2026-12-20
 
 ### Changed

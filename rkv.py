@@ -32,6 +32,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "frontend"))
@@ -49,6 +50,7 @@ MODULES = ["RKV/Ops.lean", "RKV/Kir.lean", "RKV/Spec/Coverage.lean",
            "RKV/Spec/Race.lean", "RKV/Spec/Family.lean",
            "RKV/Spec/Range.lean",
            "RKV/Spec/Linear.lean",
+    "RKV/Spec/Copy.lean",
     "RKV/Examples/RangeFits.lean",
     "RKV/Examples/GuardFits.lean",
     "RKV/Examples/ChainFits.lean",
@@ -236,12 +238,17 @@ CLASS_A = [
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
     "RKV.forcedNz_sound",
+    # P0-9: a graph's memory-copy nodes stay inside their buffers.
+    "RKV.sideFits_sound",
+    "RKV.sideFits_pos",
+    "RKV.copyFits_sound",
+    "RKV.copiesFit_sound",
     # CLASS_A ends here. The suite patches this list to prove the audit can
     # fail, and anchors on this line: a name would move whenever a theorem
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.26.0"
+VERSION = "0.27.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -385,6 +392,7 @@ SPEC_TITLE = {
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
     "p0_7": "P0-7 in bounds for every work item of each launch",
     "p0_8": "P0-8 in bounds for every launch in a range",
+    "p0_9": "P0-9 every memory-copy node stays inside its buffers",
 }
 _RANK = {PASS: 0, UNDECIDED: 1, FAIL: 2, ERROR: 3}
 
@@ -753,7 +761,7 @@ def cmd_audit(args) -> int:
         print(f"{ERROR}: the Lean library did not build", file=sys.stderr)
         return 1
     lines = ["import RKV.WirProofs", "import RKV.Spec.Range",
-             "import RKV.Spec.Linear"]
+             "import RKV.Spec.Linear", "import RKV.Spec.Copy"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1026,6 +1034,124 @@ def cmd_capture(args) -> int:
     return 0
 
 
+def cmd_copies(args: argparse.Namespace) -> int:
+    """P0-9: a graph's memory-copy nodes stay inside their buffers.
+
+    A graph node need not be a kernel. A copy that runs off the end of a
+    buffer is as wrong as a store that does, and no spec that reads a
+    kernel's instructions can see it: there are no instructions to read.
+
+    Python proposes and Lean decides, as everywhere else here. The trace
+    gives each side's base, size and offset, this writes them into a Lean
+    module, and `copiesFit` answers. `copiesFit_sound` is what makes the
+    answer mean something: it says no node was missed, not merely that one
+    was checked.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    records = []
+    with open(args.trace) as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                print(f"{ERROR}: trace line {n} is not JSON: {e}")
+                return 1
+
+    copies = [r for r in records if r.get("record") == "copy"]
+    if not copies:
+        print(f"{UNDECIDED}: the trace holds no memory-copy node")
+        print("  P0-9 asks about copy nodes, and this graph has none. A "
+              "graph of")
+        print("  kernel nodes alone is answered by the other specs.")
+        return 0
+
+    # A pointer the runtime would not answer for is refused, never guessed
+    # at. A host pointer in a host-to-device copy is the ordinary case: its
+    # extent is not the runtime's to give, so the copy gets no verdict.
+    nodes, refused = [], []
+    for i, c in enumerate(copies):
+        bad = [side for side in ("dst", "src")
+               if "refused" in c.get(side, {"refused": "absent"})]
+        if bad:
+            refused.append((i, c, bad))
+            continue
+        nodes.append((i, c))
+
+    for i, c, bad in refused:
+        print(f"{UNDECIDED}: copy {i} ({c.get('entry', '?')}): "
+              f"the runtime would not give the "
+              f"{' and '.join(bad)} pointer's extent")
+        print("  A host pointer has no device extent, so a host-to-device "
+              "copy")
+        print("  cannot be decided from a trace. That is a fact about the "
+              "trace,")
+        print("  not about the copy.")
+
+    if not nodes:
+        return 0
+
+    lits = []
+    for i, c in nodes:
+        d, sr = c["dst"], c["src"]
+        site = json.dumps(f"{c.get('entry', 'copy')}#{i}")
+        lits.append(
+            "{ dst := { off := %d, size := %d, buf := %d }, "
+            "src := { off := %d, size := %d, buf := %d }, "
+            "bytes := %d, site := %s }"
+            % (d["off"], d["size"], d.get("base", 0) % 1000,
+               sr["off"], sr["size"], sr.get("base", 0) % 1000,
+               c["bytes"], site))
+
+    mod = ["import RKV.Spec.Copy", "open RKV", "",
+           "def rkvCopies : Array CopyNode := #[",
+           "  " + ",\n  ".join(lits), "]", "",
+           "#eval IO.println (match copiesFit rkvCopies with",
+           "  | none => \"RKV p0_9 ok\"",
+           "  | some n => \"RKV p0_9 \" ++ n.site)",
+           "", "theorem p0_9_copies_in_bounds :",
+           "    copiesFit rkvCopies = none := by native_decide", "",
+           "#print axioms p0_9_copies_in_bounds", ""]
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "Copies.lean"
+        f.write_text("\n".join(mod))
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(root / "lean/.build")
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=root / "lean", env=env,
+                             timeout=args.timeout)
+    text = out.stdout + out.stderr
+    line = next((l for l in text.splitlines()
+                 if l.strip().startswith("RKV p0_9")), None)
+    if line is None:
+        print(f"{ERROR}: Lean gave no verdict for P0-9")
+        print(text.strip()[-600:])
+        return 1
+    tail = line.strip()[len("RKV p0_9 "):]
+    if tail == "ok":
+        print(f"{PASS}: P0-9 every memory-copy node stays inside its "
+              f"buffers")
+        print(f"  {len(nodes)} copy node(s) decided, "
+              f"{len(refused)} refused")
+        ax = next((l for l in text.splitlines()
+                   if "p0_9_copies_in_bounds' depends" in l), "")
+        if ax:
+            print(f"  trust base: {'native_decide' if 'ofReduceBool' in ax or 'native' in ax else 'the kernel'}")
+        return 0
+    print(f"{FAIL}: P0-9 a memory-copy node runs outside its buffer")
+    print(f"  counterexample: {tail}")
+    bad = next((c for i, c in nodes
+                if f"#{i}" in tail), None)
+    if bad:
+        d, sr = bad["dst"], bad["src"]
+        print(f"  copies {bad['bytes']} bytes; "
+              f"dst offset {d['off']} of {d['size']}, "
+              f"src offset {sr['off']} of {sr['size']}")
+    return 1
+
+
 def cmd_release(args: argparse.Namespace) -> int:
     """Refuse a release the tree is not ready for.
 
@@ -1139,6 +1265,12 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--export", action="store_true",
                    help="print it as RKV_SIG=... , ready for the shell")
     g.set_defaults(func=cmd_signature)
+
+    cp = sub.add_parser("copies",
+                        help="P0-9: a graph's copy nodes stay in bounds")
+    cp.add_argument("--trace", required=True,
+                    help="a trace from the capture library")
+    cp.set_defaults(func=cmd_copies)
 
     r = sub.add_parser("release",
                        help="refuse a release the tree is not ready for")

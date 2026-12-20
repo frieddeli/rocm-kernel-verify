@@ -616,6 +616,12 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A graph's copy node must get a verdict
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_a_copy_node_gets_a_verdict
+
       - name: The expcnt gap must stay bounded and refused
         run: |
           set -e

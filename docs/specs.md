@@ -964,5 +964,68 @@ no AMD counterpart at all. P0-4 is new.
 | P1-1 TMEM reuse | none | there is no TMEM |
 | P1-3 async-proxy fences | none | there is no async proxy |
 
+## P0-9: every memory-copy node stays inside its buffers
+
+A graph node need not be a kernel. It may be a memory copy, and a copy that
+runs off the end of a buffer is as wrong as a store that does. No spec that
+reads a kernel's instructions can see it, because there are no instructions
+to read.
+
+This spec reads a trace, not IR. The capture library interposes
+`hipGraphAddMemcpyNode1D` and records the byte count, the direction, and
+each pointer's base, size and offset, resolved through the runtime by
+`hipPointerGetAttribute`. So an interior pointer arrives as a base and an
+offset, not a bare address, and a node handed `buf + 1024` is credited with
+the room left from the pointer on.
+
+```
+rkv.py copies --trace t.jsonl
+PASS: P0-9 every memory-copy node stays inside its buffers
+  2 copy node(s) decided, 0 refused
+```
+
+### Both sides are asked
+
+A copy that reads past the end of its source is a fault even when the
+destination is large enough: the bytes it reads are not the program's. So
+`copyFits` asks `sideFits` of each side, and the report names the figures
+of both.
+
+```
+FAIL: P0-9 a memory-copy node runs outside its buffer
+  counterexample: hipGraphAddMemcpyNode1D#1
+  copies 512 bytes; dst offset 1024 of 2048, src offset 513 of 1024
+```
+
+### A zero-byte copy is refused, not passed
+
+It is not an access. Admitting one would let a trace claim an empty copy
+was checked when nothing was. The runtime treats a zero-byte copy as a
+no-op, so refusing one costs nothing and keeps the check honest.
+
+### What the verdict rests on
+
+Not that some node was checked, but that none was missed.
+`copiesFit_sound` says exactly that: when the walk reports nothing, every
+node in the array fits.
+
+```lean
+theorem copiesFit_sound {ns : Array CopyNode} (h : copiesFit ns = none)
+    (i : Nat) (hi : i < ns.size) : copyFits ns[i] = true
+```
+
+### A host pointer has no device extent
+
+A host-to-device copy reads as `UNDECIDED`, because the runtime will not
+give the host side's extent and this library does not guess one. That is a
+fact about the trace, not about the copy.
+
+### A host callback node cannot have a verdict
+
+It runs arbitrary code on the processor, and nothing in a trace says what
+it touches. A graph holding one gets no verdict for that node. Saying so
+is the only honest answer, and it is a boundary of what a trace can carry
+rather than a gap in the checker.
+
 P0-4 has no LKV counterpart. LDS races between wavefronts are an AMD
 question, and on this hardware they are a common one.

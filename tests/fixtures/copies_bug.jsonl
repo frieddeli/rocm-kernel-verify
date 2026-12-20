@@ -1,0 +1,2 @@
+{"record":"copy","entry":"hipGraphAddMemcpyNode1D","bytes":1024,"kind":3,"graph":777,"node":901,"dst":{"base":4096,"size":2048,"off":0},"src":{"base":8192,"size":1024,"off":0}}
+{"record":"copy","entry":"hipGraphAddMemcpyNode1D","bytes":512,"kind":3,"graph":777,"node":902,"dst":{"base":4096,"size":2048,"off":1024},"src":{"base":8192,"size":1024,"off":513}}

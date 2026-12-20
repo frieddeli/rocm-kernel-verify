@@ -1344,3 +1344,25 @@ never give. Better to leave it precisely described than half proved.
    reason goes missing or the refusal stops working. The gap is now
    bounded and narrow: a graphics shader, a hand-written GDS sequence, or
    a Southern Islands buffer store.
+
+## 0.27.0 — P0-9, a verdict for a copy node
+
+1. Read the roadmap's entry on a graph's non-kernel nodes. Two kinds sit
+   under it, and they are not alike: a memory copy can have a verdict, and
+   a host callback cannot.
+2. Wrote the Lean core first, because it is the part that has to be
+   proved: `sideFits`, `copyFits`, `copiesFit`, and four theorems. It
+   compiled clean on the first attempt, which the alignment work did not.
+3. Checked the audit before believing it. All four are Class A, so the
+   count went 155 to 159.
+4. Asked both sides. A copy that reads past the end of its source is a
+   fault even when the destination is large enough.
+5. Refused a zero-byte copy rather than passing it. Passing one would let
+   a trace claim an empty copy was checked.
+6. Added the capture hook and compiled it against the HIP stub, which
+   needed `hipMemcpyKind` adding. A pointer the runtime will not resolve
+   is recorded as refused, never guessed at.
+7. Measured all three verdicts end to end: PASS, FAIL with the figures of
+   both sides, and UNDECIDED for a host pointer.
+8. The suite caught the entry-point count going from nine to ten in three
+   places at once. That check earned its keep.

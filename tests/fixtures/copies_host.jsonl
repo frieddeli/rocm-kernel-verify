@@ -1,0 +1,1 @@
+{"record":"copy","entry":"hipGraphAddMemcpyNode1D","bytes":1024,"kind":1,"graph":777,"node":903,"dst":{"base":4096,"size":2048,"off":0},"src":{"refused":"the runtime would not give this pointer's extent"}}

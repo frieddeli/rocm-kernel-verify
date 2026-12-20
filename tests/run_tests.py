@@ -299,7 +299,7 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes nine entry points", len(hooks) == 9,
+    check("the library interposes ten entry points", len(hooks) == 10,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -1404,6 +1404,63 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_a_copy_node_gets_a_verdict() -> None:
+    """P0-9: a graph's memory-copy nodes stay inside their buffers.
+
+    A graph node need not be a kernel. A copy that runs off the end of a
+    buffer is as wrong as a store that does, and no spec that reads a
+    kernel's instructions can see it, because there are no instructions to
+    read. This was the roadmap's entry on a graph's non-kernel nodes.
+    """
+    # The Lean core, and its theorems. `copiesFit_sound` is the one that
+    # matters: it says no node was missed, not that one was checked.
+    cp = (ROOT / "lean/RKV/Spec/Copy.lean").read_text()
+    for want in ("def sideFits", "def copyFits", "def copiesFit",
+                 "theorem sideFits_sound", "theorem sideFits_pos",
+                 "theorem copyFits_sound", "theorem copiesFit_sound"):
+        check(f"the spec holds {want}", want in cp, "")
+    check("and says plainly what a host callback cannot have",
+          "host callback" in cp and "arbitrary code" in cp, "")
+
+    # The capture library must record a copy node, and refuse a pointer
+    # the runtime will not answer for rather than guess at it.
+    cap = (ROOT / "host/rkv_capture.cpp").read_text()
+    for want in ("hipGraphAddMemcpyNode1D", "void recordCopy(",
+                 '\\"record\\":\\"copy\\"'):
+        check(f"the capture library holds {want}", want in cap, "")
+    check("and refuses a pointer the runtime will not resolve",
+          "would not give this" in cap, "")
+
+    # And the three verdicts, end to end through the tool.
+    for name, want, why in (
+            ("copies_ok", "PASS", "copies that fit"),
+            ("copies_bug", "FAIL", "a copy one byte past its source"),
+            ("copies_host", "UNDECIDED", "a host pointer with no extent")):
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "copies",
+             "--trace", str(FIX / f"{name}.jsonl")],
+            cwd=ROOT, capture_output=True, text=True)
+        first = (out.stdout.strip().splitlines() or [""])[0]
+        check(f"{why} reads as {want}", first.startswith(want + ":"),
+              first or (out.stdout + out.stderr)[-200:])
+
+    # The counterexample has to name the node and the figures, or a FAIL
+    # tells nobody where to look.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies",
+         "--trace", str(FIX / "copies_bug.jsonl")],
+        cwd=ROOT, capture_output=True, text=True)
+    check("the counterexample names the node",
+          "#1" in out.stdout, out.stdout[-200:])
+    check("and gives both sides' figures",
+          "src offset 513 of 1024" in out.stdout, out.stdout[-200:])
+    check("and a PASS says how many nodes it decided",
+          "2 copy node(s) decided" in subprocess.run(
+              ["python3", "-I", "rkv.py", "copies", "--trace",
+               str(FIX / "copies_ok.jsonl")], cwd=ROOT,
+              capture_output=True, text=True).stdout, "")
 
 
 def test_the_expcnt_gap_is_bounded() -> None:
@@ -3442,6 +3499,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_copy_node_gets_a_verdict()
     test_the_expcnt_gap_is_bounded()
     test_a_release_is_gated()
     test_a_float_conflict_is_not_called_a_fault()

@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Nine entry points
+## Ten entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -55,6 +55,7 @@ Then check it as usual:
 | `hipGraphInstantiate` | no kernel | none | handles only |
 | `hipGraphInstantiateWithFlags` | no kernel | none | handles only |
 | `hipGraphLaunch` | no kernel | none | handles only |
+| `hipGraphAddMemcpyNode1D` | no kernel | dst, src, bytes | yes, both extents |
 
 The last three launch no kernel of their own. They are hooked for their
 handles, which is what ties a run to the parameters it uses; see "Graphs".
@@ -144,12 +145,19 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes nine entry points. Six carry kernel parameters:
+It interposes ten entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
 to the parameters it uses: `hipGraphInstantiate`,
 `hipGraphInstantiateWithFlags` and `hipGraphLaunch`.
+
+The tenth is not a kernel at all. `hipGraphAddMemcpyNode1D` records a
+memory-copy node: the byte count, the direction, and each pointer's base,
+size and offset, resolved through the runtime. A pointer the runtime will
+not answer for is recorded as refused rather than guessed at, which is the
+ordinary case for the host side of a host-to-device copy. P0-9 decides
+such a node; see the main README.
 
 A buffer's base and size come from the runtime, through
 `hipPointerGetAttribute`. That is exact, and it handles a kernel handed

@@ -53,6 +53,18 @@ typedef struct hipGraphNode *hipGraphNode_t;
 struct hipGraphExec;
 typedef struct hipGraphExec *hipGraphExec_t;
 
+/* The direction of a memory copy. The library records the value and does
+ * not act on it, so only the names and their order have to agree with
+ * HIP's; the library never compares against a particular one.
+ */
+typedef enum hipMemcpyKind {
+  hipMemcpyHostToHost = 0,
+  hipMemcpyHostToDevice = 1,
+  hipMemcpyDeviceToHost = 2,
+  hipMemcpyDeviceToDevice = 3,
+  hipMemcpyDefault = 4
+} hipMemcpyKind;
+
 /* Declared in the order HIP declares it, which is alphabetical by field
  * name rather than logical: blockDim comes BEFORE gridDim. The library
  * reads this struct through a pointer the application owns, so the order
