@@ -198,6 +198,20 @@ CLASS_A = [
     "RKV.runPhis_at",
     "RKV.runStep_cur",
     "RKV.runStepList_cur",
+    # Reading a block's steps again under its own outgoing guard, which
+    # is what bounds a loop-carried address.
+    "RKV.rd_congr",
+    "RKV.evalOp_congr",
+    "RKV.Env.at_ge",
+    "RKV.Env.at_eq_get",
+    "RKV.Env.at_set_ne",
+    "RKV.Env.at_set_self",
+    "RKV.Env.holds_set_claim",
+    "RKV.Iv.subset_trans",
+    "RKV.Env.subset_trans",
+    "RKV.Iv.subset_meet_left",
+    "RKV.reDerive_subset",
+    "RKV.reDerive_holds",
     "RKV.runStepList_append",
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
@@ -207,7 +221,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

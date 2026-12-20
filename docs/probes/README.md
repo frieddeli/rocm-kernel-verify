@@ -167,15 +167,21 @@ address, which an interval cannot carry. That was not the obstacle. The
 obstacle was in the checker: `checkPhi` read every phi arm in the block's
 own environment, whichever edge the arm arrived on, so a counter that
 grows could not fit its own claim however the certificate was written.
-Version 0.22 gives each edge its own environment, and the back edge of
-split-K's loop now carries the guard it passed. Intervals were enough;
-what was missing was reading them on the right edge.
+Version 0.22 gave each edge its own environment, and 0.23 reads the
+block's steps again under the edge's refinement. Both of split-K's
+loop-carried loads now bound and fit. Intervals were enough; what was
+missing was reading them on the right edge, and then reading the steps
+again once the edge had been refined.
 
 The reading was caught the same way the fourth one should have been: by
 checking the claim against the thing itself. Four frontend changes made
 the loads bound, and running the Lean checker on the result showed it
-refused them, which located the obstacle in one step. See the roadmap for
-the one derivation still missing.
+refused them, which located the obstacle in one step.
+
+What declines split-K now is one LDS read, four bytes past its tile,
+because its address is a multiple of 128 and an interval carries no
+alignment. That is a statement about the domain, and this time it was
+measured before it was written down.
 
 **The fourth wrong reading**, and the one that cost most. The three above
 were about the figures. This one was about what they meant: 131840 was read

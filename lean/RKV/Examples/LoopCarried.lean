@@ -1,37 +1,34 @@
 /-
-How far a loop-carried address gets, and the one step that is left.
+A loop-carried address, bounded by the loop's own guard.
 
 The kernel below is split-K's inner loop, cut to the part that matters. A
 counter enters a block from two places at once: from outside with its
 starting value, and from the block's own back edge with whatever the last
 pass produced. The counter runs 0, 256, 512, ... while `counter < 1792`
 holds, so it reaches 2047, and the address takes `counter >>> 5` times
-four bytes, which is 252. A 256-byte buffer holds it.
+four bytes, which is 252. A 256-byte buffer holds it, and the check below
+says so.
 
-The checker used to read every phi arm in the block's own environment,
-whichever edge it arrived on, so the back arm was `counter + 256` against
-a claim for `counter` and no certificate could ever satisfy it. That is
-fixed: `edgeEnv` names what each edge delivers, `checkPhiAt` reads each
-arm in its own edge's environment, and the back edge here now carries the
-guard it passed. The examples below evaluate it: on the back edge the
-counter is 1791 rather than 2047.
+Four pieces make that work, and all four are proved in `Spec/Range.lean`:
 
-One step is left. The refinement bounds the register the guard names, and
-nothing else. The back edge carries `counter + 256`, which is still
-claimed 2303, because the step that computes it ran before the branch was
-taken and is not re-read afterwards. Re-deriving a block's steps under
-its own outgoing guard is what would close this, and it needs a side
-condition the checker does not yet ask for: that no later step overwrites
-an operand an earlier one read. `provesGuard` already asks exactly that
-question of a guard's own registers, through `leaves`, so the machinery
-to ask it of every step exists.
+  * `edgeEnv` names what each edge delivers, and `checkPhiAt` reads each
+    phi arm in the environment its own edge sends rather than in the
+    block's. A block's environment has to cover the pass that leaves the
+    loop, so reading the back arm in it made a growing counter unbounded
+    by construction.
+  * `reDerive` reads the block's steps again under the edge's refinement,
+    so a value computed from the guarded register is bounded too. Here
+    that takes `counter + 256` from 2303 to 2047.
+  * `reReadable` is the side condition that makes re-reading sound: no
+    later step overwrites what an earlier one read or wrote, and no step
+    reads the register it writes. Static single assignment makes all
+    three true, and the check asks rather than assuming.
+  * `ivLshr` divides the bound by a pinned shift amount, which is what
+    turns a counter of 2047 into an index of 63.
 
-Three other pieces are in place and proved, in `Spec/Range.lean`: a right
-shift by a pinned amount divides the bound (`ivLshr_sound`), a bitwise or
-of two `k`-bit values stays under `2 ^ k` (`ivOr_sound`), and a limit held
-in a register needs only an upper bound (`guard_bound_le`). Together they
-are what turns 2047 into 252 rather than leaving it at 2047, and what
-lets split-K's `smin K _` serve as a limit.
+Take the guard away and nothing bounds the counter: the same certificate
+is then refused. Take four bytes off the buffer and it is refused too. A
+bound that survived either would be a bound the kernel never earned.
 
 These are evaluations, not proofs: each uses `native_decide`. That is the
 Class B half of the split, and none of them is counted among the
@@ -106,42 +103,57 @@ def gtLoop : GuardTab := #[[], [gLoop], []]
 example : checkInit kLoop (esLoop.at kLoop.entry) bLoop = true := by
   native_decide
 
-/-- The back edge now carries the guard. The counter is 1791 on it, not
-    the 2047 the block as a whole has to allow. -/
-example : (edgeEnv kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1
+/-- The back edge carries the guard: the counter is 1791 on it, not the
+    2047 the block as a whole has to allow. -/
+example : (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1
     = some (0, 1791) := by native_decide
 
-/-- The next counter is not re-derived from it, so it keeps the block's
-    own claim. This is the step that is left. -/
-example : (edgeEnv kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5
-    = some (0, 2303) := by native_decide
+/-- And the next counter is re-derived from it, so the value the edge
+    really carries is bounded too. The block's own claim is 2303. -/
+example : (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5
+    = some (256, 2047) := by native_decide
 
-/-- 1791 plus 256 is 2047, which is what the counter's claim allows. So
-    the one missing derivation is the whole distance. -/
-example : (1791 : Nat) + 256 = 2047 := by native_decide
-
-/-- Until it is there, the claim that is true of the kernel is refused. -/
+/-- **The claim: the loop-carried load is inside the buffer, on every
+    pass the guard admits.** -/
 example : checkKernelAt kLoop sbLoop esLoop gtLoop bLoop szLoop 7
+    = true := by native_decide
+
+/-- Four bytes short and the check refuses: the load reaches 256. -/
+example : checkKernelAt kLoop sbLoop esLoop gtLoop bLoop #[252] 7
     = false := by native_decide
 
-/-- The arm is what fails, and only the arm. -/
-example : checkPhiAt kLoop esLoop gtLoop kLoop.nregs 7 1
-    { dst := 1, arms := #[(0, .imm 0), (1, .reg 5)] } = false := by
-  native_decide
+/-- Without the guard nothing bounds the counter, and the edge carries
+    the block's own claim. -/
+example : (edgeEnv sbLoop kLoop esLoop #[[], [], []] kLoop.nregs 7 1 1).at 1
+    = some (0, 2047) := by native_decide
 
-/-- Claiming the next counter no larger than the counter satisfies the
-    arm, and is false of the step that produces it, so the whole check
-    still refuses. A gap in what the checker can express is never a way
-    to get a certificate past it. -/
+/-- So the same certificate is refused. -/
+example : checkKernelAt kLoop sbLoop esLoop #[[], [], []] bLoop szLoop 7
+    = false := by native_decide
+
+/-- The shift is what makes the address fit. Claim the index at the
+    counter's own bound, as a walk that kept the bound through the shift
+    would, and the certificate stops being true of the kernel. -/
 example : checkKernelAt kLoop sbLoop
-    #[l0, #[some (0,0), some (0,2047), some (0,63), some (0,63),
-            some (0,252), some (0,2047), some (0,1)], l2]
+    #[l0, #[some (0,0), some (0,2047), some (0,2047), some (0,2047),
+            some (0,8188), some (0,2303), some (0,1)], l2]
     gtLoop bLoop szLoop 7 = false := by native_decide
 
-/-- Without any guard the edge carries nothing, and the counter keeps the
-    block's claim. -/
-example : (edgeEnv kLoop esLoop #[[], [], []] kLoop.nregs 7 1 1).at 1
-    = some (0, 2047) := by native_decide
+/-- A block whose steps cannot be read again is not re-derived. Reading
+    the register a step writes is one way to fail that condition. -/
+example : reReadable
+    [ .assign 1 (.bin .add 32 (.reg 1) (.imm 1)) ] = false := by
+  native_decide
+
+/-- And so is a later step overwriting what an earlier one read. -/
+example : reReadable
+    [ .assign 2 (.bin .add 32 (.reg 1) (.imm 1))
+    , .assign 1 (.const 0) ] = false := by native_decide
+
+/-- The loop's own steps pass it, because clang emits static single
+    assignment. -/
+example : reReadable (kLoop.blocks[1]!).steps.toList = true := by
+  native_decide
 
 end Examples
 end RKV

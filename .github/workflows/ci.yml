@@ -767,31 +767,16 @@ jobs:
           PY
 
       - name: A guard against a kernel argument must be read
+        # A kernel guards its indices against its own arguments, so the
+        # limit is a register. An upper bound on it is enough; a claim
+        # above the limit, or no claim at all, is refused. The check
+        # lives in the suite; this step names it rather than holding a
+        # second copy, because three releases shipped red when a copy
+        # went stale.
         run: |
           set -e
           python3 rkv.py build
-          cat > /tmp/ag.lean <<'LEAN'
-          import RKV.Examples.ArgFits
-          open RKV Examples
-          #eval checkKernelAt kArg sbA esA gtA bA #[256] 5
-          #eval guardOk 5 5 aLoose { cond := 3, reg := 2, w := 32, lim := 64, limReg := some 1 }
-          #eval guardOk 5 5 a0 { cond := 3, reg := 2, w := 32, lim := 64, limReg := some 1 }
-          LEAN
-          LEAN_PATH=lean/.build lean /tmp/ag.lean > /tmp/ag.out
-          cat /tmp/ag.out
-          python3 - <<'PY'
-          import pathlib
-          got = [l.strip() for l in
-                 pathlib.Path("/tmp/ag.out").read_text().splitlines()
-                 if l.strip()]
-          # A kernel guards its indices against its own arguments, so the
-          # limit is a register. It counts as a limit only when the
-          # certificate pins it to one value.
-          assert got[0] == "true", got
-          assert got[1] == "false", got
-          assert got[2] == "true", got
-          print("a register limit is read, and only when it is pinned")
-          PY
+          python3 tests/run_tests.py --only test_range_arg_guard
 
       - name: A kernel this repository compiled must check
         run: |

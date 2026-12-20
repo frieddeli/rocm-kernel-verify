@@ -21,6 +21,22 @@ TOP = None
 MAX64 = 1 << 64
 
 
+class _Bot:
+    """No claim yet, which is not the same as `None`.
+
+    `None` is the top of the lattice: it permits anything. A loop phi
+    that joins its own back edge starts from whatever the join gives it,
+    so starting at top leaves it at top for ever. Starting at bottom lets
+    it descend to the loop's real bound.
+    """
+
+    def __repr__(self):
+        return "BOT"
+
+
+BOT = _Bot()
+
+
 def _meet(a, b):
     """The tighter of two claims."""
     if a is None:
@@ -32,6 +48,10 @@ def _meet(a, b):
 
 def _join(a, b):
     """The looser of two claims, for a block with several entries."""
+    if a is BOT:
+        return b
+    if b is BOT:
+        return a
     if a is None or b is None:
         return None
     return (min(a[0], b[0]), max(a[1], b[1]))
@@ -345,7 +365,60 @@ def _refine(env, guards):
     return out
 
 
-def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs):
+def _re_readable(blk, nregs):
+    """Whether the block's steps can be read again at its end.
+
+    Mirrors `RKV.reReadable`: no later step may overwrite what an earlier
+    one read or wrote, and no step may read the register it writes.
+    Static single assignment makes all three true of compiled IR.
+    """
+    steps = blk["steps"]
+    for i, s in enumerate(steps):
+        if "dst" not in s:
+            continue
+        d = int(s["dst"])
+        reads = _op_regs(s)
+        if d in reads:
+            return False
+        later = set()
+        for t in steps[i + 1:]:
+            if "dst" in t:
+                later.add(int(t["dst"]))
+        if d in later or (reads & later):
+            return False
+    return True
+
+
+def _op_regs(s):
+    """The registers one step reads. Mirrors `RKV.Op.regs`."""
+    out = set()
+    for key in ("a", "b", "c", "base", "idx", "ptr", "val"):
+        o = s.get(key)
+        if isinstance(o, dict) and "r" in o:
+            out.add(int(o["r"]))
+    return out
+
+
+def _rederive(sym_bounds, blk, env, gs, nregs):
+    """Apply a guard, then read the block's steps again under it.
+
+    Mirrors `RKV.reDerive`, meet included: an edge may narrow what the
+    block claims, never widen it. Without this a guard bounds only the
+    register its comparison names, and the value a loop's back edge
+    really carries is computed from that register.
+    """
+    out = _refine(env, gs)
+    for s in blk["steps"]:
+        if "dst" not in s:
+            continue
+        d = int(s["dst"])
+        if d < nregs:
+            out[d] = _meet(out[d], _transfer(sym_bounds, out, s))
+    return out
+
+
+def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs,
+               self_idx=None, self_guards=()):
     """One environment that is true of the whole block.
 
     `checkStepFull` checks every step against a single environment, and a
@@ -357,28 +430,52 @@ def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs):
 
     """
     env = list(incoming)
+    # A register the block itself writes starts at bottom rather than at
+    # top. Without that, a loop phi that reads its own back edge joins
+    # top with top and stays there, so a loop counter never bounds.
+    for ph in blk.get("phis", []):
+        d = int(ph["dst"])
+        if d < nregs and incoming[d] is None:
+            env[d] = BOT
+    for s in blk["steps"]:
+        d = s.get("dst")
+        if d is not None and int(d) < nregs and incoming[int(d)] is None:
+            env[int(d)] = BOT
+    base = list(env)
     for _ in range(nregs + 2):
-        nxt = list(incoming)
+        nxt = list(base)
+        # A value arriving on this block's own back edge passed the
+        # branch that sends control there, so the guard holds of it, and
+        # the steps may be read again under it. `RKV.edgeEnv` does the
+        # same on the checker's side; refining the whole block's claim
+        # would not be sound, because the pass that leaves the loop need
+        # not satisfy the guard.
+        renv = env
+        if self_guards:
+            renv = _rederive(sym_bounds, blk, env, self_guards, nregs)
         for ph in blk.get("phis", []):
             d = int(ph["dst"])
             claim = None
             first = True
             for arm in ph["arms"]:
-                v = _opd(env, arm[1])
+                src = env if int(arm[0]) != self_idx else renv
+                v = _opd(src, arm[1])
                 claim = v if first else _join(claim, v)
                 first = False
             if d < nregs:
-                nxt[d] = _join(incoming[d], claim)
+                nxt[d] = _join(base[d], claim)
         for s in blk["steps"]:
             if "dst" not in s:
                 continue
             d = int(s["dst"])
             if d < nregs:
-                nxt[d] = _join(incoming[d], _transfer(sym_bounds, nxt, s))
+                nxt[d] = _join(base[d], _transfer(sym_bounds, nxt, s))
         if nxt == env:
-            return env
+            break
         env = nxt
-    return env
+    # A register still at bottom was never reached. Report it as
+    # anything, which is what the rest of the walk expects.
+    return [None if v is BOT else v for v in env]
 
 
 def analyse(kir, sym_bounds, scalars):
@@ -429,7 +526,16 @@ def analyse(kir, sym_bounds, scalars):
         i = work.pop()
         hits[i] += 1
         blk = kir["blocks"][i]
-        env = _block_env(kir, sym_bounds, bufs, incoming[i], blk, nregs)
+        # A block whose branch returns to itself may use its own guard on
+        # that edge, which is what bounds a loop counter.
+        t0 = blk["term"]
+        selfg = ()
+        if (t0.get("t") == "br" and int(t0.get("then", -1)) == i
+                and int(t0.get("else", -2)) != i
+                and _re_readable(blk, nregs)):
+            selfg = tuple(_guards(kir, blk, incoming[i], nregs))
+        env = _block_env(kir, sym_bounds, bufs, incoming[i], blk, nregs,
+                         self_idx=i, self_guards=selfg)
         if envs[i] == env:
             continue
         envs[i] = env
@@ -439,7 +545,15 @@ def analyse(kir, sym_bounds, scalars):
         if term["t"] == "jmp":
             edges.append((int(term["b"]), env))
         elif term["t"] == "br":
-            edges.append((int(term["then"]), _refine(env, guards[i])))
+            # The checker reads the block's steps again on this edge,
+            # so the proposer must too, or it would claim less than the
+            # certificate can carry.
+            if (_re_readable(blk, nregs)
+                    and int(term["then"]) != int(term["else"])):
+                out_then = _rederive(sym_bounds, blk, env, guards[i], nregs)
+            else:
+                out_then = _refine(env, guards[i])
+            edges.append((int(term["then"]), out_then))
             edges.append((int(term["else"]), env))
         for nxt, out in edges:
             if nxt >= nblocks:

@@ -511,9 +511,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.22. Eight specs, ten worked examples, three wait-counter
+Version 0.23. Eight specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and
-one hundred and twenty-six theorems in the Lean kernel. Every spec on the
+one hundred and thirty-eight theorems in the Lean kernel. Every spec on the
 roadmap is built,
 a case file may ask about a declared set of launches or a range of them,
 and P0-6
@@ -522,9 +522,10 @@ translate.
 
 Not done, in order:
 
-1. The split-K kernel's **loop-carried** matrix loads. A range of
-   launches is done, and P0-8 is the spec that answers one; what is still
-   open is the two accesses no range analysis here can bound.
+1. An **alignment** claim, which is the one access left in the split-K
+   kernel. A range of launches is done, P0-8 is the spec that answers
+   one, and the loop-carried matrix loads now bound; what is still open
+   is one LDS read that misses its tile by four bytes.
 
    A **range**, such as every `n` from 1 to 100000, needs a bound that
    moves with `n`, because over a range the address and the buffer both
@@ -617,46 +618,64 @@ Not done, in order:
    `i <= n` bounds it at `n`, so the store reaches `4n + 4` and it does
    not. The tool's own output for both is shown above.
 
-   **The two matrix loads are what is left, and the distance is now one
-   step.** They are loop-carried: the counter enters its block from two
-   places at once, from outside with its starting value and from the
-   block's own back edge with whatever the last pass produced.
+   **The two matrix loads now bound.** They are loop-carried: the
+   counter enters its block from two places at once, from outside with
+   its starting value and from the block's own back edge with whatever
+   the last pass produced.
 
-   The checker used to read every phi arm in the block's own
-   environment, whichever edge it arrived on. A counter that grows was
-   then unbounded by construction: the back arm is `counter + 256`
-   against a claim for `counter`, so no certificate could satisfy it,
-   however the certificate was written. That is fixed. `edgeEnv` names
-   what each edge delivers, `checkPhiAt` reads each arm in its own
-   edge's environment, and `runBlock_at` now carries which edge control
-   arrived on. On split-K's loop the back edge carries the guard it
-   passed: the counter is 1791 on it rather than the 2047 the block as a
-   whole must allow.
+   Two things were wrong, both in the checker. It read every phi arm in
+   the block's own environment, whichever edge the arm arrived on; and a
+   block's environment has to cover the pass that leaves the loop, so a
+   counter that grows was unbounded by construction. The back arm is
+   `counter + 256` against a claim for `counter`, and widening the claim
+   widens the arm with it, so no certificate could satisfy the check
+   however it was written. Then, once each edge had its own environment,
+   the guard still bounded only the register its comparison names, while
+   the value the edge really carries is computed from that register.
 
-   One step is left, and `lean/RKV/Examples/LoopCarried.lean` evaluates
-   exactly where it stops. The refinement bounds the register the guard
-   names and nothing else, so the value the back edge actually carries,
-   `counter + 256`, keeps the block's own claim of 2303 rather than
-   becoming 2047. Re-deriving a block's steps under its own outgoing
-   guard would close it, and needs a side condition the checker does not
-   yet ask for: that no later step overwrites an operand an earlier one
-   read. `provesGuard` already asks that question of a guard's own
-   registers, through `leaves`.
+   `edgeEnv` names what each edge delivers and `checkPhiAt` reads each
+   arm through it. `reDerive` reads the block's steps again under the
+   edge's refinement, met with the claim already there, so an edge can
+   only narrow what the block claims. `reReadable` is the side condition
+   that makes re-reading sound: no later step may overwrite what an
+   earlier one read or wrote, and no step may read the register it
+   writes. Static single assignment makes all three true, and the check
+   asks rather than assuming.
 
-   Three supporting pieces landed with the per-edge phi and are proved:
-   a right shift by a pinned amount divides the bound
-   (`ivLshr_sound`), a bitwise or of two `k`-bit values stays under
-   `2 ^ k` (`ivOr_sound`), and a limit held in a register needs only an
-   upper bound rather than an exact one (`guard_bound_le`). The first
-   two are what turn a counter of 2047 into an address of 252 instead of
-   2047; the third is what lets split-K's `smin K _` serve as a limit at
-   all. Until the last step is there, P0-8 declines these two accesses by
-   name rather than guessing, and P0-7 does the same.
+   On a loop with the counter running 0, 256, ... while
+   `counter < 1792`:
+
+   | | claim |
+   |---|---|
+   | the block, which must cover the pass that leaves | counter 2047, next 2303 |
+   | the back edge, which carries the guard | counter 1791, next 2047 |
+
+   The address takes `counter >>> 5` times four bytes, which is 252, and
+   `checkKernelAt` says the load is inside a 256-byte buffer. Four bytes
+   short it is refused, and without the guard it is refused, so the bound
+   is one the kernel earned. `lean/RKV/Examples/LoopCarried.lean`
+   evaluates all of it.
+
+   Three supporting pieces are proved alongside: a right shift by a
+   pinned amount divides the bound (`ivLshr_sound`), a bitwise or of two
+   `k`-bit values stays under `2 ^ k` (`ivOr_sound`), and a limit held in
+   a register needs only an upper bound rather than an exact one
+   (`guard_bound_le`). The first two turn a counter of 2047 into an
+   address of 252; the third is what lets split-K's `smin K _` serve as a
+   limit at all.
+
+   **What declines split-K now is a different access.** Both loop-carried
+   loads bound and fit. One LDS read does not: it is bounded at 8196
+   bytes of an 8192-byte tile, four bytes over. The address is a multiple
+   of 128, which the walk cannot see, so an `or` folding a small field
+   into a large one keeps 127 bytes it cannot use. Seeing it needs an
+   alignment claim, which this domain does not carry. P0-7 and P0-8
+   decline that access by name rather than guessing.
 
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. One hundred and twenty-six
+   the cases where its bound would not hold. One hundred and thirty-eight
    hand-written theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one

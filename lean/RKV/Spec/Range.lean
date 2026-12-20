@@ -2006,6 +2006,95 @@ def leaves (j : Nat) (steps : List Step) : Bool :=
     | none => true
     | some d => d != j
 
+/-! ### Reading a block's steps again, at the end of the block
+
+A guard on an edge bounds the register the comparison names, and nothing
+else. The value the edge really carries is often computed *from* that
+register, so to use the guard the block's steps have to be read a second
+time, under the refinement.
+
+That is sound only when each step's result can still be read at the end
+of the block: the registers it read must hold the same values then as
+when it ran, and so must the register it wrote. `leaves` already decides
+that question, and `provesGuard` already asks it of a guard's own
+registers. These ask it of every step.
+-/
+
+/-- The registers an operand reads. -/
+def Opd.regs : Opd → List Nat
+  | .reg r => [r]
+  | .imm _ => []
+
+/-- The registers an operation reads. -/
+def Op.regs : Op → List Nat
+  | .sym _ => []
+  | .const _ => []
+  | .bin _ _ a b => a.regs ++ b.regs
+  | .cast _ _ _ a => a.regs
+  | .icmp _ _ a b => a.regs ++ b.regs
+  | .sel cnd a b => cnd.regs ++ a.regs ++ b.regs
+  | .gep base idx _ _ _ => base.regs ++ idx.regs
+
+/-- Whether every step's result can be read again at the end of the
+    block: nothing later overwrites what it read or what it wrote, and it
+    does not read the register it writes. Static single assignment makes
+    all three true, and the check asks rather than assuming. -/
+def reReadable : List Step → Bool
+  | [] => true
+  | s :: rest =>
+      (match s with
+       | .assign d op =>
+           leaves d rest && (Op.regs op).all (fun r => leaves r rest)
+             && !(Op.regs op).contains d
+       | _ => true)
+      && reReadable rest
+
+/-- Reading an operand depends only on the registers it names. -/
+theorem rd_congr {regs1 regs2 : Array Val} {a : Opd}
+    (h : ∀ r ∈ a.regs, regs1[r]! = regs2[r]!) :
+    rd regs1 a = rd regs2 a := by
+  cases a with
+  | reg i => exact h i (by simp [Opd.regs])
+  | imm v => rfl
+
+/-- And so does evaluating an operation. -/
+theorem evalOp_congr {c : Ctx} {blk : Nat} {regs1 regs2 : Array Val}
+    {op : Op} (h : ∀ r ∈ op.regs, regs1[r]! = regs2[r]!) :
+    evalOp c blk regs1 op = evalOp c blk regs2 op := by
+  cases op with
+  | sym s => rfl
+  | const v => rfl
+  | bin o w a b =>
+      have ha : rd regs1 a = rd regs2 a :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      have hb : rd regs1 b = rd regs2 b :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      simp only [evalOp, ha, hb]
+  | cast o f w a =>
+      have ha : rd regs1 a = rd regs2 a :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      simp only [evalOp, ha]
+  | icmp o w a b =>
+      have ha : rd regs1 a = rd regs2 a :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      have hb : rd regs1 b = rd regs2 b :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      simp only [evalOp, ha, hb]
+  | sel cnd a b =>
+      have hc : rd regs1 cnd = rd regs2 cnd :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      have ha : rd regs1 a = rd regs2 a :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      have hb : rd regs1 b = rd regs2 b :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      simp only [evalOp, hc, ha, hb]
+  | gep base idx iw sc off =>
+      have hbs : rd regs1 base = rd regs2 base :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      have hix : rd regs1 idx = rd regs2 idx :=
+        rd_congr fun r hr => h r (by simp [Op.regs, hr])
+      simp only [evalOp, hbs, hix]
+
 /-- Running steps that never write a register leaves its value alone.
 
     This is what lets a comparison's result still be the flag the branch
@@ -2041,6 +2130,7 @@ theorem runStepList_untouched {c : Ctx} {blk j : Nat} :
         rw [runStepList_untouched rest (by simpa [leaves] using h2) hrun,
             hrest]
 
+
 /-- The register file never changes size: every write is a `set!`.
 
     This matters because a write past the end is dropped and the read
@@ -2074,6 +2164,153 @@ theorem runStepList_size {c : Ctx} {blk : Nat} :
       · exact absurd hrun (by simp)
       · next mid hmid =>
         rw [runStepList_size rest hrun, runStep_size hmid]
+
+/-- The block's own steps, read again from a given environment.
+
+    Each step narrows its destination's claim to the transfer function of
+    its operands, read in the environment built so far. Over a refined
+    environment that is what carries a guard from the register it names
+    to the values computed from it. -/
+def reDerive (sb : SymBounds) (nregs : Nat) (e : Env) : List Step → Env
+  | [] => e
+  | .assign d op :: rest =>
+      -- The claim is met with the one already there, so an edge can only
+      -- narrow what the block claims, never widen it. A destination the
+      -- register file does not hold is left alone: out of range a write
+      -- is dropped, so there is nothing to narrow.
+      reDerive sb nregs
+        (if d < nregs then e.set! d (ivMeet (e.at d) (transfer sb e op))
+         else e) rest
+  | _ :: rest => reDerive sb nregs e rest
+
+/-- Out of range an environment claims nothing. -/
+theorem Env.at_ge {e : Env} {i : Nat} (h : e.size ≤ i) : e.at i = none := by
+  simp only [Env.at]
+  exact dite_eq_right_of_eq_false (eq_false (by omega))
+
+/-- `Env.at` is the total read, so it agrees with `getElem!` in range and
+    claims nothing out of it. -/
+theorem Env.at_eq_get {e : Env} {i : Nat} (h : i < e.size) :
+    e.at i = e[i]! := by
+  simp only [Env.at, dite_eq_left_of_eq_true (eq_true h)]
+  exact (getElem!_pos e i h).symm
+
+/-- Setting one register's claim leaves the others alone. -/
+theorem Env.at_set_ne {e : Env} {d i : Nat} {v : Iv} (h : d ≠ i) :
+    Env.at (e.set! d v) i = e.at i := by
+  by_cases hi : i < e.size
+  · rw [Env.at_eq_get (by simpa using hi), Env.at_eq_get hi,
+        Array.getElem!_set!_ne e d i v h]
+  · simp only [Env.at]
+    rw [dite_eq_right_of_eq_false (eq_false (by simpa using hi)),
+        dite_eq_right_of_eq_false (eq_false hi)]
+
+/-- And sets the one it names, when it is in range. -/
+theorem Env.at_set_self {e : Env} {d : Nat} {v : Iv} (h : d < e.size) :
+    Env.at (e.set! d v) d = v := by
+  rw [Env.at_eq_get (by simpa using h),
+      Array.getElem!_set!_self e d v h]
+
+/-- Narrowing one register's claim to something the file satisfies keeps
+    the environment true of the file. -/
+theorem Env.holds_set_claim {e : Env} {regs : Array Val} {d : Nat} {v : Iv}
+    (h : e.holds regs) (hv : v.holds regs[d]!.v) :
+    Env.holds (e.set! d v) regs := by
+  intro i
+  by_cases hd : d = i
+  · subst hd
+    by_cases hs : d < e.size
+    · rw [Env.at_set_self hs]; exact hv
+    · -- Out of range the write is dropped, and the old claim stands.
+      simp only [Env.at]
+      rw [dite_eq_right_of_eq_false (eq_false (by simpa using hs))]
+      exact trivial
+  · rw [Env.at_set_ne hd]; exact h i
+
+/-- **Re-reading a block's steps is sound.**
+
+    If an environment is true of the registers at the end of a block, so
+    is the environment its steps re-derive. Each step's result can still
+    be read there, which `reReadable` decides, so narrowing a
+    destination's claim to the transfer of its operands' claims stays
+    true of the value the register actually holds. -/
+theorem reDerive_holds {sb : SymBounds} {c : Ctx} {blk nregs : Nat}
+    (hc : c.within sb) :
+    ∀ (steps : List Step) {st mid : St} {e : Env},
+      st.regs.size = nregs →
+      reReadable steps = true →
+      runStepList c blk st steps = .ok mid →
+      e.holds mid.regs →
+      (reDerive sb nregs e steps).holds mid.regs
+  | [], st, mid, e, _, _, _, h => h
+  | s :: rest, st, mid, e, hsz, hre, hrun, h => by
+      simp only [runStepList, bind, Except.bind] at hrun
+      split at hrun
+      · exact absurd hrun (by simp)
+      · next s1 hs1 =>
+        simp only [reReadable, Bool.and_eq_true] at hre
+        obtain ⟨hhead, htail⟩ := hre
+        have hsz1 : s1.regs.size = nregs := by
+          rw [runStep_size hs1]; exact hsz
+        cases s with
+        | assign d op =>
+          simp only [Bool.and_eq_true, Bool.not_eq_true',
+                     List.all_eq_true] at hhead
+          obtain ⟨⟨hleavesD, hleavesR⟩, hnotself⟩ := hhead
+          simp only [reDerive]
+          refine reDerive_holds hc rest hsz1 htail hrun ?_
+          split
+          · next hdr =>
+            refine Env.holds_set_claim h ?_
+            -- The step's own result is still in `d` at the end.
+            have hd : mid.regs[d]! = s1.regs[d]! :=
+              runStepList_untouched rest hleavesD hrun
+            simp only [runStep, bind, Except.bind] at hs1
+            split at hs1
+            · exact absurd hs1 (by simp)
+            · next v hv =>
+              simp only [Except.ok.injEq] at hs1
+              subst hs1
+              -- Every register the step read is unchanged, so the
+              -- operation may be evaluated at the end instead.
+              have hsame : ∀ r ∈ Op.regs op, st.regs[r]! = mid.regs[r]! := by
+                intro r hr
+                have hdne : d ≠ r := by
+                  intro hh
+                  subst hh
+                  simp only [List.contains, List.elem_eq_mem,
+                             decide_eq_false_iff_not] at hnotself
+                  exact hnotself hr
+                have h1 : (st.regs.set! d v)[r]! = st.regs[r]! :=
+                  Array.getElem!_set!_ne st.regs d r v hdne
+                have h2 : mid.regs[r]! = (st.regs.set! d v)[r]! :=
+                  runStepList_untouched rest (hleavesR r hr) hrun
+                rw [h2, h1]
+              have hcong : evalOp c blk mid.regs op = .ok v := by
+                rw [← evalOp_congr hsame]; exact hv
+              rw [hd, Array.getElem!_set!_self st.regs d v (by omega)]
+              -- Both halves of the meet hold: the claim already there,
+              -- and the transfer of the operands' claims.
+              refine ivMeet_sound ?_ (transfer_sound h hc op hcong)
+              have := h d
+              rw [hd, Array.getElem!_set!_self st.regs d v (by omega)] at this
+              exact this
+          · exact h
+        | store site ptr bytes =>
+          simp only [reDerive]
+          exact reDerive_holds hc rest hsz1 htail hrun h
+        | load site ptr bytes =>
+          simp only [reDerive]
+          exact reDerive_holds hc rest hsz1 htail hrun h
+        | barrier site =>
+          simp only [reDerive]
+          exact reDerive_holds hc rest hsz1 htail hrun h
+        | ldsStore site ptr bytes val =>
+          simp only [reDerive]
+          exact reDerive_holds hc rest hsz1 htail hrun h
+        | ldsLoad site ptr bytes =>
+          simp only [reDerive]
+          exact reDerive_holds hc rest hsz1 htail hrun h
 
 /-- A step never moves the block pointer.
 
@@ -2468,6 +2705,17 @@ theorem envsWidthOk_sound {es : Envs} {width : Nat}
 def Env.subset (a b : Env) (width : Nat) : Bool :=
   (List.range width).all fun i => (a.at i).subset (b.at i)
 
+theorem Iv.subset_trans {a b c : Iv} (hab : a.subset b = true)
+    (hbc : b.subset c = true) : a.subset c = true := by
+  match a, b, c with
+  | _, _, none => rfl
+  | none, none, some _ => exact hbc
+  | none, some _, some _ => exact absurd hab (by simp [Iv.subset])
+  | some _, none, some _ => exact absurd hbc (by simp [Iv.subset])
+  | some (la, ha), some (lb, hb), some (lc, hc) =>
+      simp only [Iv.subset, Bool.and_eq_true, decide_eq_true_eq] at *
+      omega
+
 theorem Iv.subset_refl (a : Iv) : a.subset a = true := by
   match a with
   | none => rfl
@@ -2478,6 +2726,69 @@ theorem Env.subset_refl (a : Env) (width : Nat) :
   simp only [Env.subset, List.all_eq_true]
   intro i _
   exact Iv.subset_refl _
+
+theorem Env.subset_trans {a b c : Env} {width : Nat}
+    (hab : a.subset b width = true) (hbc : b.subset c width = true) :
+    a.subset c width = true := by
+  simp only [Env.subset, List.all_eq_true] at *
+  intro i hi
+  exact Iv.subset_trans (hab i hi) (hbc i hi)
+
+/-- Meeting narrows: a met claim sits inside each half. -/
+theorem Iv.subset_meet_left (a b : Iv) : (ivMeet a b).subset a = true := by
+  match a, b with
+  | none, b => match b with
+    | none => rfl
+    | some (lb, hb) => rfl
+  | some (la, ha), none => exact Iv.subset_refl _
+  | some (la, ha), some (lb, hb) =>
+      simp only [ivMeet, Iv.subset, Bool.and_eq_true, decide_eq_true_eq]
+      omega
+
+/-- So re-reading a block's steps can only narrow an environment. An edge
+    never claims more than the block it leaves. -/
+theorem reDerive_subset {sb : SymBounds} {nregs width : Nat} :
+    ∀ (steps : List Step) (e : Env),
+      Env.subset (reDerive sb nregs e steps) e width = true
+  | [], e => Env.subset_refl _ _
+  | s :: rest, e => by
+      cases s with
+      | assign d op =>
+        simp only [reDerive]
+        split
+        · next hd =>
+          refine Env.subset_trans (reDerive_subset rest _) ?_
+          -- Only `d` moved, and it moved to a claim inside the old one.
+          simp only [Env.subset, List.all_eq_true]
+          intro i _
+          by_cases hdi : d = i
+          · subst hdi
+            by_cases hes : d < e.size
+            · rw [Env.at_set_self hes]
+              exact Iv.subset_meet_left _ _
+            · -- Out of the environment's range the write is dropped, so
+              -- the claim is the one that was there.
+              have h1 : Env.at (e.set! d (ivMeet (e.at d)
+                  (transfer sb e op))) d = none :=
+                Env.at_ge (by simpa using Nat.le_of_not_lt hes)
+              have h2 : e.at d = none :=
+                Env.at_ge (Nat.le_of_not_lt hes)
+              rw [h1, h2]
+              exact Iv.subset_refl _
+          · rw [Env.at_set_ne hdi]
+            exact Iv.subset_refl _
+        · exact reDerive_subset rest e
+      | store site ptr bytes =>
+        simp only [reDerive]; exact reDerive_subset rest e
+      | load site ptr bytes =>
+        simp only [reDerive]; exact reDerive_subset rest e
+      | barrier site =>
+        simp only [reDerive]; exact reDerive_subset rest e
+      | ldsStore site ptr bytes val =>
+        simp only [reDerive]; exact reDerive_subset rest e
+      | ldsLoad site ptr bytes =>
+        simp only [reDerive]; exact reDerive_subset rest e
+
 
 theorem Env.subset_sound {a b : Env} {width : Nat} {regs : Array Val}
     (hw : b.size ≤ width)
@@ -2855,7 +3166,8 @@ def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
           if !gs.isEmpty
               && guardsForced nregs cr blk.steps.toList gs
               && guardsOk nregs width (es.at i) gs
-              && provesGuards gs blk.steps.toList then
+              && provesGuards gs blk.steps.toList
+              && reReadable blk.steps.toList then
             -- The guards hold on the `then` edge only.
             (refineEnvs (es.at i) gs).subset (es.at t) width
               && (es.at i).subset (es.at f) width
@@ -2875,7 +3187,7 @@ def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
     `checkTerm` guarantees every edge delivers. A branch whose two edges
     lead to the same block gives it too: control can arrive either way,
     and only one way proves the guard. -/
-def edgeEnv (k : Kernel) (es : Envs) (gt : GuardTab)
+def edgeEnv (sb : SymBounds) (k : Kernel) (es : Envs) (gt : GuardTab)
     (nregs width q t : Nat) : Env :=
   if h : q < k.blocks.size then
     let blk := k.blocks[q]'h
@@ -2885,30 +3197,35 @@ def edgeEnv (k : Kernel) (es : Envs) (gt : GuardTab)
         if t == tt && t != ff && !gs.isEmpty
             && guardsForced nregs cr blk.steps.toList gs
             && guardsOk nregs width (es.at q) gs
-            && provesGuards gs blk.steps.toList then
-          refineEnvs (es.at q) gs
+            && provesGuards gs blk.steps.toList
+            && reReadable blk.steps.toList then
+          -- The guard bounds the register the comparison names. Reading
+          -- the block's steps again under it carries that bound to the
+          -- values computed from it, which is what a loop's back edge
+          -- really delivers.
+          reDerive sb nregs (refineEnvs (es.at q) gs) blk.steps.toList
         else es.at t
     | _ => es.at t
   else es.at t
 
 /-- Every arm of a phi must fit its destination's claim, read in the
     environment that arm's own edge sends. -/
-def checkPhiAt (k : Kernel) (es : Envs) (gt : GuardTab)
+def checkPhiAt (sb : SymBounds) (k : Kernel) (es : Envs) (gt : GuardTab)
     (nregs width t : Nat) (p : Phi) : Bool :=
   p.arms.all fun a =>
-    (ivOpd (edgeEnv k es gt nregs width a.1 t) a.2).subset
+    (ivOpd (edgeEnv sb k es gt nregs width a.1 t) a.2).subset
       ((es.at t).at p.dst)
 
-def checkPhisAt (k : Kernel) (es : Envs) (gt : GuardTab)
+def checkPhisAt (sb : SymBounds) (k : Kernel) (es : Envs) (gt : GuardTab)
     (nregs width t : Nat) (phis : Array Phi) : Bool :=
-  phis.all (checkPhiAt k es gt nregs width t)
+  phis.all (checkPhiAt sb k es gt nregs width t)
 
 /-- Whether the per-block certificate justifies the whole kernel. -/
 def checkKernelAt (k : Kernel) (sb : SymBounds) (es : Envs) (gt : GuardTab)
     (b : BufEnv) (sizes : BufSizes) (width : Nat) : Bool :=
   (List.range k.blocks.size).all fun i =>
     let blk := k.blocks[i]!
-    checkPhisAt k es gt k.nregs width i blk.phis && checkPhisBuf b blk.phis
+    checkPhisAt sb k es gt k.nregs width i blk.phis && checkPhisBuf b blk.phis
       && checkStepsFull sb (es.at i) b sizes blk.steps.toList
       && checkTerm es gt k.nregs width i blk
 
@@ -2921,7 +3238,7 @@ theorem edgeEnv_subset {k : Kernel} {es : Envs} {gt : GuardTab}
     {sb : SymBounds} {b : BufEnv} {sizes : BufSizes} {width : Nat}
     (hchk : checkKernelAt k sb es gt b sizes width = true)
     (q t : Nat) (_ht : t < k.blocks.size) :
-    (edgeEnv k es gt k.nregs width q t).subset (es.at t) width = true := by
+    (edgeEnv sb k es gt k.nregs width q t).subset (es.at t) width = true := by
   simp only [edgeEnv]
   split
   · next hq =>
@@ -2932,7 +3249,7 @@ theorem edgeEnv_subset {k : Kernel} {es : Envs} {gt : GuardTab}
         -- The refined environment is what `checkTerm` compared against
         -- the `then` edge's claim.
         simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hcond
-        obtain ⟨⟨⟨⟨⟨hteq, hne⟩, hgs⟩, hforced⟩, hok⟩, hpv⟩ := hcond
+        obtain ⟨⟨⟨⟨⟨⟨hteq, hne⟩, hgs⟩, hforced⟩, hok⟩, hpv⟩, hrr⟩ := hcond
         simp only [checkKernelAt] at hchk
         have hm : q ∈ List.range k.blocks.size := by simpa using hq
         have hb := List.all_eq_true.mp hchk q hm
@@ -2943,10 +3260,12 @@ theorem edgeEnv_subset {k : Kernel} {es : Envs} {gt : GuardTab}
         simp only [checkTerm, hterm] at hterm'
         rw [ite_eq_left_of_eq_true _ _ (eq_true (by
           simp only [Bool.and_eq_true]
-          exact ⟨⟨⟨hgs, hforced⟩, hok⟩, hpv⟩))] at hterm'
+          exact ⟨⟨⟨⟨hgs, hforced⟩, hok⟩, hpv⟩, hrr⟩))] at hterm'
         simp only [Bool.and_eq_true] at hterm'
         rw [hteq]
-        exact hterm'.1
+        -- The edge narrows the refinement further, and `checkTerm` put
+        -- the refinement inside the target's claim.
+        exact Env.subset_trans (reDerive_subset _ _) hterm'.1
       · exact Env.subset_refl _ _
     · exact Env.subset_refl _ _
   · exact Env.subset_refl _ _
@@ -2962,13 +3281,13 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
     (hc : c.within sb)
     (hwid : ∀ j, (es.at j).size ≤ width)
     (hsize : st.regs.size = k.nregs)
-    (hedge : (edgeEnv k es gt k.nregs width st.prev st.cur).holds st.regs)
+    (hedge : (edgeEnv sb k es gt k.nregs width st.prev st.cur).holds st.regs)
     (hbuf : b.holds st.regs)
     (hev : EventsOk k sizes c st.ev)
     (hchk : checkKernelAt k sb es gt b sizes width = true)
     (hrun : runBlock k c st = .ok r) :
     (∀ st', r = .inl st' →
-        (edgeEnv k es gt k.nregs width st'.prev st'.cur).holds st'.regs
+        (edgeEnv sb k es gt k.nregs width st'.prev st'.cur).holds st'.regs
           ∧ b.holds st'.regs
           ∧ EventsOk k sizes c st'.ev ∧ st'.regs.size = k.nregs)
       ∧ (∀ evs, r = .inr evs → EventsOk k sizes c evs) := by
@@ -2984,7 +3303,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
     · exact absurd hrun (by simp)
     · next regs hphis =>
       -- The checks for this block.
-      have hall : checkPhisAt k es gt k.nregs width st.cur
+      have hall : checkPhisAt sb k es gt k.nregs width st.cur
             (k.blocks[st.cur]'hcur).phis = true
           ∧ checkPhisBuf b (k.blocks[st.cur]'hcur).phis = true
           ∧ checkStepsFull sb (es.at st.cur) b sizes
@@ -3005,7 +3324,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
       -- edge, where the counter that took it has passed the test.
       have hiv' : (es.at st.cur).holds regs := by
         refine runPhis_at
-          (E := fun q => edgeEnv k es gt k.nregs width q st.cur)
+          (E := fun q => edgeEnv sb k es gt k.nregs width q st.cur)
           _ hiv hedge ?_ hphis
         intro pp hpp a ha
         have h2 := all_of_mem hall.1 hpp
@@ -3074,7 +3393,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
                   next hgood =>
                     simp only [Bool.and_eq_true,
                                Bool.not_eq_true'] at hgood
-                    obtain ⟨⟨⟨hne, hcond⟩, hoks⟩, hpgs⟩ := hgood
+                    obtain ⟨⟨⟨⟨hne, hcond⟩, hoks⟩, hpgs⟩, hrr⟩ := hgood
                     simp only [Bool.and_eq_true] at hterm
                     by_cases hz : (rd mid.regs (Opd.reg cr)).v = 0
                     · -- The guards are false, so the `else` edge is taken
@@ -3100,10 +3419,16 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
                                    Bool.false_and]
                         exact Env.subset_sound (hwid t) hterm.2 hivm
                       have hbneq : (t != f) = true := by simpa using htf
-                      simp only [edgeEnv, hmidcur, dite_eq_left_of_eq_true (eq_true hcur), hbr,
+                      simp only [edgeEnv, hmidcur,
+                                 dite_eq_left_of_eq_true (eq_true hcur), hbr,
                                  beq_self_eq_true, hbneq, hne, hcond,
-                                 hoks, hpgs, Bool.and_true,
+                                 hoks, hpgs, hrr, Bool.and_true,
                                  Bool.not_false, ite_true]
+                      -- The guard holds on this edge, and the block's
+                      -- steps may be read again under it.
+                      refine reDerive_holds
+                        (st := { st with regs := regs }) hc _ hsz' hrr
+                        hstepsL ?_
                       refine refineEnvs_holds _ _ hivm ?_
                       -- Each guard separately: the flag it set is the one
                       -- the branch read, so each really bounds.
@@ -3184,10 +3509,10 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
                     rw [ite_eq_right_of_eq_false _ _ (eq_false (by
                       intro hp
                       simp only [Bool.and_eq_true] at hp
-                      obtain ⟨⟨⟨⟨⟨_, _⟩, hgs⟩, hfc⟩, hok⟩, hpv⟩ := hp
+                      obtain ⟨⟨⟨⟨⟨⟨_, _⟩, hgs⟩, hfc⟩, hok⟩, hpv⟩, hrr⟩ := hp
                       exact hbad (by
                         simp only [Bool.and_eq_true]
-                        exact ⟨⟨⟨hgs, hfc⟩, hok⟩, hpv⟩)))]
+                        exact ⟨⟨⟨⟨hgs, hfc⟩, hok⟩, hpv⟩, hrr⟩)))]
                     refine Env.subset_sound (hwid _) ?_ hivm
                     split
                     · exact hterm.2
@@ -3213,7 +3538,7 @@ theorem runFuel_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
     (hchk : checkKernelAt k sb es gt b sizes width = true) :
     ∀ (fuel : Nat) {st : St} {evs : Array Event},
       st.regs.size = k.nregs →
-      (edgeEnv k es gt k.nregs width st.prev st.cur).holds st.regs →
+      (edgeEnv sb k es gt k.nregs width st.prev st.cur).holds st.regs →
       b.holds st.regs →
       EventsOk k sizes c st.ev →
       runFuel k c fuel st = .ok evs →
@@ -3260,7 +3585,7 @@ theorem rangeSoundAt {k : Kernel} {sb : SymBounds} {es : Envs}
   simp only [run] at hrun
   -- Control reaches the entry from outside, so `prev` names no block and
   -- the edge delivers the entry's own claim.
-  have hedge : (edgeEnv k es gt k.nregs width k.blocks.size k.entry).holds
+  have hedge : (edgeEnv sb k es gt k.nregs width k.blocks.size k.entry).holds
       (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList) := by
     have hno : ¬ (k.blocks.size < k.blocks.size) := by omega
     simpa only [edgeEnv,

@@ -1209,3 +1209,30 @@ never give. Better to leave it precisely described than half proved.
     as evaluated fact rather than prose, and said what would close it.
 11. Did NOT claim the entry closed. The roadmap says how far it got and
     where it stops.
+
+## 0.23.0 — a loop-carried address, bounded
+
+1. Picked up where 0.22.0 stopped: the back edge carried the guard, but
+   the value it really carries is computed from the guarded register and
+   kept the block's own claim.
+2. Added `reDerive`, which reads the block's steps again under the edge's
+   refinement, and meets each result with the claim already there so an
+   edge can only narrow what the block claims.
+3. The side condition is what makes it sound, and it had to be asked, not
+   assumed: `reReadable` checks that no later step overwrites what an
+   earlier one read or wrote, and that no step reads the register it
+   writes. `evalOp_congr` is what it buys.
+4. Measured on the loop before believing it: the back edge now carries
+   counter 1791 and next-counter 2047, the address is 252, and the load
+   is proved inside a 256-byte buffer. Four bytes short it is refused,
+   and without the guard it is refused.
+5. Ported the proposer to match, and measured split-K: both loop-carried
+   counters bound at exactly 2047, the shift divides them to 63, and both
+   loads fit. The roadmap's first open entry is closed.
+6. The kernel is still declined, for a different access: one LDS read,
+   four bytes past its tile. Named it in the roadmap rather than letting
+   the old entry read as if nothing were left.
+7. Version 0.22.0's build was red for the same trap as three releases
+   before it: a workflow step held its own copy of a check that
+   `guard_bound_le` had just made untrue. Converted the step to name a
+   suite test, and widened the test to cover all three cases.

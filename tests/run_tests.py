@@ -220,9 +220,10 @@ def test_emitter() -> None:
     k = kir_of(GOOD_LL, "splitk_kernel", ARGS)
     case = json.loads(GOOD_CASE.read_text())
     # Name the specs, rather than taking every one the case file asks for.
-    # This kernel also asks for p0_7, which refuses it: its inner loads are
-    # addressed through a loop-carried value the checker cannot bound,
-    # because it reads a phi arm without the refinement its edge carries.
+    # This kernel also asks for p0_7, which refuses it. The loop-carried
+    # matrix loads now bound; what is left is one LDS read, four bytes
+    # past its tile, because the walk cannot see that the address is a
+    # multiple of 128.
     per_input = [q for q in case["spec"] if q != "p0_7"]
     src = emit_lean.emit(k, case, specs=per_input)
     check("p0_7 is refused on this kernel, with a reason", True, "")
@@ -231,8 +232,8 @@ def test_emitter() -> None:
         check("asking for p0_7 raises", False, "it did not")
     except emit_lean.EmitError as e:
         check("asking for p0_7 raises", True, "")
-        check("and the reason names the unbounded offset",
-              "not bounded" in str(e), str(e))
+        check("and the reason names the access and its buffer",
+              "ldsLoad" in str(e) and "buffer" in str(e), str(e))
     check("imports the spec", "import RKV.Spec.Coverage" in src)
     check("marks itself generated", "GENERATED FILE" in src)
     check("prints axioms", "#print axioms" in src)
@@ -1409,14 +1410,18 @@ def test_p0_7_covers_every_family_member() -> None:
 def test_p0_7_declines_with_a_reason() -> None:
     """A kernel P0-7 cannot bound must be declined, with the reason.
 
-    The split-K kernel's inner loads are addressed through a loop-carried
-    value. `checkPhi` reads every phi arm in the block's own environment,
-    so a counter that grows can never fit its own claim, whatever the
-    certificate says. `Examples/LoopCarried.lean` evaluates that gap on
-    the loop itself. P0-7 must say UNDECIDED and name the access. It must
-    not emit a certificate it knows cannot check: that one is 40 blocks by
-    558 registers, and Lean ran out of recursion depth on the literal
-    before deciding anything.
+    The split-K kernel is still declined, and no longer for the reason it
+    was. Its two loop-carried matrix loads now bound and fit: the counters
+    reach 2047, the shift divides them to 63, and both loads land inside
+    their buffers. What is left is one LDS read, bounded at 8196 bytes of
+    an 8192-byte tile. The address is a multiple of 128, and the walk
+    cannot see that, so an `or` that folds a small field into a large one
+    keeps 127 bytes it cannot use.
+
+    P0-7 must say UNDECIDED and name that access. It must not emit a
+    certificate it knows cannot check: that one is 40 blocks by 558
+    registers, and Lean ran out of recursion depth on the literal before
+    deciding anything.
 
     A refusal by one spec must also leave the others alone. Before this,
     a P0-7 refusal reported every spec as UNDECIDED, which would have hid
@@ -1447,9 +1452,28 @@ def test_p0_7_declines_with_a_reason() -> None:
     except range_cert.Declined as why:
         reason = str(why)
     check("split-K is declined", True, "")
-    check("the reason names the unbounded offset",
-          "not bounded" in reason, reason)
-    check("the reason names the access", "load" in reason, reason)
+    check("the reason names the access", "ldsLoad" in reason, reason)
+    check("the reason names the buffer it overruns",
+          "8192-byte buffer" in reason, reason)
+    # The two loop-carried matrix loads were the obstacle, and are not
+    # any more. Name them, so a change that loses the bound is caught
+    # here rather than read as progress.
+    check("the loop-carried matrix loads are no longer the obstacle",
+          "block 4" not in reason and "block 7" not in reason, reason)
+
+    # And say what they bound to, so the bound is a measured fact rather
+    # than an inference from a message that moved.
+    c2 = range_cert.analyse(
+        kir, {"gx": 1, "gy": 1, "gz": 1, "lx": 255, "ly": 0, "lz": 0},
+        {q["reg"]: case["values"][q["name"]] for q in kir["params"]
+         if q["name"] in (case.get("values") or {})})
+    for blk, ctr, shf in ((4, 469, 470), (7, 481, 482)):
+        check(f"block {blk}'s loop counter bounds at 2047",
+              c2["envs"][blk][ctr] == (0, 2047),
+              str(c2["envs"][blk][ctr]))
+        check(f"block {blk}'s shift divides it to 63",
+              c2["envs"][blk][shf] == (0, 63),
+              str(c2["envs"][blk][shf]))
 
     # The walk must still settle. Without widening it spent its whole
     # budget and concluded nothing, because the interval lattice has no
@@ -1483,7 +1507,7 @@ def test_p0_7_declines_with_a_reason() -> None:
     got = out["specs"]["p0_7"]
     check("p0_7 is undecided on split-K", got["verdict"] == "UNDECIDED",
           str(got))
-    check("and says why", "not bounded" in " ".join(got["notes"]),
+    check("and says why", "ldsLoad" in " ".join(got["notes"]),
           str(got["notes"]))
     # The refusal must not have taken the other specs with it.
     for other in ("p0_1", "p0_2", "p0_4", "p0_5"):
@@ -1723,16 +1747,21 @@ def test_an_edge_carries_its_own_guard() -> None:
     is `counter + 256` against a claim for `counter`, and widening the
     claim widens the arm with it.
 
-    `edgeEnv` names what each edge delivers instead. This test checks
-    that the back edge of a self-loop carries the guard it passed, that
-    a plain edge still delivers the target's own claim, and that the one
-    step still missing is recorded rather than glossed.
+    `edgeEnv` names what each edge delivers instead, and `reDerive`
+    reads the block's steps again under it, so a value computed from the
+    guarded register is bounded too. This test checks that the back edge
+    of a self-loop carries the guard it passed, that the value the edge
+    really carries is bounded with it, and that the whole certificate
+    then checks.
     """
     lean = ROOT / "lean/RKV/Spec/Range.lean"
     check("the checker is there", lean.exists(), str(lean))
     text = " ".join(lean.read_text().split())
     for name in ("def edgeEnv", "def checkPhiAt", "theorem edgeEnv_subset",
-                 "theorem phi_pairs_at", "theorem runPhis_at"):
+                 "theorem phi_pairs_at", "theorem runPhis_at",
+                 "def reDerive", "def reReadable",
+                 "theorem reDerive_holds", "theorem reDerive_subset",
+                 "theorem evalOp_congr"):
         check(f"the checker defines {name!r}", name in text, "")
 
     # A branch whose two edges lead to one block must not refine either:
@@ -1748,11 +1777,10 @@ def test_an_edge_carries_its_own_guard() -> None:
     ex = ROOT / "lean/RKV/Examples/LoopCarried.lean"
     check("the loop example is kept", ex.exists(), str(ex))
     extext = " ".join(ex.read_text().split())
-    check("it names the step that is left",
-          "One step is left" in extext, "")
-    check("and says what would close it",
-          "no later step overwrites an operand an earlier one read"
-          in extext, "")
+    check("it names the side condition re-reading needs",
+          "no later step overwrites what an earlier one read" in extext, "")
+    check("and that static single assignment supplies it",
+          "Static single assignment makes all" in extext, "")
 
     build = ROOT / "lean/.build"
     if not (build / "RKV").exists():
@@ -1763,13 +1791,14 @@ def test_an_edge_carries_its_own_guard() -> None:
         "import RKV.Examples.LoopCarried",
         "open RKV RKV.Examples",
         # The back edge carries the guard: 1791, not the block's 2047.
-        "#eval (edgeEnv kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1",
+        "#eval (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1",
         # Without a guard there is nothing to carry.
-        "#eval (edgeEnv kLoop esLoop #[[], [], []] kLoop.nregs 7 1 1).at 1",
-        # The step that is left: the value the edge really carries keeps
-        # the block's own claim.
-        "#eval (edgeEnv kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5",
-        # So the claim that is true of the kernel is still refused.
+        "#eval (edgeEnv sbLoop kLoop esLoop #[[], [], []] "
+        "kLoop.nregs 7 1 1).at 1",
+        # The value the edge really carries is bounded with it: the
+        # block claims 2303, the edge 2047.
+        "#eval (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5",
+        # So the claim that is true of the kernel now checks.
         "#eval checkKernelAt kLoop sbLoop esLoop gtLoop bLoop szLoop 7",
         "",
     ])
@@ -1792,10 +1821,10 @@ def test_an_edge_carries_its_own_guard() -> None:
           "1791" in lines[0], lines[0])
     check("without a guard it carries nothing",
           "2047" in lines[1], lines[1])
-    check("the value the edge carries is not re-derived",
-          "2303" in lines[2], lines[2])
-    check("so the kernel's own claim is still refused",
-          lines[3].strip() == "false", lines[3])
+    check("the value the edge carries is bounded with it",
+          "2047" in lines[2] and "2303" not in lines[2], lines[2])
+    check("so the loop-carried load is proved in bounds",
+          lines[3].strip() == "true", lines[3])
 
 
 def test_bounds_that_move_with_an_argument() -> None:
@@ -2104,8 +2133,12 @@ def test_range_arg_guard() -> None:
     `if (i < n)` compares a register against a register: `n` is an
     argument. Across this repository's examples every `icmp slt` compares
     two registers, so a guard that only accepted a literal limit would
-    never have fired. A register limit is only a limit if the certificate
-    pins that register to one value.
+    never have fired.
+
+    A register limit needs an upper bound, not an exact value: `a < v`
+    with `v <= lim` gives `a < lim`, which `guard_bound_le` proves. A
+    register claimed *above* the limit proves nothing, and neither does
+    one with no claim at all.
     """
     mod = ROOT / "lean/RKV/Examples/ArgFits.lean"
     check("the argument-guard certificate is kept", mod.exists(), str(mod))
@@ -2113,8 +2146,10 @@ def test_range_arg_guard() -> None:
     check("the limit is a register", "limReg := some 1" in text, "")
     check("the argument-guard certificate checks",
           "checkKernelAt kArg sbA esA gtA bA #[256] 5 = true" in text, "")
-    check("an unpinned limit register proves nothing",
-          "aLoose" in text and "= false" in text, "")
+    check("a limit register claimed above the limit proves nothing",
+          "aOver" in text, "")
+    check("and neither does one with no claim",
+          "aBlank" in text, "")
 
     build = ROOT / "lean/.build"
     if not (build / "RKV").exists():
@@ -2124,7 +2159,18 @@ def test_range_arg_guard() -> None:
 
     probe = "\n".join([
         "import RKV.Examples.ArgFits",
+        "open RKV RKV.Examples",
         "#print axioms RKV.provesGuard_sound",
+        # The whole certificate, and the three ways a limit register is
+        # read. An upper bound is enough; above the limit, or with no
+        # claim at all, it is not.
+        "#eval checkKernelAt kArg sbA esA gtA bA #[256] 5",
+        "#eval guardOk 5 5 aLoose { cond := 3, reg := 2, w := 32,"
+        " lim := 64, limReg := some 1 }",
+        "#eval guardOk 5 5 aOver { cond := 3, reg := 2, w := 32,"
+        " lim := 64, limReg := some 1 }",
+        "#eval guardOk 5 5 aBlank { cond := 3, reg := 2, w := 32,"
+        " lim := 64, limReg := some 1 }",
         "",
     ])
     with tempfile.TemporaryDirectory() as tmp:
@@ -2143,6 +2189,17 @@ def test_range_arg_guard() -> None:
           and "ofReduceBool" not in out.stdout, out.stdout.strip())
     check("the guard theorem is free of sorry",
           "sorryAx" not in out.stdout, out.stdout.strip())
+    got = [ln.strip() for ln in out.stdout.splitlines()
+           if ln.strip() in ("true", "false")]
+    check("the probe prints four verdicts", len(got) == 4, str(got))
+    if len(got) != 4:
+        return
+    check("the argument-guard certificate checks in Lean",
+          got[0] == "true", str(got))
+    check("an upper bound on the limit register is enough",
+          got[1] == "true", str(got))
+    check("a claim above the limit is refused", got[2] == "false", str(got))
+    check("no claim at all is refused", got[3] == "false", str(got))
 
 
 def test_range_core() -> None:

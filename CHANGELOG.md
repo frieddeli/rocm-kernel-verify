@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.23.0 — 2026-12-20
+
+### Added
+**A loop-carried address is now bounded, and proved in bounds.** This was
+the first open entry on the roadmap.
+
+Version 0.22.0 gave each edge its own environment, so a phi arm is read
+where it arrives rather than in the block. That carried the guard onto a
+loop's back edge and left one step: the refinement bounds the register
+the comparison names, and the value the edge really carries is computed
+*from* that register, so it kept the block's own claim.
+
+`reDerive` reads the block's steps again under the edge's refinement.
+Each step narrows its destination to the transfer function of its
+operands, met with the claim already there, so an edge can only narrow
+what the block claims and never widen it.
+
+`reReadable` is the side condition that makes re-reading sound: no later
+step may overwrite what an earlier one read or wrote, and no step may
+read the register it writes. Static single assignment makes all three
+true of compiled IR, and the check asks rather than assuming.
+`evalOp_congr` is what the condition buys: an operation depends only on
+the registers it names, so one whose operands are unchanged may be
+evaluated at the end of the block instead of where it ran.
+
+On a loop shaped like split-K's inner loop, with the counter running
+0, 256, ... while `counter < 1792`:
+
+| | claim |
+|---|---|
+| the block, which must cover the pass that leaves | counter 2047, next 2303 |
+| the back edge, which carries the guard | counter 1791, next 2047 |
+
+The address takes `counter >>> 5` times four bytes, which is 252, and
+`checkKernelAt` says the load is inside a 256-byte buffer. Four bytes
+short it is refused, and without the guard it is refused, so the bound is
+one the kernel earned. `lean/RKV/Examples/LoopCarried.lean` evaluates all
+of it.
+
+On the split-K kernel itself both loop-carried matrix loads now bound.
+The counters reach 2047, the shift divides them to 63, and both loads
+land inside their buffers. P0-7 still declines the kernel, and now for a
+different access: one LDS read, bounded at 8196 bytes of an 8192-byte
+tile. That address is a multiple of 128, which the walk cannot see, so an
+`or` folding a small field into a large one keeps 127 bytes it cannot
+use. Seeing it needs an alignment claim, which this domain does not
+carry.
+
+The audit counts one hundred and thirty-eight hand-written theorems, up
+from one hundred and eighteen.
+
+### Fixed
+Version 0.22.0's build was red, for the trap this repository has hit
+three times now: a workflow step held its own copy of a check. The step
+"A guard against a kernel argument must be read" asserted that an
+unpinned limit register is refused, which `guard_bound_le` had just made
+untrue. The step now names a suite test, and the test covers all three
+cases: an upper bound is enough, a claim above the limit is refused, and
+no claim at all is refused.
+
 ## 0.22.0 — 2026-12-20
 
 ### Added

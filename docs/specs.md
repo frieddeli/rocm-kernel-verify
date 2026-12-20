@@ -554,14 +554,40 @@ certificate could satisfy the check however it was written.
 edge still delivers at least the target's claim, so nothing the old check
 accepted is now refused.
 
-On a loop like split-K's the back edge now carries the guard it passed.
-What is still missing is one step: the refinement bounds the register the
-guard names, so a value the edge carries that was computed *from* that
-register keeps the block's own claim. Re-deriving a block's steps under
-its own outgoing guard would close it, and needs a side condition the
-checker does not yet ask for: that no later step overwrites an operand an
-earlier one read. `lean/RKV/Examples/LoopCarried.lean` evaluates both
-halves on the loop itself.
+### Reading a block's steps again
+
+A guard bounds the register its comparison names, and nothing else. The
+value an edge really carries is often computed *from* that register, so
+the refinement alone leaves it at the block's own claim.
+
+`reDerive` reads the block's steps again under the refinement. Each step
+narrows its destination to the transfer function of its operands, met
+with the claim already there, so an edge can only narrow what the block
+claims and never widen it.
+
+`reReadable` is the side condition that makes re-reading sound:
+
+- no later step may overwrite what an earlier one read;
+- no later step may overwrite what an earlier one wrote;
+- no step may read the register it writes.
+
+Static single assignment makes all three true of compiled IR, and the
+check asks rather than assuming. `evalOp_congr` is what the condition
+buys: an operation depends only on the registers it names, so one whose
+operands are unchanged may be evaluated at the end of the block instead
+of where it ran.
+
+On a loop with the counter running 0, 256, ... while `counter < 1792`:
+
+| | claim |
+|---|---|
+| the block, which must cover the pass that leaves | counter 2047, next 2303 |
+| the back edge, which carries the guard | counter 1791, next 2047 |
+
+The address takes `counter >>> 5` times four bytes, which is 252, and the
+check says the load is inside a 256-byte buffer. Four bytes short it is
+refused, and without the guard it is refused.
+`lean/RKV/Examples/LoopCarried.lean` evaluates all of it.
 
 ### What a false means
 
@@ -606,9 +632,15 @@ where the index never reaches the limit and the bug is invisible.
 An address built from a value loaded out of memory. An interval claim
 cannot carry what a load returned, so those accesses read as UNDECIDED.
 
-A loop-carried address is no longer refused for its shape, but is not yet
-bounded either: see "One environment per edge" above for exactly where it
-stops.
+A loop-carried address is bounded, as long as the guard that bounds the
+counter is one the block proves: see "One environment per edge" and
+"Reading a block's steps again" above.
+
+An address whose alignment is what keeps it in bounds. Split-K has one:
+an LDS read whose address is a multiple of 128, bounded four bytes past
+its tile because an `or` folding a small field into a large one keeps 127
+bytes the walk cannot rule out. An interval carries no alignment, so that
+access reads as UNDECIDED.
 
 ## Bounds that move with an argument
 
