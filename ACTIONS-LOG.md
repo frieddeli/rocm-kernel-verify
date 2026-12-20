@@ -1236,3 +1236,33 @@ never give. Better to leave it precisely described than half proved.
    before it: a workflow step held its own copy of a check that
    `guard_bound_le` had just made untrue. Converted the step to name a
    suite test, and widened the test to cover all three cases.
+
+## 0.24.0 — P0-7 proves the split-K kernel
+
+1. Traced the one access 0.23.0 left: an LDS read at 8196 bytes of an
+   8192-byte tile, addressed by `(lx >>> 2 &&& 252) <<< 7 ||| 384`.
+2. Checked whether `ivOr` could be sharpened, and showed it could not:
+   `8063 ||| 384` is `8191`, so 8191 is exact for an unconstrained
+   `a <= 8064`. The alignment was genuinely required, not a shortcut.
+3. Sharpened `ivAnd` first, which needs no environment: a one-value
+   second operand is a mask, and the bits it clears are bits the result
+   cannot carry. Measured the effect: one byte. Not the answer, but
+   correct and proved.
+4. Built the alignment layer: `AlignEnv`, `alignOf`, `ivRound`, and a
+   theorem per operation. Kept it beside `Env` rather than inside `Iv`,
+   so no existing theorem changed meaning.
+5. Threaded `AlignEnv.holds` through the whole chain as a third
+   invariant. Twenty-odd signatures; mechanical, but each proof had to
+   be re-closed.
+6. Dropped four theorems by slicing a region to the next section header
+   instead of to a declaration's own last line — the mistake my own notes
+   warn about. Caught it by diffing the declaration names against HEAD,
+   and restored them from git.
+7. Mirrored the layer in the proposer and measured split-K: every access
+   bounded.
+8. Then checked the certificate against the checker, which refused it.
+   Two emitter faults on a path no kernel had reached, and one real gap:
+   `checkTerm` compared the un-re-read refinement while `edgeEnv`
+   re-reads. Made them ask the same question.
+9. P0-7 PASSES on split-K. Added it to the kept case file, which had
+   left it out only because the kernel was declined.

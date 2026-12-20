@@ -212,6 +212,25 @@ CLASS_A = [
     "RKV.Iv.subset_meet_left",
     "RKV.reDerive_subset",
     "RKV.reDerive_holds",
+    # Alignment: what a value is a multiple of, which is the one fact an
+    # interval cannot carry and a bound sometimes turns on.
+    "RKV.ctz_dvd",
+    "RKV.and_mod",
+    "RKV.round_le",
+    "RKV.mod_of_le",
+    "RKV.zx_mod",
+    "RKV.or_mod",
+    "RKV.shl_mod",
+    "RKV.evalOp_bin",
+    "RKV.alignOpd_sound",
+    "RKV.alignOf_sound",
+    "RKV.ivRound_sound",
+    "RKV.AlignEnv.holds_at",
+    "RKV.AlignEnv.holds_set",
+    "RKV.writeBack_align",
+    "RKV.phi_pairs_align",
+    "RKV.runPhis_align",
+    "RKV.transferRaw_sound",
     "RKV.runStepList_append",
     "RKV.refineEnvs_holds",
     "RKV.growForced_sound",
@@ -221,7 +240,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.23.0"
+VERSION = "0.24.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 

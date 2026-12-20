@@ -832,10 +832,12 @@ jobs:
         run: |
           python3 rkv.py build
           python3 tests/run_tests.py --only test_p0_7_is_wired_into_check
-      - name: P0-7 must decline a kernel it cannot bound, and say why
-        # A refusal names the access, and blocks no other spec.
+      - name: P0-7 must prove the split-K kernel in bounds
+        # It used to decline it. Per-edge phis, re-derivation and
+        # alignment are what closed the gap, and this step is where a
+        # change that loses any of them shows up.
         # The check lives in the suite; this step names it
-        # rather than holding a second copy, because two
+        # rather than holding a second copy, because four
         # releases shipped red when a copy went stale.
         run: |
           python3 rkv.py build
@@ -858,6 +860,17 @@ jobs:
           python3 rkv.py build
           python3 tests/run_tests.py \
             --only test_bounds_that_move_with_an_argument
+
+      - name: A bound must round down by what its value is a multiple of
+        # An interval cannot sharpen `a ||| 384` when `a <= 8064`: take
+        # `a = 8063` and the or is 8191. The bound only improves if
+        # something rules 8063 out, and what rules it out is that `a` is
+        # a multiple of 128. This is the one access that kept split-K
+        # from passing P0-7.
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_an_alignment_rounds_a_bound
 
       - name: A phi arm must be read on the edge it arrives on
         # A block's claim covers the pass that leaves a loop as well, so

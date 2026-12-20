@@ -415,10 +415,69 @@ theorem zx_le (w : Nat) (x : BitVec 64) : (zx w x).toNat ≤ x.toNat := by
   simp only [zx, BitVec.toNat_and]
   exact Nat.and_le_left
 
+/-- The power of two that divides `m`, searched to `fuel` halvings.
+
+    A mask's low zero bits are bits the result of an and cannot carry,
+    so this is how much of a bound such a mask makes unreachable. The
+    fuel is what makes it terminate; 64 covers every width this checker
+    models. -/
+def ctz : Nat → Nat → Nat
+  | 0, _ => 0
+  | fuel + 1, m => if m % 2 == 0 && 0 < m then ctz fuel (m / 2) + 1 else 0
+
+/-- The power of two really does divide. -/
+theorem ctz_dvd : ∀ (fuel m : Nat), 2 ^ ctz fuel m ∣ m
+  | 0, m => by simp only [ctz, Nat.pow_zero]; exact Nat.one_dvd m
+  | fuel + 1, m => by
+      simp only [ctz]
+      by_cases h : (m % 2 == 0 && 0 < m) = true
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true h)]
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+        have hd : (2:Nat) ∣ m := Nat.dvd_iff_mod_eq_zero.mpr h.1
+        have ih := ctz_dvd fuel (m / 2)
+        have hp : (2:Nat) ^ (ctz fuel (m / 2) + 1)
+            = 2 * 2 ^ ctz fuel (m / 2) := by rw [Nat.pow_succ]; omega
+        rw [hp]
+        have h2 : 2 * 2 ^ ctz fuel (m / 2) ∣ 2 * (m / 2) :=
+          Nat.mul_dvd_mul_left 2 ih
+        rwa [Nat.mul_div_cancel' hd] at h2
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false h), Nat.pow_zero]
+        exact Nat.one_dvd m
+
+/-- A value a mask has cleared the low bits of is a multiple of the
+    power of two those bits make up. -/
+theorem and_mod (a m k : Nat) (h : m % 2 ^ k = 0) :
+    (a &&& m) % 2 ^ k = 0 := by
+  rw [← Nat.and_two_pow_sub_one_eq_mod, Nat.and_assoc,
+      Nat.and_two_pow_sub_one_eq_mod, h, Nat.and_zero]
+
+/-- So a bound on a multiple may be rounded down to a multiple. -/
+theorem round_le (x b m : Nat) (h : x ≤ b) (hz : x % m = 0) :
+    x ≤ b - b % m := by
+  have hx : m * (x / m) = x := by have := Nat.div_add_mod x m; omega
+  have hb : m * (b / m) + b % m = b := Nat.div_add_mod b m
+  have : m * (x / m) ≤ m * (b / m) :=
+    Nat.mul_le_mul_left m (Nat.div_le_div_right h)
+  omega
+
 /-- A bitwise and is at most either operand, so one bounded operand is
-    enough. -/
+    enough.
+
+    When the second operand is one value it is a mask, and the bits it
+    clears are bits the result cannot carry. The result is then a
+    multiple of the power of two those low zero bits make up, and the
+    bound may be rounded down to such a multiple.
+
+    `lx >>> 2 &&& 252` is the case this was written for: the shift
+    leaves 63, the mask clears the low two bits, and the bound is 60
+    rather than 63. Shifted up seven places that is 384 bytes, which is
+    the difference between reading inside a tile and reading past it. -/
 def ivAnd : Iv → Iv → Iv
-  | some (_, ha), some (_, hb) => some (0, min ha hb)
+  | some (_, ha), some (lb, hb) =>
+      if lb == hb then
+        let h := min ha hb
+        some (0, h - h % 2 ^ ctz 64 hb)
+      else some (0, min ha hb)
   | some (_, ha), none => some (0, ha)
   | none, some (_, hb) => some (0, hb)
   | none, none => none
@@ -513,7 +572,24 @@ theorem ivAnd_sound {w : Nat} {ia ib : Iv} {a b : BitVec 64}
     | some r =>
       obtain ⟨lb, hb'⟩ := r
       simp only [Iv.holds] at hb
-      exact ⟨Nat.zero_le _, by omega⟩
+      simp only [ivAnd]
+      by_cases hp : (lb == hb') = true
+      · -- The second operand is one value, so it is a mask. The result
+        -- is a multiple of the power of two its low zero bits make up,
+        -- and the bound rounds down to such a multiple.
+        rw [ite_eq_left_of_eq_true _ _ (eq_true hp)]
+        simp only [beq_iff_eq] at hp
+        refine ⟨Nat.zero_le _, ?_⟩
+        have hbe : b.toNat = hb' := by omega
+        have hz : b.toNat % 2 ^ ctz 64 hb' = 0 := by
+          rw [hbe]; exact Nat.mod_eq_zero_of_dvd (ctz_dvd 64 hb')
+        have hzr : (evalBin .and_ w a b).toNat % 2 ^ ctz 64 hb' = 0 := by
+          simp only [evalBin, zx, BitVec.toNat_and]
+          rw [Nat.and_assoc, Nat.and_comm b.toNat, ← Nat.and_assoc]
+          exact and_mod _ _ _ hz
+        exact round_le _ _ _ (by omega) hzr
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false hp)]
+        exact ⟨Nat.zero_le _, by omega⟩
 
 theorem ivOr_sound {w : Nat} {ia ib : Iv} {a b : BitVec 64}
     (ha : ia.holds a) (hb : ib.holds b) :
@@ -752,13 +828,155 @@ theorem Ctx.within_default (c : Ctx) : c.within {} := by
     omega
   simpa [SymBounds.get] using (by cases s <;> exact h)
 
+/-- How far a register is known to be a multiple of a power of two.
+
+    `al.at i = k` claims that the register's value is a multiple of
+    `2 ^ k`. An interval carries no such fact, and without one a bound
+    cannot be rounded down: `a <= 8064` alone permits `a = 8063`, and
+    `8063 ||| 384` is `8191`.
+
+    It is kept as a separate array rather than folded into `Iv`, so that
+    every theorem about an interval stays about exactly what it was
+    about. `BufEnv` is kept beside `Env` for the same reason. -/
+abbrev AlignEnv := Array Nat
+
+/-- A register no claim mentions is a multiple of `2 ^ 0`, which every
+    number is. -/
+def AlignEnv.at (al : AlignEnv) (i : Nat) : Nat :=
+  if h : i < al.size then al[i] else 0
+
+/-- Out of range `regs[i]!` is `0`, and zero is a multiple of anything,
+    so this needs no size condition. -/
+def AlignEnv.holds (al : AlignEnv) (regs : Array Val) : Prop :=
+  ∀ i, regs[i]!.v.toNat % 2 ^ al.at i = 0
+
+theorem AlignEnv.holds_at {al : AlignEnv} {regs : Array Val}
+    (h : al.holds regs) (i : Nat) :
+    regs[i]!.v.toNat % 2 ^ al.at i = 0 := h i
+
+/-- The claim that says nothing: every register is a multiple of one.
+
+    A kernel whose bounds do not turn on alignment carries this, and
+    every alignment check then passes without constraining anything. -/
+def noAlign : AlignEnv := #[]
+
+/-- An operand's alignment. An immediate carries its own. -/
+def alignOpd (al : AlignEnv) : Opd → Nat
+  | .reg r => al.at r
+  | .imm c => ctz 64 c.toNat
+
+/-- What a step's result is provably a multiple of.
+
+    Only a left shift and a bitwise or are read. A shift by `k` places
+    makes its result a multiple of `2 ^ k` whatever it shifts, and an or
+    of two multiples is a multiple. That pair is what a compiler emits
+    when it folds a small field into a larger aligned one, and it is the
+    one shape where a bound cannot be rounded from the interval alone.
+
+    Every other operation claims `0`, which every value satisfies. The
+    claim is capped at 64 because a wider one is about bits no 64-bit
+    value has. -/
+def alignOf (al : AlignEnv) : Op → Nat
+  | .bin .shl w _ (.imm c) => min (zx w c).toNat 64
+  | .bin .or_ _ a b => min (min (alignOpd al a) (alignOpd al b)) 64
+  | _ => 0
+
+/-- Round a bound down to a multiple of `2 ^ k`. -/
+def ivRound (k : Nat) : Iv → Iv
+  | some (lo, hi) => some (lo, hi - hi % 2 ^ k)
+  | none => none
+
+/-- Masking to a width keeps a multiple a multiple. `zx` is an and, and
+    an and cannot set a bit its operand has clear. -/
+theorem zx_mod {k w : Nat} {x : BitVec 64} (h : x.toNat % 2 ^ k = 0) :
+    (zx w x).toNat % 2 ^ k = 0 := by
+  simp only [zx, BitVec.toNat_and]
+  rw [Nat.and_comm]
+  exact and_mod _ _ _ h
+
+/-- An or of two multiples is a multiple. -/
+theorem or_mod {a b k : Nat} (ha : a % 2 ^ k = 0) (hb : b % 2 ^ k = 0) :
+    (a ||| b) % 2 ^ k = 0 := by
+  rw [← Nat.and_two_pow_sub_one_eq_mod] at *
+  rw [Nat.and_or_distrib_right, ha, hb]
+  rfl
+
+/-- A weaker alignment follows from a stronger one. -/
+theorem mod_of_le {x k k' : Nat} (h : k ≤ k') (hz : x % 2 ^ k' = 0) :
+    x % 2 ^ k = 0 :=
+  Nat.mod_eq_zero_of_dvd
+    (Nat.dvd_trans (Nat.pow_dvd_pow 2 h) (Nat.dvd_iff_mod_eq_zero.mpr hz))
+
+/-- An operand's claim holds of the value it reads. -/
+theorem alignOpd_sound {al : AlignEnv} {regs : Array Val}
+    (hal : al.holds regs) (o : Opd) :
+    (rd regs o).v.toNat % 2 ^ alignOpd al o = 0 := by
+  cases o with
+  | reg r => exact hal r
+  | imm c => exact Nat.mod_eq_zero_of_dvd (ctz_dvd 64 c.toNat)
+
+/-- A left shift by `k` places leaves a multiple of `2 ^ k`. -/
+theorem shl_mod {w : Nat} {x k : BitVec 64} :
+    (evalBin .shl w x k).toNat % 2 ^ min (zx w k).toNat 64 = 0 := by
+  refine zx_mod ?_
+  rw [BitVec.toNat_shiftLeft]
+  refine Nat.mod_eq_zero_of_dvd ?_
+  refine (Nat.dvd_mod_iff (Nat.pow_dvd_pow 2 (Nat.min_le_right _ 64))).mpr ?_
+  rw [Nat.shiftLeft_eq]
+  exact Nat.dvd_trans (Nat.pow_dvd_pow 2 (Nat.min_le_left _ 64))
+    (Nat.dvd_mul_left _ _)
+
+/-- A binary step's result is the operation applied to what its operands
+    read, once the pointer check has passed. -/
+theorem evalOp_bin {c : Ctx} {blk : Nat} {regs : Array Val}
+    {op : BinOp} {w : Nat} {a b : Opd} {v : Val}
+    (hev : evalOp c blk regs (.bin op w a b) = .ok v) :
+    v.v = evalBin op w (rd regs a).v (rd regs b).v := by
+  simp only [evalOp] at hev
+  split at hev
+  · simp_all
+  · injection hev with hv; subst hv; rfl
+
+/-- The alignment a step claims really holds of its result.
+
+    Every case but the two named claims `2 ^ 0`, and every number is a
+    multiple of one. -/
+theorem alignOf_sound {c : Ctx} {al : AlignEnv} {blk : Nat}
+    {regs : Array Val} {op : Op} {v : Val}
+    (hal : al.holds regs) (hev : evalOp c blk regs op = .ok v) :
+    v.v.toNat % 2 ^ alignOf al op = 0 := by
+  match op with
+  | .bin .shl w a (.imm k) =>
+      rw [evalOp_bin hev]
+      simpa only [alignOf, rd] using (shl_mod (w := w) (k := k)
+        (x := (rd regs a).v))
+  | .bin .or_ w a b =>
+      rw [evalOp_bin hev]
+      simp only [alignOf, evalBin]
+      refine zx_mod ?_
+      rw [BitVec.toNat_or]
+      exact or_mod
+        (mod_of_le (Nat.le_trans (Nat.min_le_left _ 64)
+          (Nat.min_le_left _ _)) (alignOpd_sound hal a))
+        (mod_of_le (Nat.le_trans (Nat.min_le_left _ 64)
+          (Nat.min_le_right _ _)) (alignOpd_sound hal b))
+  | .sym _ | .const _ | .cast _ _ _ _ | .icmp _ _ _ _ | .sel _ _ _
+  | .gep _ _ _ _ _
+  | .bin .add _ _ _ | .bin .sub _ _ _ | .bin .mul _ _ _
+  | .bin .and_ _ _ _ | .bin .xor_ _ _ _ | .bin .lshr _ _ _
+  | .bin .ashr _ _ _ | .bin .udiv _ _ _ | .bin .urem _ _ _
+  | .bin .sdiv _ _ _ | .bin .srem _ _ _ | .bin .smin _ _ _
+  | .bin .smax _ _ _ | .bin .umin _ _ _ | .bin .umax _ _ _
+  | .bin .shl _ _ (.reg _) =>
+      simp only [alignOf, Nat.pow_zero, Nat.mod_one]
+
 /-- What an operation can produce, read through the operands' claims and
     the launch bounds.
 
     Anything this does not model returns `none`, which claims nothing. The
     list is deliberately short: it covers the address arithmetic a bounds
     question turns on, and refuses the rest rather than guessing. -/
-def transfer (sb : SymBounds) (e : Env) : Op → Iv
+def transferRaw (sb : SymBounds) (e : Env) : Op → Iv
   | .sym s => some (0, sb.get s)
   | .const v => ivConst v
   | .bin .add w a b => ivAdd w (ivOpd e a) (ivOpd e b)
@@ -781,9 +999,34 @@ def transfer (sb : SymBounds) (e : Env) : Op → Iv
   | .sel _ a b => ivJoin (ivOpd e a) (ivOpd e b)
   | _ => none
 
-theorem transfer_icmp (sb : SymBounds) (e : Env) (op : CmpOp)
-    (w : Nat) (a b : Opd) :
-    transfer sb e (.icmp op w a b) = some (0, 1) := rfl
+/-- What a step's result must satisfy: what the operation can produce,
+    rounded down by what it is a multiple of.
+
+    Rounding is the whole of what an alignment buys, and `ivOr` cannot
+    be sharpened without one. With `a <= 8064` and nothing else known,
+    `8063 ||| 384` is `8191`, so 8191 is exact. Knowing `a` is a
+    multiple of 128 is what makes 8191 unreachable and 8064 the bound,
+    and that is the difference between reading inside a tile and
+    reading past it. -/
+def transfer (sb : SymBounds) (e : Env) (al : AlignEnv) (op : Op) : Iv :=
+  ivRound (alignOf al op) (transferRaw sb e op)
+
+theorem transfer_icmp (sb : SymBounds) (e : Env) (al : AlignEnv)
+    (op : CmpOp) (w : Nat) (a b : Opd) :
+    transfer sb e al (.icmp op w a b) = some (0, 1) := by
+  simp only [transfer, transferRaw, alignOf, ivRound]
+
+/-- Rounding a bound down keeps it sound, as long as the value really is
+    a multiple. -/
+theorem ivRound_sound {k : Nat} {iv : Iv} {x : BitVec 64}
+    (hm : x.toNat % 2 ^ k = 0) (h : iv.holds x) :
+    (ivRound k iv).holds x := by
+  cases iv with
+  | none => exact trivial
+  | some q =>
+    obtain ⟨lo, hi⟩ := q
+    simp only [Iv.holds, ivRound] at h ⊢
+    exact ⟨h.1, round_le _ _ _ h.2 hm⟩
 
 /-- A comparison really is 0 or 1, so the flag's interval is sound without
     knowing anything about what was compared. -/
@@ -804,11 +1047,11 @@ claims `none`, which contains everything, so the theorem holds there
 without the operation being understood at all.
 -/
 
-theorem transfer_sound {sb : SymBounds} {e : Env} {regs : Array Val}
+theorem transferRaw_sound {sb : SymBounds} {e : Env} {regs : Array Val}
     {c : Ctx} {blk : Nat}
     (h : e.holds regs) (hc : c.within sb) (op : Op) {v : Val}
     (hev : evalOp c blk regs op = .ok v) :
-    (transfer sb e op).holds v.v := by
+    (transferRaw sb e op).holds v.v := by
   cases op with
   | sym s =>
     -- The launch bounds the symbol, and `evalOp` truncates it.
@@ -910,9 +1153,41 @@ once.
 /-- Whether the certificate's claim for a step's result is justified. A
     step that writes nothing is accepted without a condition, since it
     cannot invalidate a claim about registers. -/
-def checkStep (sb : SymBounds) (e : Env) : Step → Bool
-  | .assign dst op => (transfer sb e op).subset (e.at dst)
+def checkStep (sb : SymBounds) (e : Env) (al : AlignEnv) : Step → Bool
+  | .assign dst op =>
+      (transfer sb e al op).subset (e.at dst)
+        -- The alignment claim must be one the operation justifies, or
+        -- the rounding it licenses would not be sound.
+        && al.at dst ≤ alignOf al op
   | _ => true
+
+/-- An alignment claim survives a write it justifies.
+
+    Every other register keeps its value, so its claim keeps holding; out
+    of range the write is dropped. A register the claim does not mention
+    is a multiple of one, which every value is. -/
+theorem AlignEnv.holds_set {al : AlignEnv} {regs : Array Val}
+    {dst : Nat} {v : Val}
+    (h : al.holds regs) (hv : v.v.toNat % 2 ^ al.at dst = 0) :
+    al.holds (regs.set! dst v) := by
+  intro i
+  by_cases hi : dst = i
+  · subst hi
+    by_cases hd : dst < regs.size
+    · rw [Array.getElem!_set!_self _ _ _ hd]; exact hv
+    · have : regs.set! dst v = regs := by
+        simp [Array.set!_eq_setIfInBounds, Array.setIfInBounds, hd]
+      rw [this]; exact h dst
+  · rw [Array.getElem!_set!_ne _ _ _ _ hi]; exact h i
+
+/-- A step's claim holds of what it produced: the operation's own bound,
+    rounded by what the result is a multiple of. -/
+theorem transfer_sound {sb : SymBounds} {e : Env} {al : AlignEnv}
+    {regs : Array Val} {c : Ctx} {blk : Nat}
+    (h : e.holds regs) (hal : al.holds regs) (hc : c.within sb) (op : Op)
+    {v : Val} (hev : evalOp c blk regs op = .ok v) :
+    (transfer sb e al op).holds v.v :=
+  ivRound_sound (alignOf_sound hal hev) (transferRaw_sound h hc op hev)
 
 /-- Writing one register preserves the certificate when the value written
     satisfies that register's claim. Every other register keeps its value,
@@ -939,22 +1214,26 @@ theorem Env.holds_set {e : Env} {regs : Array Val} {dst : Nat} {v : Val}
     contains what `evalOp` produced. Every other register keeps its value,
     and with it the claim it already satisfied. Out of range the write is
     dropped entirely, and the old value stands. -/
-theorem checkStep_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
-    {st st' : St}
-    (h : e.holds st.regs) (hc : c.within sb) (dst : Nat) (op : Op)
-    (hchk : checkStep sb e (.assign dst op) = true)
+theorem checkStep_sound {sb : SymBounds} {e : Env} {al : AlignEnv}
+    {c : Ctx} {blk : Nat} {st st' : St}
+    (h : e.holds st.regs) (hal : al.holds st.regs) (hc : c.within sb)
+    (dst : Nat) (op : Op)
+    (hchk : checkStep sb e al (.assign dst op) = true)
     (hrun : runStep c blk st (.assign dst op) = .ok st') :
-    e.holds st'.regs := by
+    e.holds st'.regs ∧ al.holds st'.regs := by
   simp only [runStep, bind, Except.bind] at hrun
   split at hrun
   · exact absurd hrun (by simp)
   · next v hev =>
     simp only [Except.ok.injEq] at hrun
     subst hrun
-    refine Env.holds_set h ?_
-    have hsub : (transfer sb e op).subset (e.at dst) = true := by
-      simpa [checkStep] using hchk
-    exact Iv.subset_sound hsub (transfer_sound h hc op hev)
+    simp only [checkStep, Bool.and_eq_true, decide_eq_true_eq] at hchk
+    -- The alignment claim is one the operation justifies, so the
+    -- rounding the claim licenses is sound.
+    have halv : v.v.toNat % 2 ^ al.at dst = 0 :=
+      mod_of_le hchk.2 (alignOf_sound hal hev)
+    refine ⟨Env.holds_set h ?_, AlignEnv.holds_set hal halv⟩
+    exact Iv.subset_sound hchk.1 (transfer_sound h hal hc op hev)
 
 /-- Every step but an assignment leaves the registers alone: they push an
     event and nothing else. A claim about registers therefore survives
@@ -988,20 +1267,21 @@ theorem runStep_regs_of_not_assign {c : Ctx} {blk : Nat} {st st' : St}
     · simp only [Except.ok.injEq] at hrun; subst hrun; rfl
 
 /-- The step case for any step at all, which is what a fold needs. -/
-theorem runStep_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
-    {st st' : St}
-    (h : e.holds st.regs) (hc : c.within sb) {stp : Step}
-    (hchk : checkStep sb e stp = true)
+theorem runStep_sound {sb : SymBounds} {e : Env} {al : AlignEnv}
+    {c : Ctx} {blk : Nat} {st st' : St}
+    (h : e.holds st.regs) (hal : al.holds st.regs) (hc : c.within sb)
+    {stp : Step}
+    (hchk : checkStep sb e al stp = true)
     (hrun : runStep c blk st stp = .ok st') :
-    e.holds st'.regs := by
+    e.holds st'.regs ∧ al.holds st'.regs := by
   by_cases ha : ∃ dst op, stp = .assign dst op
   · obtain ⟨dst, op, rfl⟩ := ha
-    exact checkStep_sound h hc dst op hchk hrun
+    exact checkStep_sound h hal hc dst op hchk hrun
   · have hne : ∀ dst op, stp ≠ .assign dst op := by
       intro dst op heq
       exact ha ⟨dst, op, heq⟩
     rw [runStep_regs_of_not_assign hrun hne]
-    exact h
+    exact ⟨h, hal⟩
 
 /-! ## The fold over a block's steps
 
@@ -1011,9 +1291,10 @@ step of which checks survives the whole block.
 -/
 
 /-- Whether every step of a list is justified by the certificate. -/
-def checkSteps (sb : SymBounds) (e : Env) : List Step → Bool
+def checkSteps (sb : SymBounds) (e : Env) (al : AlignEnv) :
+    List Step → Bool
   | [] => true
-  | s :: rest => checkStep sb e s && checkSteps sb e rest
+  | s :: rest => checkStep sb e al s && checkSteps sb e al rest
 
 /-- Running a list of steps, which is what the array fold unfolds to. -/
 def runStepList (c : Ctx) (blk : Nat) : St → List Step → Except Err St
@@ -1027,23 +1308,25 @@ def runStepList (c : Ctx) (blk : Nat) : St → List Step → Except Err St
     This is the induction the whole-program proof needs over a block. Each
     step either writes a register whose claim was verified, or writes no
     register at all. -/
-theorem runStepList_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
-    (hc : c.within sb) :
-    ∀ (steps : List Step) {st st' : St}, e.holds st.regs →
-      checkSteps sb e steps = true →
+theorem runStepList_sound {sb : SymBounds} {e : Env} {al : AlignEnv}
+    {c : Ctx} {blk : Nat} (hc : c.within sb) :
+    ∀ (steps : List Step) {st st' : St},
+      e.holds st.regs → al.holds st.regs →
+      checkSteps sb e al steps = true →
       runStepList c blk st steps = .ok st' →
-      e.holds st'.regs
-  | [], st, st', h, _, hrun => by
+      e.holds st'.regs ∧ al.holds st'.regs
+  | [], st, st', h, hal, _, hrun => by
       simp only [runStepList, Except.ok.injEq] at hrun
-      subst hrun; exact h
-  | s :: rest, st, st', h, hchk, hrun => by
+      subst hrun; exact ⟨h, hal⟩
+  | s :: rest, st, st', h, hal, hchk, hrun => by
       simp only [checkSteps, Bool.and_eq_true] at hchk
       obtain ⟨h1, h2⟩ := hchk
       simp only [runStepList, bind, Except.bind] at hrun
       split at hrun
       · exact absurd hrun (by simp)
       · next mid hmid =>
-        exact runStepList_sound hc rest (runStep_sound h hc h1 hmid) h2 hrun
+        have hm := runStep_sound h hal hc h1 hmid
+        exact runStepList_sound hc rest hm.1 hm.2 h2 hrun
 
 /-- `runBlock` folds over an `Array`, and the theorem above is about a
     `List`. Without this bridge the result would be about a function this
@@ -1070,15 +1353,16 @@ theorem array_fold_eq (c : Ctx) (blk : Nat) (steps : Array Step) (st : St) :
     that block's steps. What is still missing above this is the phis, the
     terminator's refinement, and the induction across blocks. The full
     version below, `block_full`, adds all three. -/
-theorem block_steps_sound {sb : SymBounds} {e : Env} {c : Ctx} {blk : Nat}
-    (hc : c.within sb)
+theorem block_steps_sound {sb : SymBounds} {e : Env} {al : AlignEnv}
+    {c : Ctx} {blk : Nat} (hc : c.within sb)
     (steps : Array Step) {st st' : St} (h : e.holds st.regs)
-    (hchk : checkSteps sb e steps.toList = true)
+    (hal : al.holds st.regs)
+    (hchk : checkSteps sb e al steps.toList = true)
     (hrun : steps.foldlM (init := st)
               (fun s step => runStep c blk s step) = .ok st') :
-    e.holds st'.regs := by
+    e.holds st'.regs ∧ al.holds st'.regs := by
   rw [array_fold_eq] at hrun
-  exact runStepList_sound hc steps.toList h hchk hrun
+  exact runStepList_sound hc steps.toList h hal hchk hrun
 
 /-! ## The phis
 
@@ -1528,20 +1812,21 @@ def bufOk (b : BufEnv) (dst : Nat) (op : Op) : Bool :=
 
 /-- A step is fully checked when the certificate justifies the register it
     writes and the memory it touches. -/
-def checkStepFull (sb : SymBounds) (e : Env) (b : BufEnv)
+def checkStepFull (sb : SymBounds) (e : Env) (al : AlignEnv) (b : BufEnv)
     (sizes : BufSizes) : Step → Bool
   | .assign dst op =>
-      (transfer sb e op).subset (e.at dst) && bufOk b dst op
+      (transfer sb e al op).subset (e.at dst) && bufOk b dst op
+        && al.at dst ≤ alignOf al op
   | .store _ ptr bytes => checkAccess e b sizes ptr bytes
   | .load _ ptr bytes => checkAccess e b sizes ptr bytes
   | .ldsStore _ ptr bytes _ => checkAccess e b sizes ptr bytes
   | .ldsLoad _ ptr bytes => checkAccess e b sizes ptr bytes
   | .barrier _ => true
 
-theorem checkStepFull_imp_checkStep {sb : SymBounds} {e : Env} {b : BufEnv}
+theorem checkStepFull_imp_checkStep {sb : SymBounds} {e : Env} {al : AlignEnv} {b : BufEnv}
     {sizes : BufSizes} {stp : Step}
-    (h : checkStepFull sb e b sizes stp = true) :
-    checkStep sb e stp = true := by
+    (h : checkStepFull sb e al b sizes stp = true) :
+    checkStep sb e al stp = true := by
   cases stp <;> simp_all [checkStepFull, checkStep]
 
 /-- A fully checked step leaves every accumulated access in bounds.
@@ -1549,12 +1834,12 @@ theorem checkStepFull_imp_checkStep {sb : SymBounds} {e : Env} {b : BufEnv}
     An assignment pushes no event. A barrier pushes one the bounds spec
     accepts outright. Every other step pushes exactly the access the
     certificate justified. -/
-theorem checkStepFull_events {sb : SymBounds} {e : Env} {b : BufEnv}
+theorem checkStepFull_events {sb : SymBounds} {e : Env} {al : AlignEnv} {b : BufEnv}
     {sizes : BufSizes}
     {k : Kernel} {c : Ctx} {blk : Nat} {st st' : St} {stp : Step}
     (hiv : e.holds st.regs) (hbuf : b.holds st.regs)
     (hev : EventsOk k sizes c st.ev)
-    (hchk : checkStepFull sb e b sizes stp = true)
+    (hchk : checkStepFull sb e al b sizes stp = true)
     (hrun : runStep c blk st stp = .ok st') :
     EventsOk k sizes c st'.ev := by
   cases stp with
@@ -1626,11 +1911,11 @@ theorem BufEnv.holds_set {b : BufEnv} {regs : Array Val} {dst : Nat}
   · rw [Array.getElem!_set!_ne _ _ _ _ hi]; exact h i t ht
 
 /-- A fully checked step preserves the buffer half of the certificate. -/
-theorem checkStepFull_buf {sb : SymBounds} {e : Env} {b : BufEnv}
+theorem checkStepFull_buf {sb : SymBounds} {e : Env} {al : AlignEnv} {b : BufEnv}
     {sizes : BufSizes}
     {c : Ctx} {blk : Nat} {st st' : St} {stp : Step}
     (hbuf : b.holds st.regs)
-    (hchk : checkStepFull sb e b sizes stp = true)
+    (hchk : checkStepFull sb e al b sizes stp = true)
     (hrun : runStep c blk st stp = .ok st') :
     b.holds st'.regs := by
   by_cases ha : ∃ dst op, stp = .assign dst op
@@ -1645,8 +1930,8 @@ theorem checkStepFull_buf {sb : SymBounds} {e : Env} {b : BufEnv}
       intro t ht
       have hb : bufOk b dst op = true :=
         (by simpa [checkStepFull] using hchk :
-          (transfer sb e op).subset (e.at dst) = true ∧
-            bufOk b dst op = true).2
+          ((transfer sb e al op).subset (e.at dst) = true ∧
+            bufOk b dst op = true) ∧ al.at dst ≤ alignOf al op).1.2
       simp only [bufOk, ht, beq_iff_eq] at hb
       exact bufTransfer_sound hbuf op hb hev
   · have hne : ∀ dst op, stp ≠ .assign dst op := by
@@ -1661,50 +1946,55 @@ claims, and the fact that every access so far was in bounds. The first two
 are what make the third provable, so they travel together.
 -/
 
-def checkStepsFull (sb : SymBounds) (e : Env) (b : BufEnv)
-    (sizes : BufSizes) : List Step → Bool
+def checkStepsFull (sb : SymBounds) (e : Env) (al : AlignEnv)
+    (b : BufEnv) (sizes : BufSizes) : List Step → Bool
   | [] => true
   | s :: rest =>
-      checkStepFull sb e b sizes s && checkStepsFull sb e b sizes rest
+      checkStepFull sb e al b sizes s && checkStepsFull sb e al b sizes rest
 
 /-- Running a fully checked list of steps keeps the certificate true and
     every access in bounds. -/
-theorem runStepList_full {sb : SymBounds} {e : Env} {b : BufEnv}
+theorem runStepList_full {sb : SymBounds} {e : Env} {al : AlignEnv} {b : BufEnv}
     {sizes : BufSizes}
     {k : Kernel} {c : Ctx} {blk : Nat} (hc : c.within sb) :
     ∀ (steps : List Step) {st st' : St},
-      e.holds st.regs → b.holds st.regs → EventsOk k sizes c st.ev →
-      checkStepsFull sb e b sizes steps = true →
+      e.holds st.regs → al.holds st.regs → b.holds st.regs →
+      EventsOk k sizes c st.ev →
+      checkStepsFull sb e al b sizes steps = true →
       runStepList c blk st steps = .ok st' →
-      e.holds st'.regs ∧ b.holds st'.regs ∧ EventsOk k sizes c st'.ev
-  | [], st, st', hiv, hbuf, hev, _, hrun => by
+      e.holds st'.regs ∧ al.holds st'.regs ∧ b.holds st'.regs
+        ∧ EventsOk k sizes c st'.ev
+  | [], st, st', hiv, hal, hbuf, hev, _, hrun => by
       simp only [runStepList, Except.ok.injEq] at hrun
-      subst hrun; exact ⟨hiv, hbuf, hev⟩
-  | s :: rest, st, st', hiv, hbuf, hev, hchk, hrun => by
+      subst hrun; exact ⟨hiv, hal, hbuf, hev⟩
+  | s :: rest, st, st', hiv, hal, hbuf, hev, hchk, hrun => by
       simp only [checkStepsFull, Bool.and_eq_true] at hchk
       obtain ⟨h1, h2⟩ := hchk
       simp only [runStepList, bind, Except.bind] at hrun
       split at hrun
       · exact absurd hrun (by simp)
       · next mid hmid =>
-        exact runStepList_full hc rest
-          (runStep_sound hiv hc (checkStepFull_imp_checkStep h1) hmid)
+        have hm := runStep_sound hiv hal hc
+          (checkStepFull_imp_checkStep h1) hmid
+        exact runStepList_full hc rest hm.1 hm.2
           (checkStepFull_buf hbuf h1 hmid)
           (checkStepFull_events hiv hbuf hev h1 hmid) h2 hrun
 
 /-- The same, stated against the `Array.foldlM` that `runBlock` performs. -/
-theorem block_full {sb : SymBounds} {e : Env} {b : BufEnv}
+theorem block_full {sb : SymBounds} {e : Env} {al : AlignEnv} {b : BufEnv}
     {sizes : BufSizes}
     {k : Kernel} {c : Ctx} {blk : Nat} (hc : c.within sb)
     (steps : Array Step) {st st' : St}
-    (hiv : e.holds st.regs) (hbuf : b.holds st.regs)
+    (hiv : e.holds st.regs) (hal : al.holds st.regs)
+    (hbuf : b.holds st.regs)
     (hev : EventsOk k sizes c st.ev)
-    (hchk : checkStepsFull sb e b sizes steps.toList = true)
+    (hchk : checkStepsFull sb e al b sizes steps.toList = true)
     (hrun : steps.foldlM (init := st)
               (fun s step => runStep c blk s step) = .ok st') :
-    e.holds st'.regs ∧ b.holds st'.regs ∧ EventsOk k sizes c st'.ev := by
+    e.holds st'.regs ∧ al.holds st'.regs ∧ b.holds st'.regs
+      ∧ EventsOk k sizes c st'.ev := by
   rw [array_fold_eq] at hrun
-  exact runStepList_full hc steps.toList hiv hbuf hev hchk hrun
+  exact runStepList_full hc steps.toList hiv hal hbuf hev hchk hrun
 
 /-! ## The phis, buffer half
 
@@ -1797,6 +2087,90 @@ theorem runPhis_buf {b : BufEnv} {regs regs' : Array Val} {blk prev : Nat}
     intro q hq
     exact all_of_mem hchk (by simpa using hq)
 
+/-! ## The phis, alignment half
+
+A phi moves a value between registers, so an alignment claim has to
+survive it exactly as an interval claim does. Every arm must be at least
+as aligned as the destination claims to be.
+-/
+
+def checkPhiAlign (al : AlignEnv) (p : Phi) : Bool :=
+  p.arms.all (fun a => al.at p.dst ≤ alignOpd al a.2)
+
+def checkPhisAlign (al : AlignEnv) (phis : Array Phi) : Bool :=
+  phis.all (checkPhiAlign al)
+
+theorem writeBack_align {al : AlignEnv} :
+    ∀ (regs : Array Val) (pairs : List (Nat × Val)), al.holds regs →
+      (∀ d v, (d, v) ∈ pairs → v.v.toNat % 2 ^ al.at d = 0) →
+      al.holds (writeBack regs pairs)
+  | regs, [], h, _ => h
+  | regs, (d, v) :: rest, h, hp => by
+      simp only [writeBack]
+      refine writeBack_align _ rest ?_ ?_
+      · exact AlignEnv.holds_set h (hp d v (by simp))
+      · intro d' v' hm
+        exact hp d' v' (by simp [hm])
+
+theorem phi_pairs_align {al : AlignEnv} {regs : Array Val} {blk prev : Nat}
+    (h : al.holds regs) :
+    ∀ (ps : List Phi) (acc : List (Nat × Val)),
+      (∀ p, p ∈ ps → checkPhiAlign al p = true) →
+      (∀ d v, (d, v) ∈ acc → v.v.toNat % 2 ^ al.at d = 0) →
+      ∀ {out : List (Nat × Val)},
+        List.foldlM (m := Except Err) (fun acc p =>
+          match p.arms.find? (fun a => a.1 == prev) with
+          | none => .error (.noPhiArm blk prev)
+          | some a => .ok ((p.dst, rd regs a.2) :: acc)) acc ps = .ok out →
+        ∀ d v, (d, v) ∈ out → v.v.toNat % 2 ^ al.at d = 0
+  | [], acc, _, hacc, out, hf => by
+      simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hf
+      subst hf; exact hacc
+  | p :: rest, acc, hps, hacc, out, hf => by
+      simp only [List.foldlM_cons, bind, Except.bind] at hf
+      split at hf
+      · exact absurd hf (by simp)
+      · rename_i mid hstep
+        split at hstep
+        · exact absurd hstep (by simp)
+        · rename_i arm hfind
+          simp only [Except.ok.injEq] at hstep
+          subst hstep
+          have hnew : ∀ d v, (d, v) ∈ (p.dst, rd regs arm.2) :: acc →
+              v.v.toNat % 2 ^ al.at d = 0 := by
+            intro d v hm
+            cases hm with
+            | head =>
+              have harm : arm ∈ p.arms := Array.mem_of_find?_eq_some hfind
+              have hp : p.arms.all
+                  (fun a => al.at p.dst ≤ alignOpd al a.2) = true := by
+                simpa [checkPhiAlign] using hps p (by simp)
+              have hle : al.at p.dst ≤ alignOpd al arm.2 := by
+                simpa using all_of_mem hp harm
+              exact mod_of_le hle (alignOpd_sound h arm.2)
+            | tail _ hrest => exact hacc d v hrest
+          exact phi_pairs_align h rest _
+            (fun q hq => hps q (by simp [hq])) hnew hf
+
+/-- The phi case for the alignment half, stated against `runPhis`. -/
+theorem runPhis_align {al : AlignEnv} {regs regs' : Array Val}
+    {blk prev : Nat}
+    (phis : Array Phi) (h : al.holds regs)
+    (hchk : checkPhisAlign al phis = true)
+    (hrun : runPhis blk prev regs phis = .ok regs') :
+    al.holds regs' := by
+  simp only [runPhis, bind, Except.bind] at hrun
+  split at hrun
+  · exact absurd hrun (by simp)
+  · rename_i pairs hpairs
+    simp only [Except.ok.injEq] at hrun
+    subst hrun
+    refine writeBack_align _ pairs h ?_
+    rw [← Array.foldlM_toList] at hpairs
+    refine phi_pairs_align h phis.toList [] ?_ (by simp) hpairs
+    intro q hq
+    exact all_of_mem hchk (by simpa using hq)
+
 /-! ## One block of the kernel, then all of them
 
 With a single certificate for the whole kernel, rather than one per block,
@@ -1810,24 +2184,27 @@ improvement, not a correctness prerequisite.
 -/
 
 /-- Whether the certificate justifies every block of a kernel. -/
-def checkKernel (k : Kernel) (sb : SymBounds) (e : Env) (b : BufEnv)
-    (sizes : BufSizes) : Bool :=
+def checkKernel (k : Kernel) (sb : SymBounds) (e : Env) (al : AlignEnv)
+    (b : BufEnv) (sizes : BufSizes) : Bool :=
   k.blocks.all fun blk =>
     checkPhis e blk.phis && checkPhisBuf b blk.phis
-      && checkStepsFull sb e b sizes blk.steps.toList
+      && checkPhisAlign al blk.phis
+      && checkStepsFull sb e al b sizes blk.steps.toList
 
 /-- Running one block preserves all three invariants, whether it hands on
     a state or returns the events. -/
-theorem runBlock_full {sb : SymBounds} {e : Env} {b : BufEnv}
-    {sizes : BufSizes}
+theorem runBlock_full {sb : SymBounds} {e : Env} {al : AlignEnv}
+    {b : BufEnv} {sizes : BufSizes}
     {k : Kernel} {c : Ctx} {st : St} {r : Sum St (Array Event)}
     (hc : c.within sb)
-    (hiv : e.holds st.regs) (hbuf : b.holds st.regs)
+    (hiv : e.holds st.regs) (hal : al.holds st.regs)
+    (hbuf : b.holds st.regs)
     (hev : EventsOk k sizes c st.ev)
-    (hchk : checkKernel k sb e b sizes = true)
+    (hchk : checkKernel k sb e al b sizes = true)
     (hrun : runBlock k c st = .ok r) :
     (∀ st', r = .inl st' →
-        e.holds st'.regs ∧ b.holds st'.regs ∧ EventsOk k sizes c st'.ev)
+        e.holds st'.regs ∧ al.holds st'.regs ∧ b.holds st'.regs
+          ∧ EventsOk k sizes c st'.ev)
       ∧ (∀ evs, r = .inr evs → EventsOk k sizes c evs) := by
   simp only [runBlock] at hrun
   split at hrun
@@ -1837,16 +2214,19 @@ theorem runBlock_full {sb : SymBounds} {e : Env} {b : BufEnv}
     · exact absurd hrun (by simp)
     · next regs hphis =>
       have hall := all_of_mem hchk (Array.getElem_mem hcur)
+      -- Destructured by hand: `simp` normalises `Array.all` into an
+      -- `anyM` the `obtain` cannot then eliminate.
       simp only [Bool.and_eq_true] at hall
-      obtain ⟨⟨hp1, hp2⟩, hs⟩ := hall
+      obtain ⟨⟨⟨hp1, hp2⟩, hp3⟩, hs⟩ := hall
       have hiv' : e.holds regs := runPhis_sound _ hiv hp1 hphis
       have hbuf' : b.holds regs := runPhis_buf _ hbuf hp2 hphis
+      have hal' : al.holds regs := runPhis_align _ hal hp3 hphis
       split at hrun
       · exact absurd hrun (by simp)
       · next mid hsteps =>
-        obtain ⟨hivm, hbufm, hevm⟩ :=
-          block_full hc (st := { st with regs := regs }) _ hiv' hbuf' hev hs
-            hsteps
+        obtain ⟨hivm, halm, hbufm, hevm⟩ :=
+          block_full hc (st := { st with regs := regs }) _ hiv' hal' hbuf'
+            hev hs hsteps
         -- The terminator moves to another block or returns. Neither
         -- touches the registers or the events.
         split at hrun
@@ -1861,7 +2241,7 @@ theorem runBlock_full {sb : SymBounds} {e : Env} {b : BufEnv}
           exact ⟨fun st' h => by
             have heq := Sum.inl.inj h
             subst heq
-            exact ⟨hivm, hbufm, hevm⟩, by simp⟩
+            exact ⟨hivm, halm, hbufm, hevm⟩, by simp⟩
         · split at hrun
           · exact absurd hrun (by simp)
           · simp only [Except.ok.injEq] at hrun
@@ -1869,27 +2249,28 @@ theorem runBlock_full {sb : SymBounds} {e : Env} {b : BufEnv}
             exact ⟨fun st' h => by
               have heq := Sum.inl.inj h
               subst heq
-              exact ⟨hivm, hbufm, hevm⟩, by simp⟩
+              exact ⟨hivm, halm, hbufm, hevm⟩, by simp⟩
   · exact absurd hrun (by simp)
 
 /-- The induction over `runFuel`. Every access a checked kernel performs
     is in bounds, however many blocks it runs. -/
-theorem runFuel_full {sb : SymBounds} {e : Env} {b : BufEnv}
-    {sizes : BufSizes}
+theorem runFuel_full {sb : SymBounds} {e : Env} {al : AlignEnv}
+    {b : BufEnv} {sizes : BufSizes}
     {k : Kernel} {c : Ctx} (hc : c.within sb)
-    (hchk : checkKernel k sb e b sizes = true) :
+    (hchk : checkKernel k sb e al b sizes = true) :
     ∀ (fuel : Nat) {st : St} {evs : Array Event},
-      e.holds st.regs → b.holds st.regs → EventsOk k sizes c st.ev →
+      e.holds st.regs → al.holds st.regs → b.holds st.regs →
+      EventsOk k sizes c st.ev →
       runFuel k c fuel st = .ok evs →
       EventsOk k sizes c evs
-  | 0, st, evs, _, _, _, hrun => by
+  | 0, st, evs, _, _, _, _, hrun => by
       simp only [runFuel] at hrun; exact absurd hrun (by simp)
-  | n + 1, st, evs, hiv, hbuf, hev, hrun => by
+  | n + 1, st, evs, hiv, hal, hbuf, hev, hrun => by
       simp only [runFuel, bind, Except.bind] at hrun
       split at hrun
       · exact absurd hrun (by simp)
       · next r hblk =>
-        obtain ⟨hinl, hinr⟩ := runBlock_full hc hiv hbuf hev hchk hblk
+        obtain ⟨hinl, hinr⟩ := runBlock_full hc hiv hal hbuf hev hchk hblk
         -- Either the block returned the events, or it handed on a state
         -- that still satisfies the certificate.
         cases r with
@@ -1898,8 +2279,8 @@ theorem runFuel_full {sb : SymBounds} {e : Env} {b : BufEnv}
           subst hrun
           exact hinr evs' rfl
         | inl st' =>
-          obtain ⟨h1, h2, h3⟩ := hinl st' rfl
-          exact runFuel_full hc hchk n h1 h2 h3 hrun
+          obtain ⟨h1, h2, h3, h4⟩ := hinl st' rfl
+          exact runFuel_full hc hchk n h1 h2 h3 h4 hrun
 
 /-! ## The whole kernel
 
@@ -1911,31 +2292,36 @@ its claim, and a register it does not set holds zero.
 
 /-- Whether the certificate is true of the register file a run starts
     from. A claim of `none` passes, as always. -/
-def checkInit (k : Kernel) (e : Env) (b : BufEnv) : Bool :=
+def checkInit (k : Kernel) (e : Env) (al : AlignEnv) (b : BufEnv) : Bool :=
   let regs := writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList
-  (List.range (max e.size b.size)).all fun i =>
+  (List.range (max (max e.size b.size) al.size)).all fun i =>
     Iv.subset (ivConst regs[i]!.v) (e.at i)
       && (match b.at i with
           | none => true
           -- The integer start is allowed, matching `BufEnv.holds`.
           | some t => regs[i]!.buf == t || regs[i]!.buf == 0)
+      -- An alignment claim about a starting value has to hold of it too.
+      && regs[i]!.v.toNat % 2 ^ al.at i == 0
 
-theorem checkInit_sound {k : Kernel} {e : Env} {b : BufEnv}
-    (h : checkInit k e b = true) :
+theorem checkInit_sound {k : Kernel} {e : Env} {al : AlignEnv}
+    {b : BufEnv}
+    (h : checkInit k e al b = true) :
     e.holds (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList)
       ∧ b.holds
+          (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList)
+      ∧ al.holds
           (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList) := by
   simp only [checkInit, List.all_eq_true] at h
   generalize hregs :
     writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList = regs at h ⊢
-  constructor
+  refine ⟨?_, ?_, ?_⟩
   · intro i
-    by_cases hi : i < max e.size b.size
-    · have hm : i ∈ List.range (max e.size b.size) := by
+    by_cases hi : i < max (max e.size b.size) al.size
+    · have hm : i ∈ List.range (max (max e.size b.size) al.size) := by
         simpa using hi
       have := h i hm
       simp only [Bool.and_eq_true] at this
-      exact Iv.subset_sound this.1 (ivConst_sound regs[i]!.v)
+      exact Iv.subset_sound this.1.1 (ivConst_sound regs[i]!.v)
     · -- Past both arrays the certificate claims nothing.
       have : e.at i = none := by
         simp only [Env.at]
@@ -1944,12 +2330,12 @@ theorem checkInit_sound {k : Kernel} {e : Env} {b : BufEnv}
         · rfl
       rw [this]; exact trivial
   · intro i t ht
-    by_cases hi : i < max e.size b.size
-    · have hm : i ∈ List.range (max e.size b.size) := by
+    by_cases hi : i < max (max e.size b.size) al.size
+    · have hm : i ∈ List.range (max (max e.size b.size) al.size) := by
         simpa using hi
       have hb := h i hm
       simp only [Bool.and_eq_true, ht] at hb
-      simpa using hb.2
+      simpa using hb.1.2
     · exfalso
       have : b.at i = none := by
         simp only [BufEnv.at]
@@ -1957,6 +2343,20 @@ theorem checkInit_sound {k : Kernel} {e : Env} {b : BufEnv}
         · omega
         · rfl
       rw [this] at ht; simp at ht
+  · intro i
+    by_cases hi : i < max (max e.size b.size) al.size
+    · have hm : i ∈ List.range (max (max e.size b.size) al.size) := by
+        simpa using hi
+      have hb := h i hm
+      simp only [Bool.and_eq_true, beq_iff_eq] at hb
+      exact hb.2
+    · -- Past the claim array every register is a multiple of one.
+      have : al.at i = 0 := by
+        simp only [AlignEnv.at]
+        split
+        · omega
+        · rfl
+      rw [this]; simpa using (Nat.mod_one _)
 
 /-- **P0-7.** A kernel whose certificate checks performs no access
     outside its buffers, for any work item and any amount of fuel.
@@ -1970,17 +2370,18 @@ theorem checkInit_sound {k : Kernel} {e : Env} {b : BufEnv}
     stay in bounds. One certificate for the whole kernel cannot say "and
     here `r` is below `M`", so such a kernel fails the check and gets no
     verdict rather than a wrong one. -/
-theorem rangeSound {k : Kernel} {sb : SymBounds} {e : Env} {b : BufEnv}
-    {sizes : BufSizes}
-    (hinit : checkInit k e b = true)
-    (hchk : checkKernel k sb e b sizes = true) :
+theorem rangeSound {k : Kernel} {sb : SymBounds} {e : Env}
+    {al : AlignEnv} {b : BufEnv} {sizes : BufSizes}
+    (hinit : checkInit k e al b = true)
+    (hchk : checkKernel k sb e al b sizes = true) :
     ∀ (c : Ctx), c.within sb → ∀ (fuel : Nat) (evs : Array Event),
       run k c fuel = .ok evs →
       ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok () := by
   intro c hc fuel evs hrun
-  obtain ⟨hiv, hbuf⟩ := checkInit_sound hinit
+  obtain ⟨hiv, hbuf, hal⟩ := checkInit_sound hinit
   simp only [run] at hrun
-  exact runFuel_full hc hchk fuel hiv hbuf (by intro i hi; simp at hi) hrun
+  exact runFuel_full hc hchk fuel hiv hal hbuf
+    (by intro i hi; simp at hi) hrun
 
 /-! ## Reading a guard back out of a branch
 
@@ -2171,17 +2572,18 @@ theorem runStepList_size {c : Ctx} {blk : Nat} :
     its operands, read in the environment built so far. Over a refined
     environment that is what carries a guard from the register it names
     to the values computed from it. -/
-def reDerive (sb : SymBounds) (nregs : Nat) (e : Env) : List Step → Env
+def reDerive (sb : SymBounds) (al : AlignEnv) (nregs : Nat) (e : Env) :
+    List Step → Env
   | [] => e
   | .assign d op :: rest =>
       -- The claim is met with the one already there, so an edge can only
       -- narrow what the block claims, never widen it. A destination the
       -- register file does not hold is left alone: out of range a write
       -- is dropped, so there is nothing to narrow.
-      reDerive sb nregs
-        (if d < nregs then e.set! d (ivMeet (e.at d) (transfer sb e op))
+      reDerive sb al nregs
+        (if d < nregs then e.set! d (ivMeet (e.at d) (transfer sb e al op))
          else e) rest
-  | _ :: rest => reDerive sb nregs e rest
+  | _ :: rest => reDerive sb al nregs e rest
 
 /-- Out of range an environment claims nothing. -/
 theorem Env.at_ge {e : Env} {i : Nat} (h : e.size ≤ i) : e.at i = none := by
@@ -2234,16 +2636,20 @@ theorem Env.holds_set_claim {e : Env} {regs : Array Val} {d : Nat} {v : Iv}
     be read there, which `reReadable` decides, so narrowing a
     destination's claim to the transfer of its operands' claims stays
     true of the value the register actually holds. -/
-theorem reDerive_holds {sb : SymBounds} {c : Ctx} {blk nregs : Nat}
+theorem reDerive_holds {sb : SymBounds} {al : AlignEnv} {c : Ctx}
+    {blk nregs : Nat}
     (hc : c.within sb) :
     ∀ (steps : List Step) {st mid : St} {e : Env},
       st.regs.size = nregs →
       reReadable steps = true →
       runStepList c blk st steps = .ok mid →
+      -- The alignment claim holds at the end, which is where the
+      -- re-read operations are evaluated.
+      al.holds mid.regs →
       e.holds mid.regs →
-      (reDerive sb nregs e steps).holds mid.regs
-  | [], st, mid, e, _, _, _, h => h
-  | s :: rest, st, mid, e, hsz, hre, hrun, h => by
+      (reDerive sb al nregs e steps).holds mid.regs
+  | [], st, mid, e, _, _, _, _, h => h
+  | s :: rest, st, mid, e, hsz, hre, hrun, hal, h => by
       simp only [runStepList, bind, Except.bind] at hrun
       split at hrun
       · exact absurd hrun (by simp)
@@ -2258,7 +2664,7 @@ theorem reDerive_holds {sb : SymBounds} {c : Ctx} {blk nregs : Nat}
                      List.all_eq_true] at hhead
           obtain ⟨⟨hleavesD, hleavesR⟩, hnotself⟩ := hhead
           simp only [reDerive]
-          refine reDerive_holds hc rest hsz1 htail hrun ?_
+          refine reDerive_holds hc rest hsz1 htail hrun hal ?_
           split
           · next hdr =>
             refine Env.holds_set_claim h ?_
@@ -2291,26 +2697,26 @@ theorem reDerive_holds {sb : SymBounds} {c : Ctx} {blk nregs : Nat}
               rw [hd, Array.getElem!_set!_self st.regs d v (by omega)]
               -- Both halves of the meet hold: the claim already there,
               -- and the transfer of the operands' claims.
-              refine ivMeet_sound ?_ (transfer_sound h hc op hcong)
+              refine ivMeet_sound ?_ (transfer_sound h hal hc op hcong)
               have := h d
               rw [hd, Array.getElem!_set!_self st.regs d v (by omega)] at this
               exact this
           · exact h
         | store site ptr bytes =>
           simp only [reDerive]
-          exact reDerive_holds hc rest hsz1 htail hrun h
+          exact reDerive_holds hc rest hsz1 htail hrun hal h
         | load site ptr bytes =>
           simp only [reDerive]
-          exact reDerive_holds hc rest hsz1 htail hrun h
+          exact reDerive_holds hc rest hsz1 htail hrun hal h
         | barrier site =>
           simp only [reDerive]
-          exact reDerive_holds hc rest hsz1 htail hrun h
+          exact reDerive_holds hc rest hsz1 htail hrun hal h
         | ldsStore site ptr bytes val =>
           simp only [reDerive]
-          exact reDerive_holds hc rest hsz1 htail hrun h
+          exact reDerive_holds hc rest hsz1 htail hrun hal h
         | ldsLoad site ptr bytes =>
           simp only [reDerive]
-          exact reDerive_holds hc rest hsz1 htail hrun h
+          exact reDerive_holds hc rest hsz1 htail hrun hal h
 
 /-- A step never moves the block pointer.
 
@@ -2749,7 +3155,7 @@ theorem Iv.subset_meet_left (a b : Iv) : (ivMeet a b).subset a = true := by
     never claims more than the block it leaves. -/
 theorem reDerive_subset {sb : SymBounds} {nregs width : Nat} :
     ∀ (steps : List Step) (e : Env),
-      Env.subset (reDerive sb nregs e steps) e width = true
+      Env.subset (reDerive sb al nregs e steps) e width = true
   | [], e => Env.subset_refl _ _
   | s :: rest, e => by
       cases s with
@@ -2769,7 +3175,7 @@ theorem reDerive_subset {sb : SymBounds} {nregs width : Nat} :
             · -- Out of the environment's range the write is dropped, so
               -- the claim is the one that was there.
               have h1 : Env.at (e.set! d (ivMeet (e.at d)
-                  (transfer sb e op))) d = none :=
+                  (transfer sb e al op))) d = none :=
                 Env.at_ge (by simpa using Nat.le_of_not_lt hes)
               have h2 : e.at d = none :=
                 Env.at_ge (Nat.le_of_not_lt hes)
@@ -3152,7 +3558,8 @@ def guardsForced (nregs cr : Nat) (steps : List Step)
   gs.all (fun g => (forcedNz nregs cr steps).contains g.cond)
 
 /-- Whether every edge out of a block delivers its claims. -/
-def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
+def checkTerm (sb : SymBounds) (al : AlignEnv) (es : Envs)
+    (gt : GuardTab) (nregs width i : Nat)
     (blk : Block) : Bool :=
   match blk.term with
   | .ret => true
@@ -3168,8 +3575,12 @@ def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
               && guardsOk nregs width (es.at i) gs
               && provesGuards gs blk.steps.toList
               && reReadable blk.steps.toList then
-            -- The guards hold on the `then` edge only.
-            (refineEnvs (es.at i) gs).subset (es.at t) width
+            -- The guards hold on the `then` edge only, and the edge
+            -- re-reads the block's steps under them. This has to be the
+            -- same question `edgeEnv` answers, or a certificate tight
+            -- enough for what the edge delivers would be refused here.
+            (reDerive sb al nregs (refineEnvs (es.at i) gs)
+                blk.steps.toList).subset (es.at t) width
               && (es.at i).subset (es.at f) width
           else plain
       | _ => plain
@@ -3187,8 +3598,8 @@ def checkTerm (es : Envs) (gt : GuardTab) (nregs width i : Nat)
     `checkTerm` guarantees every edge delivers. A branch whose two edges
     lead to the same block gives it too: control can arrive either way,
     and only one way proves the guard. -/
-def edgeEnv (sb : SymBounds) (k : Kernel) (es : Envs) (gt : GuardTab)
-    (nregs width q t : Nat) : Env :=
+def edgeEnv (sb : SymBounds) (al : AlignEnv) (k : Kernel) (es : Envs)
+    (gt : GuardTab) (nregs width q t : Nat) : Env :=
   if h : q < k.blocks.size then
     let blk := k.blocks[q]'h
     match blk.term with
@@ -3203,31 +3614,34 @@ def edgeEnv (sb : SymBounds) (k : Kernel) (es : Envs) (gt : GuardTab)
           -- the block's steps again under it carries that bound to the
           -- values computed from it, which is what a loop's back edge
           -- really delivers.
-          reDerive sb nregs (refineEnvs (es.at q) gs) blk.steps.toList
+          reDerive sb al nregs (refineEnvs (es.at q) gs) blk.steps.toList
         else es.at t
     | _ => es.at t
   else es.at t
 
 /-- Every arm of a phi must fit its destination's claim, read in the
     environment that arm's own edge sends. -/
-def checkPhiAt (sb : SymBounds) (k : Kernel) (es : Envs) (gt : GuardTab)
-    (nregs width t : Nat) (p : Phi) : Bool :=
+def checkPhiAt (sb : SymBounds) (al : AlignEnv) (k : Kernel) (es : Envs)
+    (gt : GuardTab) (nregs width t : Nat) (p : Phi) : Bool :=
   p.arms.all fun a =>
-    (ivOpd (edgeEnv sb k es gt nregs width a.1 t) a.2).subset
+    (ivOpd (edgeEnv sb al k es gt nregs width a.1 t) a.2).subset
       ((es.at t).at p.dst)
 
-def checkPhisAt (sb : SymBounds) (k : Kernel) (es : Envs) (gt : GuardTab)
-    (nregs width t : Nat) (phis : Array Phi) : Bool :=
-  phis.all (checkPhiAt sb k es gt nregs width t)
+def checkPhisAt (sb : SymBounds) (al : AlignEnv) (k : Kernel) (es : Envs)
+    (gt : GuardTab) (nregs width t : Nat) (phis : Array Phi) : Bool :=
+  phis.all (checkPhiAt sb al k es gt nregs width t)
 
 /-- Whether the per-block certificate justifies the whole kernel. -/
-def checkKernelAt (k : Kernel) (sb : SymBounds) (es : Envs) (gt : GuardTab)
+def checkKernelAt (k : Kernel) (sb : SymBounds) (es : Envs)
+    (al : AlignEnv) (gt : GuardTab)
     (b : BufEnv) (sizes : BufSizes) (width : Nat) : Bool :=
   (List.range k.blocks.size).all fun i =>
     let blk := k.blocks[i]!
-    checkPhisAt sb k es gt k.nregs width i blk.phis && checkPhisBuf b blk.phis
-      && checkStepsFull sb (es.at i) b sizes blk.steps.toList
-      && checkTerm es gt k.nregs width i blk
+    checkPhisAt sb al k es gt k.nregs width i blk.phis
+      && checkPhisBuf b blk.phis
+      && checkPhisAlign al blk.phis
+      && checkStepsFull sb (es.at i) al b sizes blk.steps.toList
+      && checkTerm sb al es gt k.nregs width i blk
 
 /-- Every edge delivers at least the target's own claim.
 
@@ -3236,9 +3650,9 @@ def checkKernelAt (k : Kernel) (sb : SymBounds) (es : Envs) (gt : GuardTab)
     it. So the stronger invariant always implies the weaker one. -/
 theorem edgeEnv_subset {k : Kernel} {es : Envs} {gt : GuardTab}
     {sb : SymBounds} {b : BufEnv} {sizes : BufSizes} {width : Nat}
-    (hchk : checkKernelAt k sb es gt b sizes width = true)
+    (hchk : checkKernelAt k sb es al gt b sizes width = true)
     (q t : Nat) (_ht : t < k.blocks.size) :
-    (edgeEnv sb k es gt k.nregs width q t).subset (es.at t) width = true := by
+    (edgeEnv sb al k es gt k.nregs width q t).subset (es.at t) width = true := by
   simp only [edgeEnv]
   split
   · next hq =>
@@ -3263,9 +3677,9 @@ theorem edgeEnv_subset {k : Kernel} {es : Envs} {gt : GuardTab}
           exact ⟨⟨⟨⟨hgs, hforced⟩, hok⟩, hpv⟩, hrr⟩))] at hterm'
         simp only [Bool.and_eq_true] at hterm'
         rw [hteq]
-        -- The edge narrows the refinement further, and `checkTerm` put
-        -- the refinement inside the target's claim.
-        exact Env.subset_trans (reDerive_subset _ _) hterm'.1
+        -- `checkTerm` asks exactly what this edge delivers, so the
+        -- then-edge conjunct is the claim.
+        exact hterm'.1
       · exact Env.subset_refl _ _
     · exact Env.subset_refl _ _
   · exact Env.subset_refl _ _
@@ -3275,19 +3689,22 @@ theorem edgeEnv_subset {k : Kernel} {es : Envs} {gt : GuardTab}
     The interval claim moves from this block's environment to the
     successor's, and on the `then` edge of a proved guard it may tighten
     on the way. Everything else is as before. -/
-theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
+theorem runBlock_at {sb : SymBounds} {es : Envs} {al : AlignEnv}
+    {gt : GuardTab}
     {b : BufEnv} {sizes : BufSizes} {width : Nat}
     {k : Kernel} {c : Ctx} {st : St} {r : Sum St (Array Event)}
     (hc : c.within sb)
     (hwid : ∀ j, (es.at j).size ≤ width)
     (hsize : st.regs.size = k.nregs)
-    (hedge : (edgeEnv sb k es gt k.nregs width st.prev st.cur).holds st.regs)
+    (hal : al.holds st.regs)
+    (hedge : (edgeEnv sb al k es gt k.nregs width st.prev st.cur).holds st.regs)
     (hbuf : b.holds st.regs)
     (hev : EventsOk k sizes c st.ev)
-    (hchk : checkKernelAt k sb es gt b sizes width = true)
+    (hchk : checkKernelAt k sb es al gt b sizes width = true)
     (hrun : runBlock k c st = .ok r) :
     (∀ st', r = .inl st' →
-        (edgeEnv sb k es gt k.nregs width st'.prev st'.cur).holds st'.regs
+        (edgeEnv sb al k es gt k.nregs width st'.prev st'.cur).holds st'.regs
+          ∧ al.holds st'.regs
           ∧ b.holds st'.regs
           ∧ EventsOk k sizes c st'.ev ∧ st'.regs.size = k.nregs)
       ∧ (∀ evs, r = .inr evs → EventsOk k sizes c evs) := by
@@ -3303,12 +3720,13 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
     · exact absurd hrun (by simp)
     · next regs hphis =>
       -- The checks for this block.
-      have hall : checkPhisAt sb k es gt k.nregs width st.cur
+      have hall : checkPhisAt sb al k es gt k.nregs width st.cur
             (k.blocks[st.cur]'hcur).phis = true
           ∧ checkPhisBuf b (k.blocks[st.cur]'hcur).phis = true
-          ∧ checkStepsFull sb (es.at st.cur) b sizes
+          ∧ checkPhisAlign al (k.blocks[st.cur]'hcur).phis = true
+          ∧ checkStepsFull sb (es.at st.cur) al b sizes
               (k.blocks[st.cur]'hcur).steps.toList = true
-          ∧ checkTerm es gt k.nregs width st.cur
+          ∧ checkTerm sb al es gt k.nregs width st.cur
               (k.blocks[st.cur]'hcur) = true := by
         simp only [checkKernelAt] at hchk
         have hm : st.cur ∈ List.range k.blocks.size := by simpa using hcur
@@ -3317,28 +3735,29 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
         have := List.all_eq_true.mp hchk st.cur hm
         rw [hb] at this
         simp only [Bool.and_eq_true] at this
-        exact ⟨this.1.1.1, this.1.1.2, this.1.2, this.2⟩
+        exact ⟨this.1.1.1.1, this.1.1.1.2, this.1.1.2, this.1.2, this.2⟩
       -- The phis read the arm whose predecessor control arrived from,
       -- and the certificate checks each arm in the environment its own
       -- edge sends. That is what carries a loop's guard onto its back
       -- edge, where the counter that took it has passed the test.
       have hiv' : (es.at st.cur).holds regs := by
         refine runPhis_at
-          (E := fun q => edgeEnv sb k es gt k.nregs width q st.cur)
+          (E := fun q => edgeEnv sb al k es gt k.nregs width q st.cur)
           _ hiv hedge ?_ hphis
         intro pp hpp a ha
         have h2 := all_of_mem hall.1 hpp
         simp only [checkPhiAt] at h2
         exact all_of_mem h2 ha
       have hbuf' : b.holds regs := runPhis_buf _ hbuf hall.2.1 hphis
+      have hal' : al.holds regs := runPhis_align _ hal hall.2.2.1 hphis
       have hsz' : regs.size = k.nregs := by
         rw [runPhis_size _ hphis]; exact hsize
       split at hrun
       · exact absurd hrun (by simp)
       · next mid hfold =>
-        obtain ⟨hivm, hbufm, hevm⟩ :=
-          block_full hc (st := { st with regs := regs }) _ hiv' hbuf' hev
-            hall.2.2.1 hfold
+        obtain ⟨hivm, halm, hbufm, hevm⟩ :=
+          block_full hc (st := { st with regs := regs }) _ hiv' hal' hbuf'
+            hev hall.2.2.2.1 hfold
         have hszm : mid.regs.size = k.nregs := by
           rw [array_fold_eq] at hfold
           rw [runStepList_size _ hfold]; exact hsz'
@@ -3351,7 +3770,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
           have := runStepList_cur
             (k.blocks[st.cur]'hcur).steps.toList hstepsL
           simpa using this
-        have hterm := hall.2.2.2
+        have hterm := hall.2.2.2.2
         -- The terminator decides which environment must receive the claim.
         split at hrun
         · -- Return: no successor.
@@ -3368,7 +3787,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
             have heq := Sum.inl.inj h
             subst heq
             simp only [checkTerm, hjmp] at hterm
-            refine ⟨?_, hbufm, hevm, hszm⟩
+            refine ⟨?_, halm, hbufm, hevm, hszm⟩
             -- A jump carries no guard, so its edge delivers the target's
             -- own claim.
             simp only [edgeEnv, hmidcur, dite_eq_left_of_eq_true (eq_true hcur), hjmp]
@@ -3383,7 +3802,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
               refine ⟨fun st' h => ?_, by simp⟩
               have heq := Sum.inl.inj h
               subst heq
-              refine ⟨?_, hbufm, hevm, hszm⟩
+              refine ⟨?_, halm, hbufm, hevm, hszm⟩
               simp only [checkTerm, hbr] at hterm
               split at hterm
               · rename_i cr
@@ -3428,7 +3847,7 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
                       -- steps may be read again under it.
                       refine reDerive_holds
                         (st := { st with regs := regs }) hc _ hsz' hrr
-                        hstepsL ?_
+                        hstepsL halm ?_
                       refine refineEnvs_holds _ _ hivm ?_
                       -- Each guard separately: the flag it set is the one
                       -- the branch read, so each really bounds.
@@ -3531,35 +3950,37 @@ theorem runBlock_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
   · exact absurd hrun (by simp)
 
 /-- The induction over `runFuel`, per block. -/
-theorem runFuel_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
+theorem runFuel_at {sb : SymBounds} {es : Envs} {al : AlignEnv}
+    {gt : GuardTab}
     {b : BufEnv} {sizes : BufSizes} {width : Nat}
     {k : Kernel} {c : Ctx} (hc : c.within sb)
     (hwid : ∀ j, (es.at j).size ≤ width)
-    (hchk : checkKernelAt k sb es gt b sizes width = true) :
+    (hchk : checkKernelAt k sb es al gt b sizes width = true) :
     ∀ (fuel : Nat) {st : St} {evs : Array Event},
       st.regs.size = k.nregs →
-      (edgeEnv sb k es gt k.nregs width st.prev st.cur).holds st.regs →
+      (edgeEnv sb al k es gt k.nregs width st.prev st.cur).holds st.regs →
+      al.holds st.regs →
       b.holds st.regs →
       EventsOk k sizes c st.ev →
       runFuel k c fuel st = .ok evs →
       EventsOk k sizes c evs
-  | 0, st, evs, _, _, _, _, hrun => by
+  | 0, st, evs, _, _, _, _, _, hrun => by
       simp only [runFuel] at hrun; exact absurd hrun (by simp)
-  | n + 1, st, evs, hsz, hiv, hbuf, hev, hrun => by
+  | n + 1, st, evs, hsz, hiv, hal, hbuf, hev, hrun => by
       simp only [runFuel, bind, Except.bind] at hrun
       split at hrun
       · exact absurd hrun (by simp)
       · next r hblk =>
         obtain ⟨hinl, hinr⟩ :=
-          runBlock_at hc hwid hsz hiv hbuf hev hchk hblk
+          runBlock_at hc hwid hsz hal hiv hbuf hev hchk hblk
         cases r with
         | inr evs' =>
           simp only [Except.ok.injEq] at hrun
           subst hrun
           exact hinr evs' rfl
         | inl st' =>
-          obtain ⟨h1, h2, h3, h4⟩ := hinl st' rfl
-          exact runFuel_at hc hwid hchk n h4 h1 h2 h3 hrun
+          obtain ⟨h1, h2, h3, h4, h5⟩ := hinl st' rfl
+          exact runFuel_at hc hwid hchk n h5 h1 h2 h3 h4 hrun
 
 /-- **P0-7, with guards.** The per-block version of `rangeSound`.
 
@@ -3573,24 +3994,25 @@ theorem runFuel_at {sb : SymBounds} {es : Envs} {gt : GuardTab}
     a block reached from two predecessors gets whatever both edges
     deliver. No dominance computation is needed, and none is done. -/
 theorem rangeSoundAt {k : Kernel} {sb : SymBounds} {es : Envs}
-    {gt : GuardTab} {b : BufEnv} {sizes : BufSizes} {width : Nat}
+    {al : AlignEnv} {gt : GuardTab} {b : BufEnv} {sizes : BufSizes}
+    {width : Nat}
     (hwid : ∀ j, (es.at j).size ≤ width)
-    (hentry : checkInit k (es.at k.entry) b = true)
-    (hchk : checkKernelAt k sb es gt b sizes width = true) :
+    (hentry : checkInit k (es.at k.entry) al b = true)
+    (hchk : checkKernelAt k sb es al gt b sizes width = true) :
     ∀ (c : Ctx), c.within sb → ∀ (fuel : Nat) (evs : Array Event),
       run k c fuel = .ok evs →
       ∀ i, i < evs.size → checkEvent k sizes c evs[i]! = .ok () := by
   intro c hc fuel evs hrun
-  obtain ⟨hiv, hbuf⟩ := checkInit_sound hentry
+  obtain ⟨hiv, hbuf, hal⟩ := checkInit_sound hentry
   simp only [run] at hrun
   -- Control reaches the entry from outside, so `prev` names no block and
   -- the edge delivers the entry's own claim.
-  have hedge : (edgeEnv sb k es gt k.nregs width k.blocks.size k.entry).holds
+  have hedge : (edgeEnv sb al k es gt k.nregs width k.blocks.size k.entry).holds
       (writeBack (Array.replicate k.nregs ⟨0, 0⟩) k.init.toList) := by
     have hno : ¬ (k.blocks.size < k.blocks.size) := by omega
     simpa only [edgeEnv,
       dite_eq_right_of_eq_false (eq_false hno)] using hiv
-  refine runFuel_at hc hwid hchk fuel ?_ hedge hbuf
+  refine runFuel_at hc hwid hchk fuel ?_ hedge hal hbuf
     (by intro i hi; simp at hi) hrun
   -- The run starts in the entry block with a file of the declared size.
   rw [writeBack_size]

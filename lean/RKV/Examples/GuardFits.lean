@@ -50,26 +50,24 @@ def bG : BufEnv := #[some 1, some 0, some 0, some 1]
 def szG : BufSizes := #[256]
 
 /-- The certificate is true of the register file a run starts from. -/
-example : checkInit kG (esG.at kG.entry) bG = true := by native_decide
+example : checkInit kG (esG.at kG.entry) noAlign bG = true := by native_decide
 /-- And it justifies the kernel, guard and all. -/
-example : checkKernelAt kG sbG esG gtG bG szG 4 = true := by native_decide
+example : checkKernelAt kG sbG esG noAlign gtG bG szG 4 = true := by native_decide
 /-- The same kernel with no guard claimed. The `then` edge cannot narrow,
     so the certificate is refused: this is the evidence that the
     refinement does any work. -/
-example : checkKernelAt kG sbG esG #[[], [], []] bG szG 4
+example : checkKernelAt kG sbG esG noAlign #[[], [], []] bG szG 4
     = false := by native_decide
 /-- The guard does not rescue a buffer that is really too small. -/
-example : checkKernelAt kG sbG esG gtG bG #[252] 4 = false := by
+example : checkKernelAt kG sbG esG noAlign gtG bG #[252] 4 = false := by
   native_decide
 /-- A guard naming the wrong register proves nothing. -/
-example : checkKernelAt kG sbG esG
-    #[[{ cond := 2, reg := 3, w := 32, lim := 64 }], [], []]
+example : checkKernelAt kG sbG esG noAlign #[[{ cond := 2, reg := 3, w := 32, lim := 64 }], [], []]
     bG szG 4 = false := by native_decide
 
 /-- An unsigned guard does not match a signed comparison, so the block
     does not prove it. Clang emits `icmp slt` for a plain `int` index. -/
-example : checkKernelAt kG sbG esG
-    #[[{ cond := 2, reg := 1, w := 32, lim := 64, signed := false }],
+example : checkKernelAt kG sbG esG noAlign #[[{ cond := 2, reg := 1, w := 32, lim := 64, signed := false }],
       [], []] bG szG 4 = false := by native_decide
 
 /-- The soundness-critical refusal. If the register's claimed range

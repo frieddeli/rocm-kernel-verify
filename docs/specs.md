@@ -636,11 +636,63 @@ A loop-carried address is bounded, as long as the guard that bounds the
 counter is one the block proves: see "One environment per edge" and
 "Reading a block's steps again" above.
 
-An address whose alignment is what keeps it in bounds. Split-K has one:
-an LDS read whose address is a multiple of 128, bounded four bytes past
-its tile because an `or` folding a small field into a large one keeps 127
-bytes the walk cannot rule out. An interval carries no alignment, so that
-access reads as UNDECIDED.
+An address whose alignment keeps it in bounds is bounded too: see "What a
+value is a multiple of" below.
+
+
+### What a value is a multiple of
+
+An interval says how large a value can be and nothing about its shape.
+For most arithmetic that is enough. For an `or` it is not.
+
+Split-K has one LDS read whose address is
+`(lx >>> 2 &&& 252) <<< 7 ||| 384`. Call the left operand `a`, bounded at
+8064. Then `8063 ||| 384` is `8191`, so 8191 is the exact bound for an
+unconstrained `a <= 8064`, and no sharpening of `ivOr` can do better.
+The bound only improves if something rules 8063 out, and what rules it
+out is that `a` is a multiple of 128.
+
+`AlignEnv` carries that, one claim per register: `al.at i = k` says the
+register holds a multiple of `2 ^ k`. It sits beside `Env` as `BufEnv`
+does, so no theorem about an interval changes meaning. `alignOf` says
+what a step's result is provably a multiple of, and `ivRound` rounds the
+bound down to such a multiple.
+
+Two operations are read, and each is a theorem:
+
+| | claim | proved by |
+|---|---|---|
+| `a <<< k` | a multiple of `2 ^ k`, whatever `a` is | `shl_mod` |
+| `a ||| b` | a multiple of what both are | `or_mod` |
+
+Everything else claims `2 ^ 0`, which every value satisfies, so the
+default costs nothing and risks nothing.
+
+A claim has to be earned in three places, and each is a check:
+
+- a step's, by the operation that writes it (`al.at dst ≤ alignOf al op`);
+- a phi's, by every arm that reaches it (`checkPhiAlign`);
+- a starting value's, before anything runs (`checkInit`).
+
+`AlignEnv.holds` is then an invariant of the whole run, carried beside
+`Env.holds` and `BufEnv.holds`.
+
+`ivAnd` is sharpened without any of this. When the second operand is one
+value it is a mask, and the bits it clears are bits the result cannot
+carry, so the bound rounds down by the mask's own low zero bits.
+`lx >>> 2 &&& 252` bounds at 60 rather than 63.
+
+Put together:
+
+| register | claim |
+|---|---|
+| `lx` | 255 |
+| `>>> 2` | 63 |
+| `&&& 252` | 60 |
+| `<<< 7` | 7680, a multiple of 128 |
+| `||| 384` | 8064, still a multiple of 128 |
+
+and the read lands inside its 8192-byte tile.
 
 ## Bounds that move with an argument
 

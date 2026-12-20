@@ -100,35 +100,35 @@ def gLoop : Guard :=
 
 def gtLoop : GuardTab := #[[], [gLoop], []]
 
-example : checkInit kLoop (esLoop.at kLoop.entry) bLoop = true := by
+example : checkInit kLoop (esLoop.at kLoop.entry) noAlign bLoop = true := by
   native_decide
 
 /-- The back edge carries the guard: the counter is 1791 on it, not the
     2047 the block as a whole has to allow. -/
-example : (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1
+example : (edgeEnv sbLoop noAlign kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1
     = some (0, 1791) := by native_decide
 
 /-- And the next counter is re-derived from it, so the value the edge
     really carries is bounded too. The block's own claim is 2303. -/
-example : (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5
+example : (edgeEnv sbLoop noAlign kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5
     = some (256, 2047) := by native_decide
 
 /-- **The claim: the loop-carried load is inside the buffer, on every
     pass the guard admits.** -/
-example : checkKernelAt kLoop sbLoop esLoop gtLoop bLoop szLoop 7
+example : checkKernelAt kLoop sbLoop esLoop noAlign gtLoop bLoop szLoop 7
     = true := by native_decide
 
 /-- Four bytes short and the check refuses: the load reaches 256. -/
-example : checkKernelAt kLoop sbLoop esLoop gtLoop bLoop #[252] 7
+example : checkKernelAt kLoop sbLoop esLoop noAlign gtLoop bLoop #[252] 7
     = false := by native_decide
 
 /-- Without the guard nothing bounds the counter, and the edge carries
     the block's own claim. -/
-example : (edgeEnv sbLoop kLoop esLoop #[[], [], []] kLoop.nregs 7 1 1).at 1
+example : (edgeEnv sbLoop noAlign kLoop esLoop #[[], [], []] kLoop.nregs 7 1 1).at 1
     = some (0, 2047) := by native_decide
 
 /-- So the same certificate is refused. -/
-example : checkKernelAt kLoop sbLoop esLoop #[[], [], []] bLoop szLoop 7
+example : checkKernelAt kLoop sbLoop esLoop noAlign #[[], [], []] bLoop szLoop 7
     = false := by native_decide
 
 /-- The shift is what makes the address fit. Claim the index at the
@@ -137,7 +137,7 @@ example : checkKernelAt kLoop sbLoop esLoop #[[], [], []] bLoop szLoop 7
 example : checkKernelAt kLoop sbLoop
     #[l0, #[some (0,0), some (0,2047), some (0,2047), some (0,2047),
             some (0,8188), some (0,2303), some (0,1)], l2]
-    gtLoop bLoop szLoop 7 = false := by native_decide
+    noAlign gtLoop bLoop szLoop 7 = false := by native_decide
 
 /-- A block whose steps cannot be read again is not re-derived. Reading
     the register a step writes is one way to fail that condition. -/

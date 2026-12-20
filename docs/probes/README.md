@@ -178,10 +178,16 @@ checking the claim against the thing itself. Four frontend changes made
 the loads bound, and running the Lean checker on the result showed it
 refused them, which located the obstacle in one step.
 
-What declines split-K now is one LDS read, four bytes past its tile,
-because its address is a multiple of 128 and an interval carries no
-alignment. That is a statement about the domain, and this time it was
-measured before it was written down.
+The fifth reading had one more step in it. "An interval carries no
+alignment, so that access reads as UNDECIDED" was true of the domain as
+it stood, and it was measured. It was not a limit: an alignment is a
+fact a certificate can carry and a checker can verify, and `AlignEnv`
+carries it. **P0-7 now proves the whole split-K kernel in bounds.**
+
+The lesson that survives is the method, not the verdict. Each of the
+five wrong readings was a claim about what could not be done, and four
+of them were settled by measuring the thing itself. The fifth was
+settled by building it.
 
 **The fourth wrong reading**, and the one that cost most. The three above
 were about the figures. This one was about what they meant: 131840 was read

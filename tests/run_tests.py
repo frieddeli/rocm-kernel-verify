@@ -220,20 +220,19 @@ def test_emitter() -> None:
     k = kir_of(GOOD_LL, "splitk_kernel", ARGS)
     case = json.loads(GOOD_CASE.read_text())
     # Name the specs, rather than taking every one the case file asks for.
-    # This kernel also asks for p0_7, which refuses it. The loop-carried
-    # matrix loads now bound; what is left is one LDS read, four bytes
-    # past its tile, because the walk cannot see that the address is a
-    # multiple of 128.
+    # P0-7 is asked separately below, because it emits a second,
+    # much larger body and this test is about the per-input one.
     per_input = [q for q in case["spec"] if q != "p0_7"]
     src = emit_lean.emit(k, case, specs=per_input)
-    check("p0_7 is refused on this kernel, with a reason", True, "")
-    try:
-        emit_lean.emit(k, case, specs=["p0_7"])
-        check("asking for p0_7 raises", False, "it did not")
-    except emit_lean.EmitError as e:
-        check("asking for p0_7 raises", True, "")
-        check("and the reason names the access and its buffer",
-              "ldsLoad" in str(e) and "buffer" in str(e), str(e))
+    # P0-7 is no longer refused on this kernel: the loop-carried matrix
+    # loads bound, and the LDS read's address rounds down by the 128 it
+    # is a multiple of. The emitter must now produce a body for it.
+    p7 = emit_lean.emit(k, case, specs=["p0_7"])
+    check("p0_7 is emitted for this kernel", "verdict7" in p7, "")
+    check("and it carries an alignment claim",
+          "rangeAlign" in p7 and "AlignEnv" in p7, "")
+    check("and room for the elaborator, which the literal needs",
+          "maxRecDepth" in p7, "")
     check("imports the spec", "import RKV.Spec.Coverage" in src)
     check("marks itself generated", "GENERATED FILE" in src)
     check("prints axioms", "#print axioms" in src)
@@ -1197,7 +1196,7 @@ def test_range_whole_kernel() -> None:
     check("the worked certificate is kept", mod.exists(), str(mod))
     text = mod.read_text()
     check("the worked certificate checks",
-          "checkKernel kFits sbFits ivFits bufFits szFits = true" in text, "")
+          "checkKernel kFits sbFits ivFits noAlign bufFits szFits = true" in text, "")
     check("a buffer too small is refused",
           "bufFits #[252] = false" in text, "")
     check("the example says it is Class B",
@@ -1244,7 +1243,7 @@ def test_range_guard() -> None:
     check("the guarded certificate is kept", mod.exists(), str(mod))
     text = mod.read_text()
     check("the guarded certificate checks",
-          "checkKernelAt kG sbG esG gtG bG szG 4 = true" in text, "")
+          "checkKernelAt kG sbG esG noAlign gtG bG szG 4 = true" in text, "")
     check("the same kernel without the guard is refused",
           "#[[], [], []] bG szG 4\n    = false" in text, "")
     check("a guard on the wrong register proves nothing",
@@ -1301,7 +1300,7 @@ def test_range_chain() -> None:
     check("the chained certificate is kept", mod.exists(), str(mod))
     text = mod.read_text()
     check("the chained certificate checks",
-          "checkKernelAt kTwo sbTwo esTwo gtTwo bTwo #[256] 7 = true" in text,
+          "checkKernelAt kTwo sbTwo esTwo noAlign gtTwo bTwo #[256] 7 = true" in text,
           "")
     check("dropping one guard is refused",
           "cond := 3, reg := 1, w := 32, lim := 64 }], [], []]" in text, "")
@@ -1407,62 +1406,161 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_an_alignment_rounds_a_bound() -> None:
+    """What a value is a multiple of, which an interval cannot carry.
+
+    An interval alone cannot sharpen `a ||| 384` when `a <= 8064`: take
+    `a = 8063` and the or is 8191, so 8191 is exact. The bound only
+    improves if something rules 8063 out, and what rules it out is that
+    `a` is a multiple of 128.
+
+    `AlignEnv` carries that per register, `alignOf` says what a step's
+    result is provably a multiple of, and `ivRound` rounds the bound down
+    to such a multiple. Only a left shift and a bitwise or are read: a
+    shift by `k` places gives a multiple of `2 ** k` whatever it shifts,
+    and an or of two multiples is a multiple. Everything else claims
+    zero, which every value satisfies.
+
+    The proposer mirrors all of it, and this test checks the two sides
+    agree rather than trusting either.
+    """
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import range_cert
+
+    mod = (ROOT / "lean/RKV/Spec/Range.lean").read_text()
+    for name in ("abbrev AlignEnv", "def alignOf", "def alignOpd",
+                 "def ivRound", "def ctz", "theorem ctz_dvd",
+                 "theorem and_mod", "theorem round_le",
+                 "theorem or_mod", "theorem shl_mod",
+                 "theorem alignOf_sound", "theorem ivRound_sound",
+                 "def checkPhiAlign", "theorem runPhis_align"):
+        check(f"Range.lean defines {name}", name in mod, "")
+    # The claim a step makes must be one its operation justifies, or the
+    # rounding it licenses would not be sound.
+    check("a step's alignment claim is checked against its operation",
+          "al.at dst ≤ alignOf al op" in mod, "")
+    # And a phi's must be justified by every arm.
+    check("and a phi's by every arm",
+          "al.at p.dst ≤ alignOpd al a.2" in mod, "")
+
+    # The proposer's mirror, on the chain split-K actually has.
+    shl = {"op": "bin", "kind": "shl", "w": 32,
+           "a": {"r": 0}, "b": {"i": 7}}
+    orr = {"op": "bin", "kind": "or", "w": 32,
+           "a": {"r": 1}, "b": {"i": 384}}
+    check("a shift by seven claims seven",
+          range_cert._align_of([0, 0], shl) == 7,
+          str(range_cert._align_of([0, 0], shl)))
+    check("an or of two multiples of 128 claims seven",
+          range_cert._align_of([0, 7], orr) == 7,
+          str(range_cert._align_of([0, 7], orr)))
+    check("an or with an unaligned operand claims nothing",
+          range_cert._align_of([0, 0], orr) == 0,
+          str(range_cert._align_of([0, 0], orr)))
+    check("and the bound rounds down to 8064",
+          range_cert._round((0, 8191), 7) == (0, 8064),
+          str(range_cert._round((0, 8191), 7)))
+    # A mask's own low zero bits sharpen an `and` with no environment at
+    # all: 63 masked by 252 cannot exceed 60.
+    check("a mask's low zero bits sharpen an and",
+          range_cert._and((0, 63), (252, 252)) == (0, 60),
+          str(range_cert._and((0, 63), (252, 252))))
+    check("and an unpinned second operand does not",
+          range_cert._and((0, 63), (0, 252)) == (0, 63),
+          str(range_cert._and((0, 63), (0, 252))))
+
+    build = ROOT / "lean/.build"
+    if not (build / "RKV").exists():
+        check("the alignment probe was skipped, no Lean build", True, "")
+        return
+
+    probe = "\n".join([
+        "import RKV.Spec.Range",
+        "open RKV",
+        "#eval alignOf #[0, 0] (.bin .shl 32 (.reg 0) (.imm 7))",
+        "#eval alignOf #[0, 7] (.bin .or_ 32 (.reg 1) (.imm 384))",
+        "#eval alignOf #[0, 0] (.bin .or_ 32 (.reg 1) (.imm 384))",
+        "#eval ivRound 7 (some (0, 8191))",
+        "#eval ivAnd (some (0, 63)) (some (252, 252))",
+        "#eval ivAnd (some (0, 63)) (some (0, 252))",
+        "",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        f = pathlib.Path(tmp) / "al.lean"
+        f.write_text(probe)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(build)
+        out = subprocess.run(["lean", str(f)], capture_output=True,
+                             text=True, cwd=ROOT / "lean", env=env)
+    check("the alignment probe loads", out.returncode == 0,
+          (out.stdout + out.stderr)[-400:])
+    if out.returncode != 0:
+        return
+    lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+    check("the probe prints six results", len(lines) == 6, str(lines))
+    if len(lines) != 6:
+        return
+    # The two sides must agree, value by value.
+    check("Lean agrees a shift by seven claims seven",
+          lines[0] == "7", lines[0])
+    check("Lean agrees an or of two multiples claims seven",
+          lines[1] == "7", lines[1])
+    check("Lean agrees an unaligned or claims nothing",
+          lines[2] == "0", lines[2])
+    check("Lean agrees the bound rounds to 8064",
+          "8064" in lines[3], lines[3])
+    check("Lean agrees a mask sharpens an and to 60",
+          "60" in lines[4], lines[4])
+    check("Lean agrees an unpinned mask does not",
+          "63" in lines[5], lines[5])
+
+
 def test_p0_7_declines_with_a_reason() -> None:
-    """A kernel P0-7 cannot bound must be declined, with the reason.
+    """P0-7 on the split-K kernel, which it now proves.
 
-    The split-K kernel is still declined, and no longer for the reason it
-    was. Its two loop-carried matrix loads now bound and fit: the counters
-    reach 2047, the shift divides them to 63, and both loads land inside
-    their buffers. What is left is one LDS read, bounded at 8196 bytes of
-    an 8192-byte tile. The address is a multiple of 128, and the walk
-    cannot see that, so an `or` that folds a small field into a large one
-    keeps 127 bytes it cannot use.
+    This was the roadmap's first open entry, and it is closed. Three
+    things had to land, and all three are proved in `Spec/Range.lean`:
 
-    P0-7 must say UNDECIDED and name that access. It must not emit a
-    certificate it knows cannot check: that one is 40 blocks by 558
-    registers, and Lean ran out of recursion depth on the literal before
-    deciding anything.
+      * `edgeEnv` and `checkPhiAt`, so a phi arm is read in the
+        environment its own edge sends. A block's claim has to cover the
+        pass that leaves a loop, so reading the back arm in it made a
+        growing counter unbounded by construction.
+      * `reDerive`, so the block's steps are read again under the edge's
+        refinement. A guard bounds the register its comparison names, and
+        the value a back edge carries is computed from that register.
+      * `AlignEnv` and `ivRound`, so a bound is rounded down by what its
+        value is a multiple of. With `a <= 8064` and nothing else known,
+        `8063 ||| 384` is `8191`, so the interval was exact and could not
+        be sharpened; the alignment is what makes 8191 unreachable.
 
-    A refusal by one spec must also leave the others alone. Before this,
-    a P0-7 refusal reported every spec as UNDECIDED, which would have hid
-    a P0-1 counterexample behind an analysis that merely declined.
+    The verdict is decided by Lean, not here: a false would read as
+    UNDECIDED, never as a counterexample.
     """
     sys.path.insert(0, str(ROOT / "frontend"))
     import llir
     import range_cert
     import slicing
 
-    # The kept case file does not ask for p0_7. Asking would downgrade
-    # this kernel's headline verdict from PASS to UNDECIDED, because a
-    # spec that declines outranks one that passes, and nothing is wrong
-    # with the kernel. The question is asked here on a copy instead.
+    # The kept case file asks for p0_7 now. It did not while the kernel
+    # was declined, because a spec that declines outranks one that
+    # passes and the headline would have read UNDECIDED.
     case = json.loads((ROOT / "examples/splitk/case.json").read_text())
-    check("the kept split-K case does not ask for p0_7",
-          "p0_7" not in case["spec"], str(sorted(case["spec"])))
-    case["spec"]["p0_7"] = {}
+    check("the kept split-K case asks for p0_7",
+          "p0_7" in case["spec"], str(sorted(case["spec"])))
     fns = llir.parse_module((ROOT / case["ir"]).read_text())
     fn = fns[case["kernel"]] if isinstance(fns, dict) else \
         [f for f in fns if f.name == case["kernel"]][0]
     kir = slicing.build_kir(fn, {i: a for i, a in enumerate(case["args"])})
 
-    try:
-        range_cert.from_case(kir, case)
-        check("split-K is declined", False, "a certificate was proposed")
-        return
-    except range_cert.Declined as why:
-        reason = str(why)
-    check("split-K is declined", True, "")
-    check("the reason names the access", "ldsLoad" in reason, reason)
-    check("the reason names the buffer it overruns",
-          "8192-byte buffer" in reason, reason)
-    # The two loop-carried matrix loads were the obstacle, and are not
-    # any more. Name them, so a change that loses the bound is caught
-    # here rather than read as progress.
-    check("the loop-carried matrix loads are no longer the obstacle",
-          "block 4" not in reason and "block 7" not in reason, reason)
+    got = range_cert.from_case(kir, case)
+    check("a certificate is proposed for split-K", True, "")
+    check("and every access in it is bounded",
+          range_cert.unbounded_access(kir, got["cert"], got["sizes"])
+          is None,
+          str(range_cert.unbounded_access(kir, got["cert"], got["sizes"])))
 
-    # And say what they bound to, so the bound is a measured fact rather
-    # than an inference from a message that moved.
+    # Name the figures, so a change that loses a bound is caught here
+    # rather than read as progress.
     c2 = range_cert.analyse(
         kir, {"gx": 1, "gy": 1, "gz": 1, "lx": 255, "ly": 0, "lz": 0},
         {q["reg"]: case["values"][q["name"]] for q in kir["params"]
@@ -1474,6 +1572,14 @@ def test_p0_7_declines_with_a_reason() -> None:
         check(f"block {blk}'s shift divides it to 63",
               c2["envs"][blk][shf] == (0, 63),
               str(c2["envs"][blk][shf]))
+    # The LDS address: a multiple of 128, so its bound rounds from 8191
+    # down to 8064 and the read lands inside its 8192-byte tile.
+    check("the shifted field claims an alignment of 128",
+          c2["align"][39] == 7, str(c2["align"][39]))
+    check("and the or that folds into it keeps that alignment",
+          c2["align"][40] == 7, str(c2["align"][40]))
+    check("so its bound rounds down to a multiple of 128",
+          c2["envs"][6][40] == (0, 8064), str(c2["envs"][6][40]))
 
     # The walk must still settle. Without widening it spent its whole
     # budget and concluded nothing, because the interval lattice has no
@@ -1505,9 +1611,9 @@ def test_p0_7_declines_with_a_reason() -> None:
             capture_output=True, text=True, cwd=ROOT)
         out = json.loads(r.stdout)
     got = out["specs"]["p0_7"]
-    check("p0_7 is undecided on split-K", got["verdict"] == "UNDECIDED",
-          str(got))
-    check("and says why", "ldsLoad" in " ".join(got["notes"]),
+    check("p0_7 passes on split-K", got["verdict"] == "PASS", str(got))
+    check("and the Lean kernel proved the certificate sufficient",
+          any("Lean kernel" in n for n in got["notes"]),
           str(got["notes"]))
     # The refusal must not have taken the other specs with it.
     for other in ("p0_1", "p0_2", "p0_4", "p0_5"):
@@ -1693,7 +1799,7 @@ def test_range_real_kernel() -> None:
     check("the guard names the kernel's argument",
           "limReg := some 1" in text, "")
     check("the whole-kernel check is claimed true",
-          "checkKernelAt kFill sbFill esFill gtFill bFill szFill 9 = true"
+          "checkKernelAt kFill sbFill esFill noAlign gtFill bFill szFill 9 = true"
           in text, "")
 
     # The certificate must be what the emitter produces, or the example
@@ -1791,15 +1897,15 @@ def test_an_edge_carries_its_own_guard() -> None:
         "import RKV.Examples.LoopCarried",
         "open RKV RKV.Examples",
         # The back edge carries the guard: 1791, not the block's 2047.
-        "#eval (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1",
+        "#eval (edgeEnv sbLoop noAlign kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 1",
         # Without a guard there is nothing to carry.
-        "#eval (edgeEnv sbLoop kLoop esLoop #[[], [], []] "
+        "#eval (edgeEnv sbLoop noAlign kLoop esLoop #[[], [], []] "
         "kLoop.nregs 7 1 1).at 1",
         # The value the edge really carries is bounded with it: the
         # block claims 2303, the edge 2047.
-        "#eval (edgeEnv sbLoop kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5",
+        "#eval (edgeEnv sbLoop noAlign kLoop esLoop gtLoop kLoop.nregs 7 1 1).at 5",
         # So the claim that is true of the kernel now checks.
-        "#eval checkKernelAt kLoop sbLoop esLoop gtLoop bLoop szLoop 7",
+        "#eval checkKernelAt kLoop sbLoop esLoop noAlign gtLoop bLoop szLoop 7",
         "",
     ])
     with tempfile.TemporaryDirectory() as tmp:
@@ -2145,7 +2251,7 @@ def test_range_arg_guard() -> None:
     text = mod.read_text()
     check("the limit is a register", "limReg := some 1" in text, "")
     check("the argument-guard certificate checks",
-          "checkKernelAt kArg sbA esA gtA bA #[256] 5 = true" in text, "")
+          "checkKernelAt kArg sbA esA noAlign gtA bA #[256] 5 = true" in text, "")
     check("a limit register claimed above the limit proves nothing",
           "aOver" in text, "")
     check("and neither does one with no claim",
@@ -2164,7 +2270,7 @@ def test_range_arg_guard() -> None:
         # The whole certificate, and the three ways a limit register is
         # read. An upper bound is enough; above the limit, or with no
         # claim at all, it is not.
-        "#eval checkKernelAt kArg sbA esA gtA bA #[256] 5",
+        "#eval checkKernelAt kArg sbA esA noAlign gtA bA #[256] 5",
         "#eval guardOk 5 5 aLoose { cond := 3, reg := 2, w := 32,"
         " lim := 64, limReg := some 1 }",
         "#eval guardOk 5 5 aOver { cond := 3, reg := 2, w := 32,"
@@ -3036,6 +3142,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_an_alignment_rounds_a_bound()
     test_p0_7_declines_with_a_reason()
     test_p0_7_covers_every_family_member()
     test_an_edge_carries_its_own_guard()

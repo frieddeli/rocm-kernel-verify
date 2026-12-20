@@ -92,26 +92,26 @@ def gtFill : GuardTab :=
 /-- 65 floats. -/
 def szFill : BufSizes := #[260]
 
-example : checkInit kFill (esFill.at kFill.entry) bFill = true := by
+example : checkInit kFill (esFill.at kFill.entry) noAlign bFill = true := by
   native_decide
 
 /-- The whole claim: every access this compiled kernel can perform, for
     every work item two blocks of 64 admit, is inside `out`. -/
-example : checkKernelAt kFill sbFill esFill gtFill bFill szFill 9 = true := by
+example : checkKernelAt kFill sbFill esFill noAlign gtFill bFill szFill 9 = true := by
   native_decide
 
 /-- One float short, and the check refuses. -/
-example : checkKernelAt kFill sbFill esFill gtFill bFill #[256] 9 = false := by
+example : checkKernelAt kFill sbFill esFill noAlign gtFill bFill #[256] 9 = false := by
   native_decide
 
 /-- Without the guard there is nothing to bound `i` by, and the address
     could run to 508. -/
-example : checkKernelAt kFill sbFill esFill #[[], [], []] bFill szFill 9
+example : checkKernelAt kFill sbFill esFill noAlign #[[], [], []] bFill szFill 9
     = false := by native_decide
 
 /-- A third block of work items would reach past the buffer, and the
     certificate stops being true of the kernel. -/
-example : checkKernelAt kFill { sbFill with gx := 2 } esFill gtFill bFill
+example : checkKernelAt kFill { sbFill with gx := 2 } esFill noAlign gtFill bFill
     szFill 9 = false := by native_decide
 
 end Examples

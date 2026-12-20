@@ -79,14 +79,76 @@ def _sub(a, b):
     return (0, a[1])
 
 
+def _align_opd(align, o):
+    """An operand's alignment. Mirrors `RKV.alignOpd`."""
+    if isinstance(o, dict) and "r" in o:
+        return align[int(o["r"])] if int(o["r"]) < len(align) else 0
+    if isinstance(o, dict) and "i" in o:
+        return _ctz(int(o["i"]) & ((1 << 64) - 1))
+    return 0
+
+
+def _align_of(align, s):
+    """What a step's result is provably a multiple of.
+
+    Mirrors `RKV.alignOf`: only a left shift and a bitwise or are read. A
+    shift by `k` places gives a multiple of `2 ** k` whatever it shifts,
+    and an or of two multiples is a multiple. Every other step claims 0,
+    which every value satisfies.
+    """
+    if s.get("op") != "bin":
+        return 0
+    kind = s.get("kind")
+    if kind == "shl":
+        b = s.get("b")
+        if isinstance(b, dict) and "i" in b:
+            w = int(s.get("w", 64))
+            # The shift amount is masked to the width, as `evalBin` does.
+            amt = int(b["i"]) & ((1 << w) - 1 if 0 < w < 64 else ~0)
+            return min(amt, 64)
+        return 0
+    if kind == "or":
+        return min(min(_align_opd(align, s.get("a")),
+                       _align_opd(align, s.get("b"))), 64)
+    return 0
+
+
+def _round(iv, k):
+    """Round a bound down to a multiple of `2 ** k`. Mirrors
+    `RKV.ivRound`."""
+    if iv is None or k == 0:
+        return iv
+    step = 1 << k
+    return (iv[0], iv[1] - iv[1] % step)
+
+
+def _ctz(m):
+    """The count of low zero bits in `m`. Mirrors `RKV.ctz`."""
+    k = 0
+    while k < 64 and m % 2 == 0 and m > 0:
+        m //= 2
+        k += 1
+    return k
+
+
 def _and(a, b):
+    """A bitwise and, with a one-value second operand read as a mask.
+
+    Mirrors `RKV.ivAnd`. The bits a mask clears are bits the result
+    cannot carry, so the result is a multiple of the power of two those
+    low zero bits make up, and the bound rounds down to such a multiple.
+    """
     if a is None and b is None:
         return None
     if a is None:
         return (0, b[1])
     if b is None:
         return (0, a[1])
-    return (0, min(a[1], b[1]))
+    h = min(a[1], b[1])
+    if b[0] == b[1]:
+        step = 1 << _ctz(b[1])
+        return (0, h - h % step)
+    return (0, h)
 
 
 def _or(a, b):
@@ -229,8 +291,21 @@ def _buf_opd(bufs, o):
     return 0
 
 
-def _transfer(sym_bounds, env, s):
-    """One step's claim, mirroring Lean's `transfer`."""
+def _transfer(sym_bounds, env, s, align=None):
+    """One step's claim, mirroring Lean's `transfer`.
+
+    When an alignment is given the bound is rounded down by what the
+    result is a multiple of, which is what `RKV.transfer` does. Without
+    one the raw bound is returned, which is `RKV.transferRaw`.
+    """
+    if align is not None:
+        return _round(_transfer_raw(sym_bounds, env, s),
+                      _align_of(align, s))
+    return _transfer_raw(sym_bounds, env, s)
+
+
+def _transfer_raw(sym_bounds, env, s):
+    """One step's claim before rounding. Mirrors `RKV.transferRaw`."""
     op = s["op"]
     if op == "sym":
         return (0, sym_bounds[_SYMBOUND[s["sym"]]])
@@ -399,7 +474,7 @@ def _op_regs(s):
     return out
 
 
-def _rederive(sym_bounds, blk, env, gs, nregs):
+def _rederive(sym_bounds, blk, env, gs, nregs, align):
     """Apply a guard, then read the block's steps again under it.
 
     Mirrors `RKV.reDerive`, meet included: an edge may narrow what the
@@ -413,12 +488,52 @@ def _rederive(sym_bounds, blk, env, gs, nregs):
             continue
         d = int(s["dst"])
         if d < nregs:
-            out[d] = _meet(out[d], _transfer(sym_bounds, out, s))
+            out[d] = _meet(out[d], _transfer(sym_bounds, out, s, align))
     return out
 
 
+def _align_walk(kir, nregs):
+    """One alignment claim per register, for the whole kernel.
+
+    Mirrors what `checkStep` and `checkPhiAlign` demand: a step's claim
+    may be no stronger than its operation justifies, and a phi's may be
+    no stronger than its weakest arm. The walk starts at zero, which
+    every value satisfies, and rises to a fixpoint, so every claim it
+    reaches is one the checker accepts.
+
+    A starting value constrains its own register: a claim about it has
+    to hold before anything runs. Zero is a multiple of everything, so
+    only a non-zero starting value narrows anything.
+    """
+    align = [0] * nregs
+    for _ in range(nregs + 2):
+        nxt = list(align)
+        for blk in kir["blocks"]:
+            for ph in blk.get("phis", []):
+                d = int(ph["dst"])
+                if d < nregs:
+                    vals = [_align_opd(align, a[1]) for a in ph["arms"]]
+                    nxt[d] = min(vals) if vals else 0
+            for st in blk["steps"]:
+                if "dst" not in st:
+                    continue
+                d = int(st["dst"])
+                if d < nregs:
+                    nxt[d] = _align_of(align, st)
+        if nxt == align:
+            break
+        align = nxt
+    for pair in kir.get("init", []):
+        d = int(pair[0])
+        v = pair[1]
+        val = int(v[1] if isinstance(v, (list, tuple)) else v) & ((1 << 64) - 1)
+        if d < nregs and val != 0:
+            align[d] = min(align[d], _ctz(val))
+    return align
+
+
 def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs,
-               self_idx=None, self_guards=()):
+               self_idx=None, self_guards=(), align=None):
     """One environment that is true of the whole block.
 
     `checkStepFull` checks every step against a single environment, and a
@@ -452,7 +567,8 @@ def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs,
         # not satisfy the guard.
         renv = env
         if self_guards:
-            renv = _rederive(sym_bounds, blk, env, self_guards, nregs)
+            renv = _rederive(sym_bounds, blk, env, self_guards, nregs,
+                             align)
         for ph in blk.get("phis", []):
             d = int(ph["dst"])
             claim = None
@@ -469,7 +585,8 @@ def _block_env(kir, sym_bounds, bufs, incoming, blk, nregs,
                 continue
             d = int(s["dst"])
             if d < nregs:
-                nxt[d] = _join(base[d], _transfer(sym_bounds, nxt, s))
+                nxt[d] = _join(base[d],
+                               _transfer(sym_bounds, nxt, s, align))
         if nxt == env:
             break
         env = nxt
@@ -486,6 +603,11 @@ def analyse(kir, sym_bounds, scalars):
     """
     nregs = int(kir["nregs"])
     nblocks = len(kir["blocks"])
+
+    # One alignment claim for the whole kernel, settled before the
+    # interval walk: a bound is rounded by what its value is a multiple
+    # of, so the alignment has to be known first.
+    align = _align_walk(kir, nregs)
 
     start = [(0, 0)] * nregs
     bufs = [0] * nregs
@@ -535,7 +657,7 @@ def analyse(kir, sym_bounds, scalars):
                 and _re_readable(blk, nregs)):
             selfg = tuple(_guards(kir, blk, incoming[i], nregs))
         env = _block_env(kir, sym_bounds, bufs, incoming[i], blk, nregs,
-                         self_idx=i, self_guards=selfg)
+                         self_idx=i, self_guards=selfg, align=align)
         if envs[i] == env:
             continue
         envs[i] = env
@@ -550,7 +672,8 @@ def analyse(kir, sym_bounds, scalars):
             # certificate can carry.
             if (_re_readable(blk, nregs)
                     and int(term["then"]) != int(term["else"])):
-                out_then = _rederive(sym_bounds, blk, env, guards[i], nregs)
+                out_then = _rederive(sym_bounds, blk, env, guards[i],
+                                     nregs, align)
             else:
                 out_then = _refine(env, guards[i])
             edges.append((int(term["then"]), out_then))
@@ -571,6 +694,7 @@ def analyse(kir, sym_bounds, scalars):
         if envs[i] is None:
             envs[i] = [None] * nregs
     return {"envs": envs, "bufs": bufs, "guards": guards,
+            "align": align,
             "width": nregs, "entry_env": start, "settled": not work}
 
 
@@ -599,12 +723,20 @@ def _env(e, indent="      "):
 
 
 def _guard(g, indent="        "):
+    """One guard record, on one line.
+
+    It must stay on one line. A structure instance ends where a field is
+    indented less than the first field, and a record inside a nested list
+    does not start at a fixed column, so a wrapped field can close the
+    record early. A kernel with 40 blocks produced exactly that, and
+    Lean read it as a missing brace.
+    """
     lim = "none" if g["limReg"] is None else f"some {g['limReg']}"
     fields = [f"cond := {g['cond']}", f"reg := {g['reg']}",
               f"w := {g['w']}", f"lim := {g['lim']}",
               f"limReg := {lim}",
               "signed := " + ("true" if g["signed"] else "false")]
-    return "{ " + _wrap(fields, indent) + " }"
+    return "{ " + ", ".join(fields) + " }"
 
 
 def _sym_bounds(sb):
@@ -627,6 +759,11 @@ def emit(cert, sym_bounds, sizes, kernel="kernel"):
                         "      ") + "]"
     szs = "#[" + ", ".join(str(n) for n in sizes) + "]"
     return "\n".join([
+        "-- One claim per register per block is a large literal, and a",
+        "-- kernel with many blocks needs more elaborator room than the",
+        "-- default. A 40-block kernel reached the limit here.",
+        "set_option maxRecDepth 100000",
+        "",
         "/-- One interval claim per register, per block. -/",
         "def rangeEnvs : Envs :=",
         "  #[" + envs + "]",
@@ -638,6 +775,12 @@ def emit(cert, sym_bounds, sizes, kernel="kernel"):
         "/-- The guards each branch proves, read back out of the IR. -/",
         "def rangeGuards : GuardTab :=",
         "  #[" + guards + "]",
+        "",
+        "/-- What each register is a multiple of, as a power of two. An",
+        "    interval carries no such fact, and a bound an `or` folds a",
+        "    small field into sometimes turns on one. -/",
+        "def rangeAlign : AlignEnv :=",
+        "  #[" + _wrap([str(n) for n in cert["align"]], "      ") + "]",
         "",
         "/-- What the launch admits. -/",
         "def rangeSym : SymBounds :=",
@@ -651,8 +794,10 @@ def emit(cert, sym_bounds, sizes, kernel="kernel"):
         "    bounds: a false reads as UNDECIDED, and finding a real",
         "    out-of-bounds access is P0-1's job, which runs the kernel. -/",
         "def verdict7 : Bool :=",
-        f"  checkInit {kernel} (rangeEnvs.at {kernel}.entry) rangeBufs",
-        f"    && checkKernelAt {kernel} rangeSym rangeEnvs rangeGuards",
+        f"  checkInit {kernel} (rangeEnvs.at {kernel}.entry) rangeAlign"
+        "  rangeBufs",
+        f"    && checkKernelAt {kernel} rangeSym rangeEnvs rangeAlign"
+        " rangeGuards",
         f"         rangeBufs rangeSizes {cert['width']}",
         "",
         "/-- Every access this kernel can perform, for every work item the",
@@ -670,7 +815,8 @@ def emit(cert, sym_bounds, sizes, kernel="kernel"):
         f"        checkEvent {kernel} rangeSizes c evs[i]!",
         "          = Except.ok () := by",
         "  simp only [verdict7, Bool.and_eq_true] at h",
-        "  exact rangeSoundAt (es := rangeEnvs) (gt := rangeGuards)",
+        "  exact rangeSoundAt (es := rangeEnvs) (al := rangeAlign)",
+        "    (gt := rangeGuards)",
         f"    (b := rangeBufs) (width := {cert['width']})",
         "    (envsWidthOk_sound (by native_decide)) h.1 h.2",
         "",
@@ -825,7 +971,9 @@ def emit_family(entries, inits, kernel="kernel"):
     compiles whatever the checks say and `#eval verdict7` reports whether
     every one of them came out true.
     """
-    lines = []
+    # One claim per register per block, once per member, is a large
+    # literal. A kernel with many blocks needs more elaborator room.
+    lines = ["set_option maxRecDepth 100000", ""]
     for i, (got, init) in enumerate(zip(entries, inits)):
         cert = got["cert"]
         w = cert["width"]
@@ -855,12 +1003,18 @@ def emit_family(entries, inits, kernel="kernel"):
             f"def rangeSizes_{i} : BufSizes :=",
             "  #[" + ", ".join(str(n) for n in got["sizes"]) + "]",
             "",
+            f"def rangeAlign_{i} : AlignEnv :=",
+            "  #[" + _wrap([str(n) for n in got["cert"]["align"]],
+                           "      ") + "]",
+            "",
             f"def verdict7_{i} : Bool :=",
             f"  checkInit rangeKernel_{i}",
-            f"      (rangeEnvs_{i}.at rangeKernel_{i}.entry) rangeBufs_{i}",
+            f"      (rangeEnvs_{i}.at rangeKernel_{i}.entry)"
+            f" rangeAlign_{i} rangeBufs_{i}",
             f"    && checkKernelAt rangeKernel_{i} rangeSym_{i}"
             f" rangeEnvs_{i}",
-            f"         rangeGuards_{i} rangeBufs_{i} rangeSizes_{i} {w}",
+            f"         rangeAlign_{i} rangeGuards_{i} rangeBufs_{i}"
+            f" rangeSizes_{i} {w}",
             "",
             f"/-- Launch {got['label']}: every access, for every work item"
             " this",
@@ -873,6 +1027,7 @@ def emit_family(entries, inits, kernel="kernel"):
             "          = Except.ok () := by",
             f"  simp only [verdict7_{i}, Bool.and_eq_true] at h",
             f"  exact rangeSoundAt (es := rangeEnvs_{i})",
+            f"    (al := rangeAlign_{i})",
             f"    (gt := rangeGuards_{i}) (b := rangeBufs_{i})"
             f" (width := {w})",
             "    (envsWidthOk_sound (by native_decide)) h.1 h.2",

@@ -511,9 +511,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.23. Eight specs, ten worked examples, three wait-counter
+Version 0.24. Eight specs, ten worked examples, three wait-counter
 families, a host capture through nine entry points, and
-one hundred and thirty-eight theorems in the Lean kernel. Every spec on the
+one hundred and fifty-five theorems in the Lean kernel. Every spec on the
 roadmap is built,
 a case file may ask about a declared set of launches or a range of them,
 and P0-6
@@ -522,10 +522,12 @@ translate.
 
 Not done, in order:
 
-1. An **alignment** claim, which is the one access left in the split-K
-   kernel. A range of launches is done, P0-8 is the spec that answers
-   one, and the loop-carried matrix loads now bound; what is still open
-   is one LDS read that misses its tile by four bytes.
+1. A verdict on a lane write conflict whose stored value is a **float**.
+   Two lanes that write the same address with the same value do not race,
+   and P0-6 says so when the value is an integer. For a float it asks
+   whether the bit patterns match, which is the wrong question for a
+   `nan` and for the two zeros. Demonstrating a fix needs newly compiled
+   IR, and no machine here has a compiler.
 
    A **range**, such as every `n` from 1 to 100000, needs a bound that
    moves with `n`, because over a range the address and the buffer both
@@ -664,18 +666,44 @@ Not done, in order:
    address of 252; the third is what lets split-K's `smin K _` serve as a
    limit at all.
 
-   **What declines split-K now is a different access.** Both loop-carried
-   loads bound and fit. One LDS read does not: it is bounded at 8196
-   bytes of an 8192-byte tile, four bytes over. The address is a multiple
-   of 128, which the walk cannot see, so an `or` folding a small field
-   into a large one keeps 127 bytes it cannot use. Seeing it needs an
-   alignment claim, which this domain does not carry. P0-7 and P0-8
-   decline that access by name rather than guessing.
+   **The last access needed an alignment, and now has one.** One LDS
+   read was bounded at 8196 bytes of an 8192-byte tile. Its address is
+   `(lx >>> 2 &&& 252) <<< 7 ||| 384`, and no interval could sharpen it:
+   with `a <= 8064` and nothing else known, `8063 ||| 384` is `8191`, so
+   8191 was exact. The bound only improves if something rules 8063 out,
+   and what rules it out is that `a` is a multiple of 128.
+
+   `AlignEnv` carries that, one claim per register, beside `Env` as
+   `BufEnv` is. `alignOf` says what a step's result is provably a
+   multiple of and `ivRound` rounds the bound down to one. Two
+   operations are read, and each is a theorem: a shift by `k` places
+   leaves a multiple of `2 ^ k` whatever it shifts (`shl_mod`), and an
+   or of two multiples is a multiple (`or_mod`). Everything else claims
+   `2 ^ 0`, which every value satisfies. A claim counts only where the
+   operation justifies it, a phi's only where every arm does, and a
+   starting value's only where it holds before anything runs.
+
+   `ivAnd` needed no environment for its share: when the second operand
+   is one value it is a mask, and the bits it clears are bits the result
+   cannot carry.
+
+   | register | claim |
+   |---|---|
+   | `lx` | 255 |
+   | `>>> 2` | 63 |
+   | `&&& 252` | 60 |
+   | `<<< 7` | 7680, a multiple of 128 |
+   | `||| 384` | 8064, still a multiple of 128 |
+
+   **P0-7 proves the split-K kernel in bounds**: every access it can
+   perform, for every work item the launch admits. That is 40 blocks and
+   558 registers, two software-pipelined loops and an LDS double buffer,
+   and the case file asks for it.
 
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem
    that makes it sound against the KIR's own semantics, and each refusing
-   the cases where its bound would not hold. One hundred and thirty-eight
+   the cases where its bound would not hold. One hundred and fifty-five
    hand-written theorems now pass the axiom audit, up from twelve.
 
    The refusals are the substance, since an under-approximation is the one
@@ -888,20 +916,7 @@ Not done, in order:
    loads. They need a relational claim between the loop counter and the
    address, which an interval cannot carry. See `docs/probes/` for the
    probe and how to repeat it.
-2. A verdict on a lane write conflict whose stored value is a **float**.
-   P0-6 decides the integer case both ways: it compares what two lanes
-   store, passes them when equal and fails them when they differ, and it
-   passes a store that reads no lane id whatever its type. A float value is
-   not translated, so when it also reads a lane id nothing here can decide
-   it, and the site stays UNDECIDED with the dependence in its brief.
-   Deciding that needs floating-point semantics, which are out of scope:
-   this tool reasons about addresses and ordering, not numerics.
-
-   A separate gap sits next to it. A kernel that passes data between lanes
-   at different instructions also has to stop the compiler reordering the
-   accesses, with `__builtin_amdgcn_wave_barrier()` or a volatile access,
-   and no spec here checks that.
-3. A model of `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the
+2. A model of `expcnt`. P0-5 models `vmcnt` and `lgkmcnt` on gfx9, the
    gfx10 store counter, and all four of gfx12's. The remaining counter
    orders a write's data register against reuse, which is not the hazard
    P0-5 asks about.
@@ -912,7 +927,7 @@ Not done, in order:
    wait, compiled for gfx906, gfx1030, gfx1100 and gfx1200, emitted none,
    and no checked-in ISA has one. So the refusal covers a case that does
    not arise here rather than a common one; see `docs/specs.md`.
-4. A verdict on a graph's **non-kernel** nodes. A graph's kernel nodes are
+3. A verdict on a graph's **non-kernel** nodes. A graph's kernel nodes are
    now tied to the runs that use them: a node records its graph,
    `hipGraphInstantiate` ties an executable graph to the graph it came from,
    and `hipGraphLaunch` records which executable graph ran, so `rkv.py
@@ -931,7 +946,7 @@ Not done, in order:
    that joins to `run 2 time(s)`, with the node's grid and block intact and
    the kernel writing the same results with and without the library. That
    trace is kept as a fixture.
-5. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
+4. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
    gfx1200, and a target's family is decided from its prefix. That prefix
    rule is measured, not assumed: the same fence kernel compiled for twelve
    targets separates into exactly the three families the rule predicts.

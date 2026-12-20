@@ -50,11 +50,11 @@ def gtA : GuardTab :=
   #[[{ cond := 3, reg := 2, w := 32, lim := 64, limReg := some 1 }], [], []]
 
 /-- The certificate is true of the register file a run starts from. -/
-example : checkInit kArg (esA.at kArg.entry) bA = true := by
+example : checkInit kArg (esA.at kArg.entry) noAlign bA = true := by
   native_decide
 /-- And it justifies the kernel. The limit is a register, which is how
     every real kernel guards its indices. -/
-example : checkKernelAt kArg sbA esA gtA bA #[256] 5 = true := by
+example : checkKernelAt kArg sbA esA noAlign gtA bA #[256] 5 = true := by
   native_decide
 /-- A limit register claimed above the guard's limit proves nothing: the
     kernel would be comparing against a value the certificate allows to

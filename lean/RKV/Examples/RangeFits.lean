@@ -42,31 +42,32 @@ def bufFits : BufEnv := #[some 1, some 0, some 1]
 def szFits : BufSizes := #[256]
 
 /-- The certificate is true of the register file a run starts from. -/
-example : checkInit kFits ivFits bufFits = true := by native_decide
+example : checkInit kFits ivFits noAlign bufFits = true := by native_decide
 
 /-- And it justifies the kernel. This is the one that matters: it is what
     stops `rangeSound` from being a statement about nothing. -/
-example : checkKernel kFits sbFits ivFits bufFits szFits = true := by
+example : checkKernel kFits sbFits ivFits noAlign bufFits szFits = true := by
   native_decide
 
 /-- A buffer one element too small is refused. -/
-example : checkKernel kFits sbFits ivFits bufFits #[252] = false := by
+example : checkKernel kFits sbFits ivFits noAlign bufFits #[252] = false := by
   native_decide
 
 /-- A larger grid changes nothing here, because the kernel never reads the
     workgroup id. -/
-example : checkKernel kFits { sbFits with gx := 63 } ivFits bufFits szFits
+example : checkKernel kFits { sbFits with gx := 63 } ivFits noAlign bufFits szFits
     = true := by native_decide
 
 /-- A certificate that understates the range is refused, because the step
     check compares it against what the transfer function gives. -/
-example : checkKernel kFits sbFits #[some (0, 0), some (0, 63), some (0, 4)]
+example : checkKernel kFits sbFits #[some (0, 0), some (0, 63), some (0, 4)] noAlign
     bufFits szFits = false := by native_decide
 
 /-- A wider launch needs a wider claim, and that claim no longer fits the
     buffer, so the kernel is refused rather than passed. -/
 example : checkKernel kFits { sbFits with lx := 64 }
-    #[some (0, 0), some (0, 64), some (0, 256)] bufFits szFits = false := by
+    #[some (0, 0), some (0, 64), some (0, 256)] noAlign bufFits szFits
+    = false := by
   native_decide
 
 end Examples

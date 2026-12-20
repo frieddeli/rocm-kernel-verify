@@ -54,20 +54,18 @@ def gtTwo : GuardTab :=
      { cond := 4, reg := 2, w := 32, lim := 4 }], [], []]
 
 /-- The certificate is true of the register file a run starts from. -/
-example : checkInit kTwo (esTwo.at kTwo.entry) bTwo = true := by
+example : checkInit kTwo (esTwo.at kTwo.entry) noAlign bTwo = true := by
   native_decide
 /-- And it justifies the kernel. Both comparisons are read, through the
     `sel` that combines them. -/
-example : checkKernelAt kTwo sbTwo esTwo gtTwo bTwo #[256] 7 = true := by
+example : checkKernelAt kTwo sbTwo esTwo noAlign gtTwo bTwo #[256] 7 = true := by
   native_decide
 /-- Drop the second guard and `ly` is no longer bounded, so the edge
     check fails. -/
-example : checkKernelAt kTwo sbTwo esTwo
-    #[[{ cond := 3, reg := 1, w := 32, lim := 64 }], [], []]
+example : checkKernelAt kTwo sbTwo esTwo noAlign #[[{ cond := 3, reg := 1, w := 32, lim := 64 }], [], []]
     bTwo #[256] 7 = false := by native_decide
 /-- A guard whose flag the branch does not force proves nothing. -/
-example : checkKernelAt kTwo sbTwo esTwo
-    #[[{ cond := 6, reg := 1, w := 32, lim := 64 }], [], []]
+example : checkKernelAt kTwo sbTwo esTwo noAlign #[[{ cond := 6, reg := 1, w := 32, lim := 64 }], [], []]
     bTwo #[256] 7 = false := by native_decide
 
 end Examples

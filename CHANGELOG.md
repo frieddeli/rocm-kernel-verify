@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.24.0 — 2026-12-20
+
+### Added
+**P0-7 proves the split-K kernel in bounds.** Every access it can
+perform, for every work item the launch admits, is inside a buffer. The
+kernel is the repository's largest: 40 blocks, 558 registers, two
+software-pipelined loops and an LDS double buffer. It was the roadmap's
+first open entry, and it is closed.
+
+One access was left after 0.23.0: an LDS read bounded at 8196 bytes of an
+8192-byte tile. Its address is `(lx >>> 2 &&& 252) <<< 7 ||| 384`, and no
+interval could sharpen it. With `a <= 8064` and nothing else known,
+`8063 ||| 384` is `8191`, so 8191 was exact. The bound only improves if
+something rules 8063 out, and what rules it out is that `a` is a multiple
+of 128.
+
+`AlignEnv` carries that fact, one claim per register: `al.at i = k` says
+the register holds a multiple of `2 ^ k`. It is a separate array beside
+`Env`, as `BufEnv` is, so every theorem about an interval stays about
+exactly what it was about. `alignOf` says what a step's result is
+provably a multiple of, and `ivRound` rounds the bound down to such a
+multiple.
+
+Only two operations are read, because only two are needed and each is a
+theorem:
+
+| | claim | proved by |
+|---|---|---|
+| `a <<< k` | a multiple of `2 ^ k`, whatever `a` is | `shl_mod` |
+| `a ||| b` | a multiple of what both are | `or_mod` |
+
+Everything else claims `2 ^ 0`, which every value satisfies. A claim is
+accepted only where the operation justifies it (`al.at dst ≤ alignOf al
+op`), a phi's only where every arm justifies it (`checkPhiAlign`), and a
+starting value's only where it holds before anything runs (`checkInit`).
+`AlignEnv.holds` is then an invariant of the whole run, threaded beside
+`Env.holds` and `BufEnv.holds` through `runStep`, `runPhis`, `runBlock`,
+`runFuel` and both `rangeSound` and `rangeSoundAt`.
+
+`ivAnd` is sharpened too, and needs no environment: when the second
+operand is one value it is a mask, and the bits it clears are bits the
+result cannot carry. `lx >>> 2 &&& 252` bounds at 60 rather than 63,
+which is 384 bytes once shifted up seven places.
+
+The split-K chain now measures:
+
+| register | claim |
+|---|---|
+| `lx` | 255 |
+| `>>> 2` | 63 |
+| `&&& 252` | 60 |
+| `<<< 7` | 7680, a multiple of 128 |
+| `||| 384` | 8064, still a multiple of 128 |
+
+and the read lands inside its tile. The two loop-carried matrix loads
+bound at the figures 0.23.0 gave: counters 2047, shift to 63, both loads
+inside their buffers.
+
+`examples/splitk/case.json` now asks for P0-7. It did not while the
+kernel was declined, because a spec that declines outranks one that
+passes and the headline would have read UNDECIDED.
+
+The audit counts one hundred and fifty-five hand-written theorems, up
+from one hundred and thirty-eight.
+
+### Fixed
+Two emitter faults, on a path no kernel had reached before: a guard
+record wrapped across lines could close its own structure early, because
+a field indented less than the first field ends a structure instance and
+a record nested in a list does not start at a fixed column; and the
+interval literal for a 40-block kernel exhausted the elaborator's
+recursion budget. Guard records are now written on one line, and both
+emitters raise `maxRecDepth`.
+
+`checkTerm` and `edgeEnv` now ask the same question. `edgeEnv` re-reads
+the block's steps on a guarded edge and `checkTerm` compared the
+un-re-read refinement, so a certificate tight enough for what the edge
+actually delivers was refused.
+
 ## 0.23.0 — 2026-12-20
 
 ### Added

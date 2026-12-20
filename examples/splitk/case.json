@@ -97,6 +97,7 @@
     "p0_5": {
       "fuel": 200,
       "note": "no register is read before a wait covers the load that fills it, on any path; this holds for every launch"
-    }
+    },
+    "p0_7": {}
   }
 }
