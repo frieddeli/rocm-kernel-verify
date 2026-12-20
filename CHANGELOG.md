@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.21.2 — 2026-12-20
+
+### Fixed
+Version 0.21.1's build was red. A workflow step strips a case file's
+family block to show what one launch hides. That file now asks for P0-8,
+which cannot answer without a range, so it reports UNDECIDED and the
+headline follows. The step read the exit code and stopped.
+
+The behaviour is right: a spec that cannot answer says so and leaves the
+others decided. The step now lets the exit stand, and asserts that P0-8
+declines with its reason while P0-1 and P0-3 still answer.
+
+The suite did not cover this path. It does now, so the same red build
+cannot come back.
+
 ## 0.21.1 — 2026-12-20
 
 ### Changed

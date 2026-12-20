@@ -1157,3 +1157,15 @@ never give. Better to leave it precisely described than half proved.
 5. Version 0.21.0's build was red for a trap this repository has hit
    before: the workflow's frontend step does not build Lean, and the two
    new tests asked for one. They now skip their Lean part there.
+
+## 0.21.2 — a spec that cannot answer must not stop the run
+
+1. Version 0.21.1's build was red. A workflow step strips a case file's
+   family block; that file now asks for P0-8, which cannot answer without
+   a range, so the headline became UNDECIDED and `set -e` stopped the
+   step.
+2. Checked the behaviour before changing it. P0-8 declined with its
+   reason and P0-1 and P0-3 still answered, which is correct.
+3. Let the exit stand in that step, and asserted the decline there.
+4. The suite had no check on this path. Added one, so the same red build
+   cannot come back.

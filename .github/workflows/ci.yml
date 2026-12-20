@@ -427,7 +427,12 @@ jobs:
           # The broken guard is `i <= n`. At n=64 with a block of 64 the
           # grid is one block, so `i` never reaches 64 and the guard is
           # never asked the question it gets wrong.
-          python3 rkv.py check --case /tmp/one.json --json > /tmp/one.out
+          # The stripped file still asks for p0_8, which cannot answer
+          # without a family and so reports UNDECIDED. That makes the
+          # headline UNDECIDED and the exit non-zero, which is correct.
+          # This step reads p0_3, so let the exit stand.
+          python3 rkv.py check --case /tmp/one.json --json \
+            > /tmp/one.out || true
           python3 rkv.py check \
             --case examples/family/fill_bug.case.json \
             --json > /tmp/fam.out || true
@@ -440,6 +445,12 @@ jobs:
           fam = json.load(open("/tmp/fam.out"))
           ok = json.load(open("/tmp/famok.out"))
           assert one["p0_3"]["verdict"] == "PASS", one["p0_3"]
+          # And p0_8 must decline rather than crash the run: a case file
+          # that asks about a range without declaring one gets an
+          # UNDECIDED with the reason, like any other refusal.
+          assert one["p0_8"]["verdict"] == "UNDECIDED", one["p0_8"]
+          assert "no family to range over" in json.dumps(
+              one["p0_8"]["notes"]), one["p0_8"]["notes"]
           assert fam["specs"]["p0_3"]["verdict"] == "FAIL", fam["specs"]
           notes = json.dumps(fam["specs"]["p0_3"]["notes"])
           assert "fill_bug.hip:19" in notes, notes

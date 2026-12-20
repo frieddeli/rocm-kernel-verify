@@ -1888,6 +1888,40 @@ def test_p0_8_answers_about_a_range() -> None:
     if not (ROOT / "lean/.build" / "RKV").exists():
         check("the p0_8 tool run was skipped, no Lean build", True, "")
         return
+
+    # A case file that asks about a range without declaring one must get
+    # an UNDECIDED with the reason, not take the run down. Version
+    # 0.21.1's build went red exactly here: a workflow step strips the
+    # family block, which leaves p0_8 unanswerable, and the step did not
+    # expect the headline to change.
+    with tempfile.TemporaryDirectory() as td:
+        c = json.loads(
+            (ROOT / "examples/family/fill_bug.case.json").read_text())
+        del c["family"]
+        one = pathlib.Path(td) / "one.json"
+        one.write_text(json.dumps(c))
+        r = subprocess.run(
+            [sys.executable, "-I", "rkv.py", "check", "--case", str(one),
+             "--json"], capture_output=True, text=True, cwd=ROOT)
+        try:
+            out = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            check("the stripped run prints JSON", False, r.stdout[:200])
+            out = None
+    if out is not None:
+        got = out["specs"].get("p0_8")
+        check("p0_8 declines a case file with no range",
+              got is not None and got["verdict"] == "UNDECIDED", str(got))
+        if got:
+            check("and says a range was never declared",
+                  "no family to range over" in " ".join(got["notes"]),
+                  str(got["notes"]))
+        # The other specs must still be decided. A spec that cannot
+        # answer must not silence the ones that can.
+        check("the other specs still answer",
+              out["specs"]["p0_3"]["verdict"] == "PASS"
+              and out["specs"]["p0_1"]["verdict"] == "PASS",
+              str({k: v["verdict"] for k, v in out["specs"].items()}))
     for name, want in (("fill_ok", "PASS"), ("fill_bug", "UNDECIDED")):
         r = subprocess.run(
             [sys.executable, "-I", "rkv.py", "check", "--case",
