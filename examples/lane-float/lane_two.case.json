@@ -1,0 +1,41 @@
+{
+  "case": "lane-two",
+  "kernel": "lane_two_kernel",
+  "target": "gfx906",
+  "ir": "examples/lane-float/lane_two.gfx906.ll",
+  "note": "Two lanes write one LDS byte with 0.0 and 2.0: two different numbers.",
+  "args": [
+    "out"
+  ],
+  "launch": {
+    "grid": [
+      1,
+      1,
+      1
+    ],
+    "block": [
+      64,
+      1,
+      1
+    ]
+  },
+  "values": {},
+  "buffers": {
+    "out": {
+      "bytes": 256
+    }
+  },
+  "spec": {
+    "p0_4": {
+      "wave_size": 64,
+      "max_epochs": 4
+    },
+    "p0_6": {
+      "wave_size": 64,
+      "max_epochs": 4
+    }
+  },
+  "toolchain": {
+    "ir_flags": "clang++ -x hip --offload-arch=gfx906 --cuda-device-only -O2 -gline-tables-only -S -emit-llvm -fno-gpu-rdc (ROCm 7.2.0)"
+  }
+}

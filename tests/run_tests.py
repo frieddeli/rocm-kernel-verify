@@ -1406,6 +1406,99 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_a_compiled_float_broadcast_is_not_a_fault() -> None:
+    """The float verdict, end to end on compiled IR.
+
+    This was the roadmap's first open entry, and it needed a compiler.
+    `examples/lane-float` holds two kernels compiled by ROCm 7.2 for
+    gfx906. Both have 64 lanes write one LDS byte at one instruction:
+
+      lane_zero  writes 0.0 and -0.0  -- two patterns of ONE number
+      lane_two   writes 0.0 and  2.0  -- two different numbers
+
+    The first must not be called a fault, and the second must be.
+
+    The kernels also showed why reading the store's own type is not
+    enough. A value built as a bit pattern and bitcast gets the bitcast
+    folded away, so `__shared__ float s[1]` written through
+    `__uint_as_float` compiles to `store i32` into a global declared
+    `float`. The buffer's element type is what every reader of those bytes
+    sees.
+    """
+    d = ROOT / "examples/lane-float"
+    for f in ("lane_zero.gfx906.ll", "lane_two.gfx906.ll",
+              "lane_zero.hip", "lane_two.hip",
+              "lane_zero.case.json", "lane_two.case.json"):
+        check(f"the example keeps {f}", (d / f).exists(), str(d / f))
+
+    # The IR must really be compiler output, and must really hold the
+    # integer store into a float buffer. That is the whole point.
+    ll = (d / "lane_zero.gfx906.ll").read_text()
+    check("the IR is compiler output",
+          "target datalayout" in ll and "amdgcn-amd-amdhsa" in ll, "")
+    check("the LDS global is declared float",
+          "addrspace(3) global float" in ll, "")
+    check("and the store writes an integer",
+          "store i32" in ll and "ptr addrspace(3)" in ll, "")
+
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import llir, slicing  # noqa: E402
+    import json as _json  # noqa: E402
+
+    # The buffer's element type must be kept, and read.
+    got = {}
+    for name, kern in (("lane_zero", "lane_zero_kernel"),
+                       ("lane_two", "lane_two_kernel")):
+        case = _json.loads((d / f"{name}.case.json").read_text())
+        fn = llir.parse_module((ROOT / case["ir"]).read_text())[kern]
+        check(f"{name}: the LDS element type is float",
+              list(fn.lds_ty.values()) == ["float"], str(fn.lds_ty))
+        kir = slicing.build_kir(fn, {})
+        w = [st.get("fp") for b in kir["blocks"] for st in b["steps"]
+             if st["op"] == "ldsStore"]
+        check(f"{name}: the store reads as a 32-bit float", w == [32],
+              str(w))
+        got[name] = case
+
+    # An integer buffer must still read as an integer, or the fix would
+    # have blinded P0-6 to a real fault.
+    ic = _json.loads(
+        (ROOT / "examples/lane-conflict/lane_int.case.json").read_text())
+    ifn = llir.parse_module((ROOT / ic["ir"]).read_text())[ic["kernel"]]
+    check("an i32 buffer still reads as an integer",
+          list(ifn.lds_ty.values()) == ["i32"], str(ifn.lds_ty))
+    iw = [st.get("fp") for b in slicing.build_kir(ifn, {})["blocks"]
+          for st in b["steps"] if st["op"] == "ldsStore"]
+    check("so its store claims no float width", iw == [0], str(iw))
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the compiled float verdicts were skipped, no Lean build",
+              True, "")
+        return
+
+    # And the two verdicts themselves.
+    for name, want in (("lane_zero", "UNDECIDED"), ("lane_two", "FAIL")):
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "check", "--case",
+             f"examples/lane-float/{name}.case.json"],
+            cwd=ROOT, capture_output=True, text=True)
+        line = next((l for l in out.stdout.splitlines()
+                     if l.strip().startswith("p0_6")), "")
+        check(f"{name} reads as {want}", want in line,
+              line or out.stdout[-200:])
+    # The six kernels that were already decided must not have moved.
+    for name, want in (("lane_int", "FAIL"), ("lane_uniform", "PASS"),
+                       ("lane_conflict", "UNDECIDED")):
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "check", "--case",
+             f"examples/lane-conflict/{name}.case.json"],
+            cwd=ROOT, capture_output=True, text=True)
+        line = next((l for l in out.stdout.splitlines()
+                     if l.strip().startswith("p0_6")), "")
+        check(f"{name} still reads as {want}", want in line,
+              line or out.stdout[-200:])
+
+
 def test_the_flat_reading_is_strict_and_said_so() -> None:
     """A `flat_*` operation reads strictly, and the docs must say why.
 
@@ -1621,7 +1714,7 @@ def test_a_float_conflict_is_not_called_a_fault() -> None:
     # The frontend must read the stored type's width from the IR.
     sl = (ROOT / "frontend/slicing.py").read_text()
     for want in ('def _fp_width_of(', '"float": 32', '"double": 64',
-                 'step["fp"] = _fp_width_of(ins)'):
+                 'step["fp"] = _fp_width_of('):
         check(f"the slicer reads a float width: {want}", want in sl, "")
     em = (ROOT / "frontend/emit_lean.py").read_text()
     for want in ("def _fp_width(", ", fpWidth := #["):
@@ -3556,6 +3649,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_compiled_float_broadcast_is_not_a_fault()
     test_the_flat_reading_is_strict_and_said_so()
     test_a_copy_node_gets_a_verdict()
     test_the_expcnt_gap_is_bounded()

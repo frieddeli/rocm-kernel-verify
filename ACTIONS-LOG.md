@@ -1403,3 +1403,28 @@ never give. Better to leave it precisely described than half proved.
    that matters, and unexercised -- and now says so.
 6. Wrote a test that keeps the measurement honest, so a kernel that ever
    emits one makes the note be revisited.
+
+## 0.29.0 — the compiler blocker, lifted
+
+1. The roadmap's first entry had been waiting on a compiler, and no
+   machine here has one. Checked whether that was still true rather than
+   assuming it: the cluster node holds ROCm 7.2, and compiling needs no
+   GPU at all.
+2. Compiled in a pod with no GPU claim, so no card was taken from anyone.
+   The first attempt failed for want of a C++ standard library; the
+   cached image has one.
+3. Wrote two kernels differing only in a shift: 0.0 against -0.0, and 0.0
+   against 2.0. Both have 64 lanes write one LDS byte at one instruction.
+4. Measured the bug before fixing it. `lane_zero` read FAIL -- the false
+   fault, on real compiler output.
+5. Found why reading the store's own type was not enough. The compiler
+   folds the bitcast away and emits `store i32` into a global declared
+   `float`. The store says integer; the buffer and the load say float.
+6. Read the buffer's element type instead, following the store's pointer
+   through a getelementptr to find the global.
+7. Checked the direction before believing it: reading a site as a float
+   only moves a fault to undecided, never to a pass.
+8. Re-measured everything. `lane_zero` UNDECIDED, `lane_two` FAIL, and all
+   six earlier lane-conflict verdicts unchanged -- `lane_int` included,
+   whose `[64 x i32]` buffer keeps the other side honest.
+9. Deleted every job and claim when done.

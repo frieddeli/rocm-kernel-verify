@@ -514,7 +514,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.28. Nine specs, ten worked examples, three wait-counter
+Version 0.29. Nine specs, eleven worked examples, three wait-counter
 families, a host capture through ten entry points, and
 one hundred and fifty-nine theorems in the Lean kernel.
 
@@ -914,34 +914,41 @@ The two accesses that did not bound at all were the loop-carried matrix
 loads, and the last one to bound was the LDS read above. All of them
 bound now: see `docs/probes/` for the probes and how to repeat them.
 
+**A float lane write conflict is decided, on compiled IR.** P0-6 used to
+compare bit patterns, which calls a fault what a reader of the float would
+not see: `0.0` and `-0.0` have different bits and are one number, and so do
+two `nan` payloads. The contract carries the stored value's float width per
+site, and P0-6 reports undecided rather than a fault when two patterns are
+one number. Lean's own `Float` decides what one number means, so there is
+no second model of IEEE 754 here to disagree with the first.
+
+`examples/lane-float` holds two kernels compiled by ROCm 7.2 for gfx906,
+differing only in a shift. Each has 64 lanes write one LDS byte at one
+instruction:
+
+| Kernel | Lanes write | P0-6 |
+|---|---|---|
+| `lane_zero` | `0.0` and `-0.0` | `UNDECIDED` |
+| `lane_two` | `0.0` and `2.0` | `FAIL` |
+
+Before the fix, `lane_zero` read `FAIL`. That was the false fault, measured
+rather than argued.
+
+The kernels also showed that a store's own type is not enough. The value is
+built as a bit pattern and bitcast, the compiler folds the bitcast away,
+and what it emits is `store i32` into a global declared `float`. The store
+says integer; the buffer and the load say float. So P0-6 reads the buffer's
+element type when a store writes an integer of the same width, because the
+bytes hold a float whatever the store called it.
+
+That cannot produce a wrong PASS: reading a site as a float only moves a
+fault to undecided, and undecided is not a pass.
+`examples/lane-conflict/lane_int` keeps the other side honest, with a
+`[64 x i32]` buffer whose conflict is still a fault.
+
 Not done, in order:
 
-1. A **float** lane write conflict, end to end on compiled IR. The
-   verdict itself is fixed: P0-6 used to compare bit patterns, which
-   calls a fault what a reader of the float would not see. `0.0` and
-   `-0.0` have different bits and are one number, and so do two `nan`
-   payloads. The contract now carries the stored value's float width per
-   site, read off the IR, and P0-6 reports undecided rather than a fault
-   when the two patterns are one number. Lean's own `Float` decides
-   that, so there is no second model of IEEE 754 here to disagree with
-   the first.
-
-   What is missing is a **compiled** kernel that does it. No kernel in
-   this repository stores two patterns of one float to one byte, so the
-   demonstration is a hand-written Lean kernel in
-   `RKV/Examples/LaneFloat.lean`, and producing a compiled one needs a
-   compiler that no machine here has. The three verdicts it measures:
-
-   ```
-   0.0 vs -0.0, read as a float    ->  laneConflict   (undecided)
-   0.0 vs -0.0, read as an integer ->  laneDiffers    (a fault)
-   0.0 vs  2.0, read as a float    ->  laneDiffers    (a fault)
-   ```
-
-   The last line is the one that matters most: reading a site as a float
-   does not blind the checker to a real difference.
-
-2. A model of `expcnt`, for the assembly that can have one. P0-5 models
+1. A model of `expcnt`, for the assembly that can have one. P0-5 models
    `vmcnt` and `lgkmcnt` on gfx9, the gfx10 store counter, and all four of
    gfx12's. The remaining counter orders a write's data register against
    reuse, which is not the hazard P0-5 asks about. A wait naming `expcnt`
@@ -960,7 +967,7 @@ Not done, in order:
    So what is left to model is a graphics shader, a hand-written GDS
    sequence, or a Southern Islands buffer store. The refusal covers all
    three; see `docs/specs.md` for the table.
-3. A verdict on a graph's **host callback** nodes, which cannot have one.
+2. A verdict on a graph's **host callback** nodes, which cannot have one.
    A graph's kernel nodes are tied to the runs that use them: a node
    records its graph, `hipGraphInstantiate` ties an executable graph to the
    graph it came from, and `hipGraphLaunch` records which executable graph
@@ -1004,7 +1011,7 @@ Not done, in order:
    that joins to `run 2 time(s)`, with the node's grid and block intact and
    the kernel writing the same results with and without the library. That
    trace is kept as a fixture.
-4. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
+3. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
    gfx1200, and a target's family is decided from its prefix. That prefix
    rule is measured, not assumed: the same fence kernel compiled for twelve
    targets separates into exactly the three families the rule predicts.

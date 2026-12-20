@@ -590,6 +590,36 @@ changes nothing about which theorems are hand-written. A wrong width
 cannot turn a fault into a pass: marking a site as a float only moves a
 fault to undecided, and undecided is not a pass.
 
+### A store's own type is not enough
+
+A compiled kernel showed why. The value is built as a bit pattern and
+bitcast, and the compiler folds the bitcast away:
+
+```cpp
+const unsigned bits = ((unsigned)(t & 1)) << 31;
+s[0] = __uint_as_float(bits);          // __shared__ float s[1]
+```
+
+```llvm
+@..s.0 = internal ... addrspace(3) global float undef
+  %3 = shl i32 %2, 31
+  store i32 %3, ptr addrspace(3) @..s.0, align 4
+  %4 = load float, ptr addrspace(3) @..s.0, align 4
+```
+
+The store says integer. The buffer, and the load, say float. So the width
+is read from the **buffer's element type** when a store writes an integer
+of the same width: the bytes hold a float whatever the store called it.
+
+That cannot produce a wrong PASS, for the same reason as above. A program
+that deliberately stored integers into a float buffer and read them back
+as integers would get undecided where a fault was meant, which is the
+honest ask: read the site and decide.
+`examples/lane-conflict/lane_int` keeps the other side honest, with a
+`[64 x i32]` buffer whose conflict is still a fault.
+
+`examples/lane-float` holds the two compiled kernels this was measured on.
+
 ## P0-7: in bounds for every work item of one launch
 
 Opt-in. A case file asks for `p0_7`.

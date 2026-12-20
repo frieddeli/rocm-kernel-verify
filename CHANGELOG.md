@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.29.0 — 2026-12-21
+
+### Added
+**A float lane write conflict is decided, on compiled IR.** This was the
+roadmap's first open entry, and it had been waiting on a compiler.
+
+`examples/lane-float` holds two kernels compiled by ROCm 7.2 for gfx906,
+differing only in a shift. Each has 64 lanes write one LDS byte at one
+instruction:
+
+| Kernel | Lanes write | P0-6 |
+|---|---|---|
+| `lane_zero` | `0.0` and `-0.0` | `UNDECIDED` |
+| `lane_two` | `0.0` and `2.0` | `FAIL` |
+
+Before this release, `lane_zero` read `FAIL`. That was the false fault,
+measured on real compiler output rather than argued about.
+
+### Fixed
+A store's own type is not enough to say what the bytes hold. The value is
+built as a bit pattern and bitcast, the compiler folds the bitcast away,
+and what it emits is `store i32` into a global declared `float`. The store
+says integer; the buffer and the load say float.
+
+So P0-6 reads the **buffer's element type** when a store writes an integer
+of the same width. The frontend keeps each LDS global's element type for
+that, and follows a store's pointer through a `getelementptr` to find which
+global it is.
+
+That cannot produce a wrong PASS: reading a site as a float only moves a
+fault to undecided, and undecided is not a pass. A program that
+deliberately stored integers into a float buffer and read them back as
+integers would get undecided where a fault was meant, which is the honest
+ask. `examples/lane-conflict/lane_int` keeps the other side honest, with a
+`[64 x i32]` buffer whose conflict is still a fault.
+
+All six earlier lane-conflict verdicts are unchanged.
+
+### Changed
+Eleven worked examples, up from ten.
+
 ## 0.28.0 — 2026-12-21
 
 ### Changed

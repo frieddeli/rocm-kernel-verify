@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A compiled float broadcast must not be called a fault
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_a_compiled_float_broadcast_is_not_a_fault
+
       - name: A flat operation must read strictly, and say why
         run: |
           set -e

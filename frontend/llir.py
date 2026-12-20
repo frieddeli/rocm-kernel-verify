@@ -62,6 +62,10 @@ class Function:
     source_file: str | None = None
     # LDS (`addrspace(3)`) globals, by symbol, with their size in bytes.
     lds: dict[str, int] = field(default_factory=dict)
+    #: Each LDS global's element type, by symbol. P0-6 reads it,
+    #: because a store's own type does not always say what the
+    #: bytes hold.
+    lds_ty: dict[str, str] = field(default_factory=dict)
 
     @property
     def entry(self) -> str:
@@ -578,12 +582,37 @@ _LDS_GLOBAL = re.compile(
     r"(\[[^\]]+\]|[\w.]+)")
 
 
-def _parse_lds(text: str) -> dict[str, int]:
-    """LDS globals, by symbol, with their size in bytes.
+def _lds_elem_ty(ty: str) -> str:
+    """The element type of an LDS global's declared type.
+
+    `[64 x float]` gives `float`, and a bare `float` gives itself. The
+    element type is what every reader of those bytes sees, which is not
+    always what a store writes: a compiler that folds a bitcast away
+    stores `i32` into a buffer declared `float`.
+    """
+    ty = ty.strip()
+    while ty.startswith("["):
+        inner = ty[1:-1] if ty.endswith("]") else ty[1:]
+        parts = inner.split(" x ", 1)
+        if len(parts) != 2:
+            return ty
+        ty = parts[1].strip()
+    return ty
+
+
+def _parse_lds(text: str) -> tuple[dict[str, int], dict[str, str]]:
+    """LDS globals, by symbol: their size in bytes, and their element type.
 
     The compiler knows the size, so a case file never has to state it.
+
+    The element type is kept because a store's own type does not always
+    say what the bytes hold. `__shared__ float s[1]` written through a
+    bitcast compiles to `store i32` into a global declared `float`, and
+    P0-6 needs the float to tell two patterns of one number from two
+    numbers.
     """
     out: dict[str, int] = {}
+    tys: dict[str, str] = {}
     for line in text.splitlines():
         m = _LDS_GLOBAL.match(line.strip())
         if not m:
@@ -594,14 +623,15 @@ def _parse_lds(text: str) -> dict[str, int]:
             # An LDS global whose width is not understood. Leave it out; a
             # kernel that touches it is refused rather than guessed at.
             continue
-    return out
+        tys[m.group(1)] = _lds_elem_ty(m.group(2))
+    return out, tys
 
 
 def parse_module(text: str) -> dict[str, Function]:
     """Parse every `define`d function body in an .ll file."""
     funcs: dict[str, Function] = {}
     dbg_line, src_file = _parse_debug(text)
-    lds = _parse_lds(text)
+    lds, lds_ty = _parse_lds(text)
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -643,7 +673,8 @@ def parse_module(text: str) -> dict[str, Function]:
         _fix_entry_label(blocks, order)
         funcs[name] = Function(name=name, params=params, blocks=blocks,
                                order=order, dbg_line=dbg_line,
-                               source_file=src_file, lds=lds)
+                               source_file=src_file, lds=lds,
+                               lds_ty=lds_ty)
         i += 1
     return funcs
 

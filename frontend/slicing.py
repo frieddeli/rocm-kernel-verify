@@ -53,17 +53,44 @@ _FP_TYS = {"float": 32, "double": 64, "half": 16, "bfloat": 16,
            "fp128": 128, "x86_fp80": 80}
 
 
-def _fp_width_of(ins) -> int:
-    """The stored value's width in bits if it is a float, else 0.
+_INT_TYS = {"i16": 16, "i32": 32, "i64": 64, "i128": 128}
 
-    The type is read from the instruction's own text, which is where LLVM
-    writes it: `store float %x, ptr addrspace(3) %p`. A type this table
-    does not name reads as 0, which keeps the stricter answer -- P0-6 then
-    compares bit patterns, and may call a fault what a float reader would
-    not see.
+
+def _fp_width_of(ins, buf_ty: str = "") -> int:
+    """The stored value's width in bits if it holds a float, else 0.
+
+    The type is read from the instruction's own text first, which is where
+    LLVM writes it: `store float %x, ptr addrspace(3) %p`.
+
+    That is not always enough, and a compiled kernel showed why. A value
+    built as a bit pattern and bitcast to a float gets the bitcast folded
+    away, so `__shared__ float s[1]` written through `__uint_as_float`
+    compiles to `store i32 %3` into a global declared `float`. The store
+    says integer; the buffer, and every reader of those bytes, says float.
+
+    So when the store writes an integer of the same width as the buffer's
+    element type, and that element type is a float, the buffer wins. The
+    bytes hold a float whatever the store called it.
+
+    A type neither table names reads as 0, which keeps the stricter
+    answer: P0-6 then compares bit patterns.
+
+    Reading the buffer cannot produce a wrong PASS. Calling a site a float
+    only moves a fault to undecided, and undecided is not a pass. A
+    program that deliberately stores integers into a float buffer and
+    reads them back as integers would get undecided where a fault was
+    meant, which is the honest ask: read the site and decide.
     """
     ty = (ins.attrs.get("value_ty") or "").strip()
-    return _FP_TYS.get(ty, 0)
+    w = _FP_TYS.get(ty, 0)
+    if w:
+        return w
+    iw = _INT_TYS.get(ty, 0)
+    if iw and buf_ty:
+        bw = _FP_TYS.get(buf_ty.strip(), 0)
+        if bw == iw:
+            return bw
+    return 0
 
 
 def _ty_bytes_of(ins: Instr) -> int:
@@ -91,6 +118,9 @@ class Slicer:
         # the kernel parameters. The compiler states their size, so a case
         # file never has to.
         self.lds_sizes: dict[str, int] = dict(fn.lds)
+        #: Each LDS global's element type. P0-6 reads it when a
+        #: store's own type does not say what the bytes hold.
+        self.lds_ty: dict[str, str] = dict(fn.lds_ty)
         self.lds_buf: dict[str, int] = {}
         self.lds_base = len(fn.params)
         # LDS accesses that could not be sliced. These disable the race spec
@@ -206,6 +236,32 @@ class Slicer:
     # one, so it is left out rather than assumed.
     _PURE_OPAQUE = ("uitofp", "sitofp", "fptoui", "fptosi",
                     "fpext", "fptrunc", "bitcast")
+
+    def _lds_sym_of(self, tok: str) -> str:
+        """The LDS global a pointer operand resolves to, or "".
+
+        A store's pointer may be the global itself or a `getelementptr`
+        from it, so the walk follows definitions until it finds a symbol
+        this kernel's LDS table names.
+        """
+        seen: set[str] = set()
+        stack = [tok]
+        while stack:
+            cur = stack.pop()
+            try:
+                cur = self.resolve(cur)
+            except Refusal:
+                continue
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if cur in self.lds_sizes:
+                return cur
+            ins = self.defs.get(cur)
+            if ins is None or not ins.args:
+                continue
+            stack.extend(ins.args)
+        return ""
 
     def lane_dep(self, tok: str) -> str:
         """`invariant`, `varying` or `unknown` for one stored value.
@@ -559,7 +615,9 @@ class Slicer:
                             # one number from two numbers: `-0.0` and
                             # `0.0` differ in bits and not in value, and
                             # so do two `nan` payloads.
-                            step["fp"] = _fp_width_of(ins)
+                            step["fp"] = _fp_width_of(
+                                ins, self.lds_ty.get(
+                                    self._lds_sym_of(ins.args[1]), ""))
                             # And the value itself when step 1b could
                             # translate it, so two lanes can be compared
                             # rather than only their dependence.
