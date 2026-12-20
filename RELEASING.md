@@ -28,6 +28,12 @@ probe again.
 because the README's worked-example count changed after the suite had
 passed. The suite checks that count; it simply was not run again.
 
+**A test needed Lean without saying so.** Version 0.27.0 shipped red
+because a new test shelled out to a command that runs Lean, and CI runs
+the frontend pass before it builds Lean. Locally the build always exists,
+so the gate could not have caught it. Now the gate runs the fast suite a
+second time in a clean clone, which is exactly CI's starting state.
+
 **Run the suite after the last edit, not before it.** That is the whole
 rule, and `rkv.py release` is the rule as a command.
 
@@ -36,9 +42,12 @@ rule, and `rkv.py release` is the rule as a command.
 1. The tree has no uncommitted changes, because a tag names a commit.
    Pass `--dirty` to check the tree as it stands.
 2. The fast suite passes.
-3. The axiom audit passes: every hand-written theorem, no axiom beyond
+3. The fast suite passes again in a clean clone with no `lean/.build`, so
+   a test that needs Lean has to say it is skipping rather than report a
+   wrong verdict.
+4. The axiom audit passes: every hand-written theorem, no axiom beyond
    Lean's own.
-4. The full suite passes, Lean included. This takes about half an hour.
+5. The full suite passes, Lean included. This takes about half an hour.
 
 ## What the gate does not do
 

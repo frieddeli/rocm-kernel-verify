@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.27.1 — 2026-12-21
+
+### Fixed
+Version 0.27.0's build was red. `test_a_copy_node_gets_a_verdict` shells
+out to `rkv.py copies`, which runs Lean, and CI runs the frontend pass
+**before** it builds Lean. The test reported a missing build as a wrong
+verdict instead of saying it was skipping, which every other
+Lean-dependent test in the suite already does.
+
+### Changed
+The release gate now runs the fast suite twice: once here, and once in a
+clean clone with no `lean/.build`. That second run is exactly CI's
+starting state.
+
+Locally the build always exists, so the gate could not have caught this.
+A clean clone can, and it takes about a minute, so it runs even in
+`release --fast`.
+
+That is the third release trap closed by a check rather than by care. The
+first was a CI step holding its own copy of a check. The second was a doc
+edited after the last test run. This one is a test that needed Lean
+without saying so.
+
 ## 0.27.0 — 2026-12-20
 
 ### Added

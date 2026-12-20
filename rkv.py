@@ -248,7 +248,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.27.0"
+VERSION = "0.27.1"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1177,8 +1177,12 @@ def cmd_release(args: argparse.Namespace) -> int:
             print(f"  {line}")
         return 1
 
+    # Both fast stages run even in a quick look. The second is the one
+    # that catches a test which needs Lean but does not say so, and it
+    # takes about a minute.
     steps = [("the fast suite", ["python3", "-I", "tests/run_tests.py",
-                                 "--fast"])]
+                                 "--fast"]),
+             ("the fast suite with no Lean build", None)]
     if not args.fast:
         steps.append(("the axiom audit", ["python3", "-I", "rkv.py",
                                           "audit"]))
@@ -1186,7 +1190,28 @@ def cmd_release(args: argparse.Namespace) -> int:
                                          "tests/run_tests.py"]))
     for label, cmd in steps:
         print(f"... {label}")
-        out = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        if cmd is None:
+            # CI runs the frontend pass BEFORE it builds Lean, so a test
+            # that shells out to this tool sees no `lean/.build` there and
+            # must say it is skipping rather than report a wrong verdict.
+            # Locally the build always exists, so the gate would never
+            # notice. A clean clone is exactly CI's starting state.
+            # Version 0.27.0 shipped red for precisely this.
+            with tempfile.TemporaryDirectory() as tmp:
+                work = pathlib.Path(tmp) / "clean"
+                clone = subprocess.run(
+                    ["git", "clone", "--quiet", "--no-local", str(root),
+                     str(work)], capture_output=True, text=True)
+                if clone.returncode != 0:
+                    print("    skipped, the clone failed: "
+                          f"{clone.stderr.strip()[:200]}")
+                    continue
+                out = subprocess.run(
+                    ["python3", "-I", "tests/run_tests.py", "--fast"],
+                    cwd=work, capture_output=True, text=True)
+        else:
+            out = subprocess.run(cmd, cwd=root, capture_output=True,
+                                 text=True)
         if out.returncode != 0:
             print(f"NOT READY: {label} failed.")
             tail = (out.stdout + out.stderr).strip().splitlines()

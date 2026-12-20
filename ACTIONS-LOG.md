@@ -1366,3 +1366,18 @@ never give. Better to leave it precisely described than half proved.
    both sides, and UNDECIDED for a host pointer.
 8. The suite caught the entry-point count going from nine to ten in three
    places at once. That check earned its keep.
+
+## 0.27.1 — the third release trap, closed
+
+1. Version 0.27.0 shipped red. The new P0-9 test shells out to a command
+   that runs Lean, and CI runs the frontend pass BEFORE it builds Lean.
+   The test reported a missing build as a wrong verdict.
+2. Added the guard every other Lean-dependent test already has: say it is
+   skipping, rather than answer wrongly.
+3. Asked why the gate missed it. Because the build always exists here, so
+   no local run can reproduce CI's first pass.
+4. Made the gate run the fast suite a second time in a clean clone, which
+   has no build and is exactly CI's starting state. It takes about a
+   minute, so it runs in `release --fast` too.
+5. Measured it: 556 checks pass in the clone, against 637 with a build.
+   The difference is the Lean-dependent checks saying they are skipping.

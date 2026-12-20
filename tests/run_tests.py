@@ -1433,6 +1433,13 @@ def test_a_copy_node_gets_a_verdict() -> None:
     check("and refuses a pointer the runtime will not resolve",
           "would not give this" in cap, "")
 
+    # The rest runs the tool, which runs Lean. The frontend pass of the
+    # suite comes before the Lean build, so skip it there rather than
+    # reporting a missing build as a wrong verdict.
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the copy verdicts were skipped, no Lean build", True, "")
+        return
+
     # And the three verdicts, end to end through the tool.
     for name, want, why in (
             ("copies_ok", "PASS", "copies that fit"),
