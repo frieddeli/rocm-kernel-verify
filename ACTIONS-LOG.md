@@ -1141,3 +1141,19 @@ never give. Better to leave it precisely described than half proved.
    saying it had covered every launch.
 7. The tool now answers: `fill_ok` PASS over n in 1..100000, `fill_bug`
    UNDECIDED. The audit reads 118.
+
+## 0.21.1 — the roadmap says what is actually open
+
+1. Retargeted the roadmap's first entry. It read "a whole-range proof,
+   for a range of launches", which P0-8 built. What remains under it is
+   the split-K kernel's two loop-carried matrix loads.
+2. First attempt deleted the entry outright. That lost the record of a
+   wrong published diagnosis, and three suite checks caught it. Restored
+   the entry and edited it in place instead.
+3. The suite then caught a duplicated paragraph from the restore. Removed
+   it.
+4. Did NOT reclassify anything. The four other entries are boundaries
+   with measurement behind them, and each says what settles it.
+5. Version 0.21.0's build was red for a trap this repository has hit
+   before: the workflow's frontend step does not build Lean, and the two
+   new tests asked for one. They now skip their Lean part there.

@@ -521,9 +521,9 @@ translate.
 
 Not done, in order:
 
-1. A whole-range proof, for a **range of launches**. Done for every
-   launch a case file declares: P0-7 holds for every work item each of
-   them admits, and `rkv.py check` can ask for it.
+1. The split-K kernel's **loop-carried** matrix loads. A range of
+   launches is done, and P0-8 is the spec that answers one; what is still
+   open is the two accesses no range analysis here can bound.
 
    A **range**, such as every `n` from 1 to 100000, needs a bound that
    moves with `n`, because over a range the address and the buffer both
@@ -569,9 +569,9 @@ Not done, in order:
    `[1, 10]` costs. `docs/specs.md` has the full section, including the
    four things it declines.
 
-   Five of the other six verdicts are for the launches named in the case
-   file, never for all of them; P0-5 is the exception, since it holds for
-   every input.
+   Five of the other seven verdicts are for the launches named in the
+   case file, never for all of them. P0-5 and P0-8 are the exceptions:
+   P0-5 holds for every input, and P0-8 for every launch in its range.
 
    A **launch family** narrows this without closing it: a case file may name
    a set of launches, and the verdict then covers every member of that set.
@@ -603,15 +603,24 @@ Not done, in order:
    `family` pair it is exact, separating a correct `i < n` from a buggy
    `i <= n` at 256 against 260 bytes.
 
-   **A range of launches is not.** Ask the same pair about any `n` from 1 to
-   100000 and both answer 262144. The analysis can no longer tell the
-   correct kernel from the buggy one, because the buffer is `n` elements:
-   the bound and the thing it must be compared against move together.
-   Intervals take `n` at its largest for the guard and leave the buffer
-   symbolic, relating nothing to anything.
+   **A range of launches is now solved too.** This entry recorded that
+   intervals answer 262144 for either kernel over any `n` from 1 to
+   100000, because the buffer is `n` elements and the bound moves with
+   it. That is a limit of intervals, not of the question.
+   `RKV.Spec.Linear` bounds a register by a linear form in the launch's
+   arguments instead, so the bound and the buffer move together and can
+   be compared. P0-8 reads one off the kernel and separates the pair:
+   `fill_ok` PASSes for every `n` in 1 .. 100000, and `fill_bug` does
+   not, and the verdict turns on one term: `i < n` bounds the index at
+   `n - 1`, so the store reaches `4n` and the `4n` buffer holds it;
+   `i <= n` bounds it at `n`, so the store reaches `4n + 4` and it does
+   not. The tool's own output for both is shown above.
 
-   That second half is the relational argument this entry named first, and
-   it is untouched.
+   **The two matrix loads are what is left.** They are loop-carried: the
+   address depends on the loop counter, so bounding them needs a
+   relational claim between the counter and the address, which neither a
+   number nor a linear form in the *arguments* can carry. P0-8 declines
+   them by name rather than guessing, and P0-7 does the same.
 
    **The crossing into Lean has started.** `lean/RKV/Spec/Range.lean` holds
    the proof core: a transfer function per operation, each with the theorem

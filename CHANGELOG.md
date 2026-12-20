@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.21.1 — 2026-12-20
+
+### Changed
+The roadmap's first entry now names what is actually open. It read "a
+whole-range proof, for a range of launches", which P0-8 built in 0.21.0.
+What remains under it is the split-K kernel's two **loop-carried** matrix
+loads: the address depends on the loop counter, so bounding them needs a
+relational claim between the counter and the address, which neither a
+number nor a linear form in the arguments can carry. Both P0-7 and P0-8
+decline them by name.
+
+The entry's record of a wrong published diagnosis is kept. It said
+intervals answer 262144 for either example kernel over any `n`, which is
+true and is a limit of intervals rather than of the question; that is now
+said, with P0-8's answer beside it.
+
+### Fixed
+The README counted "seven specs" and "one hundred and fourteen
+theorems". There are eight and 118.
+
+Version 0.21.0's build was red: the two new tests asked for a Lean build,
+and the workflow's frontend step does not make one. They now skip their
+Lean part there, the way the other Lean-dependent tests do, and still run
+every check that is pure Python.
+
 ## 0.21.0 — 2026-12-20
 
 ### Added, P0-8: in bounds for every launch in a range
