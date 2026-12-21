@@ -1631,3 +1631,25 @@ never give. Better to leave it precisely described than half proved.
    memory-free node, identically with and without the library preloaded.
    Recorded as a runtime behaviour, not claimed as ours.
 10. Deleted the job and the claim template. Both cards free again.
+
+## 0.39.0 — the last roadmap entry, closed by measuring
+
+1. Re-read the one open entry instead of accepting its own summary. It said
+   targets past gfx12 need a chip that does not exist.
+2. Asked the toolchain what chips it knows. It knows forty-seven real ones,
+   including gfx1250 and gfx1251 -- past gfx1201, and never compiled here.
+   The prefix rule was giving those a family with nothing behind it.
+3. Compiled the same fence kernel for all forty-seven, in one job, no GPU.
+4. gfx1250 and gfx1251 produce the gfx12 waits. The entry closes on chips
+   that exist, not on one that does not.
+5. Found gfx6 emits s_waitcnt expcnt(0) alone, on a store path. That is the
+   shape P0-5 refuses and the one LLVM predicts for Southern Islands. The
+   repo had the LLVM reading and no compiled output; now it has both.
+6. Kept both assembly files as fixtures and checked the verdicts: gfx6
+   returns UNDECIDED naming the chip, gfx1250 is read with the gfx12 family.
+7. Wrote the table of all forty-seven into the test, refusals included, so
+   a chip the toolchain names cannot get a family by prefix alone.
+8. One test expectation of mine was wrong: I asserted gfx6 would raise. It
+   collects the refusal instead, which is the better shape. Corrected the
+   test to assert what matters -- no family, no target, and no PASS.
+9. Deleted all three jobs.

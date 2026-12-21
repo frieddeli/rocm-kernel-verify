@@ -616,6 +616,12 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: Every target the toolchain names must be measured
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_families_measured
+
       - name: The library must have been run, not only compiled
         run: |
           set -e

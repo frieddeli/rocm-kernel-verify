@@ -1076,6 +1076,53 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+### Every target the toolchain names, measured
+
+A target's wait-counter family was decided from its prefix, and twelve chips
+had been compiled to check that rule. The open question was what happens
+past gfx1201, and it had been written down as needing a chip that does not
+exist.
+
+It did not. The toolchain names forty-seven real chips, including **gfx1250
+and gfx1251** -- past gfx1201, and never compiled here. A target matching a
+prefix was getting a family with no evidence behind it, which is the exact
+assumption the twelve-chip table existed to prevent.
+
+The same fence kernel was compiled for all forty-seven. The prefix rule
+disagrees with none of them.
+
+| Family | Wait the fence produced | Targets |
+|---|---|---|
+| gfx9 | `s_waitcnt lgkmcnt(0)` | gfx900, 902, 904, 906, 908, 909, 90a, 90c, 942, 950 |
+| gfx10, gfx11 | that, plus `s_waitcnt_vscnt null, 0x0` | gfx1010-1013, 1030-1036, 1100-1103, 1150-1153 |
+| gfx12 | `s_wait_kmcnt 0x0`, `s_wait_storecnt 0x0` | gfx1200, 1201, **1250, 1251** |
+| refused | `s_waitcnt expcnt(0)`, alone | gfx600, 601, 602 |
+| refused | `s_waitcnt lgkmcnt(0)` | gfx700-705, gfx801-810 |
+
+The refused rows carry the weight. Every one of them **compiles**, so
+refusing them is a choice rather than a gap. gfx7 and gfx8 emit exactly what
+gfx9 does for this kernel, and that is still not enough: one kernel does not
+establish a whole counter scheme, so they stay refused.
+
+**gfx6 is the one that earns it.** It emits `s_waitcnt expcnt(0)` *alone*,
+on a store path -- no `vmcnt` and no `vscnt` beside it. That is the shape
+P0-5 refuses, and it is the one LLVM predicts. LLVM sends the `EXP_CNT`
+event for a buffer store only when `vmemWriteNeedsExpWaitcnt()` holds, which
+is `getGeneration() < SEA_ISLANDS`. gfx6 is Southern Islands, so it holds
+there and nowhere later. This repository had recorded that reading from the
+LLVM source and noted that no compiled output confirmed it.
+`tests/fixtures/fence_gfx600.s` is that output.
+
+A gfx6 kernel returns UNDECIDED naming the chip. A refusal here is
+collected rather than raised, so a caller can read it, and both the target
+and the family come back empty: a prefix cannot be re-derived from what the
+frontend returns.
+
+So the claim is now narrower and true. Every chip this toolchain can name
+is either measured into a family or refused by measurement. A chip no
+toolchain yet names still refuses, because an unmatched prefix yields no
+family at all.
+
 ### The library was compiled for a long time, and never run
 
 `make -C host check` compiles the capture library against a stub of the HIP

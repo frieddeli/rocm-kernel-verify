@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.39.0 — 2026-12-21
+
+### Changed
+**Every target the toolchain names is now measured, and the last roadmap
+entry is closed.**
+
+A target's wait-counter family was decided from its prefix, checked against
+twelve compiled chips. The toolchain names forty-seven real chips, among
+them gfx1250 and gfx1251 — past gfx1201, and never compiled here. A target
+matching a prefix was getting a family with no evidence behind it, which is
+the assumption the twelve-chip table existed to prevent.
+
+The same fence kernel was compiled for all forty-seven. The prefix rule
+disagrees with none of them. gfx1250 and gfx1251 produce `s_wait_kmcnt 0x0`
+and `s_wait_storecnt 0x0`, the same as gfx1200. "Targets past gfx12" is
+closed by the newest two chips this toolchain can name, not by a chip
+nobody has.
+
+Fourteen chips compile and are refused anyway. gfx7 and gfx8 emit exactly
+what gfx9 does for this kernel, and that is not enough to claim they share
+the whole scheme.
+
+### Added
+`tests/fixtures/fence_gfx600.s`. **gfx6 emits `s_waitcnt expcnt(0)` alone**,
+on a store path — the shape P0-5 refuses, and the one LLVM predicts: it
+sends the `EXP_CNT` event for a buffer store only when
+`vmemWriteNeedsExpWaitcnt()` holds, which is `getGeneration() <
+SEA_ISLANDS`. gfx6 is Southern Islands. This repository had that reading
+from the LLVM source and no compiled output to confirm it. Now it has both,
+and a gfx6 kernel returns UNDECIDED naming the chip.
+
+`tests/fixtures/fence_gfx1250.s`, the output that closed the entry.
+
 ## 0.38.0 — 2026-12-21
 
 ### Fixed

@@ -572,7 +572,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.38. Ten specs, eleven worked examples, three wait-counter
+Version 0.39. Ten specs, eleven worked examples, three wait-counter
 families, a host capture through twenty-five entry points, and
 one hundred and sixty-eight theorems in the Lean kernel.
 
@@ -585,6 +585,79 @@ inside a buffer for every work item the launch admits.
 
 Done, and how it was reached:
 
+**Targets past gfx12, and every target the toolchain names.** A target's
+family was decided from its prefix, and twelve chips had been compiled to
+check that rule. The toolchain names forty-seven real chips. The same fence
+kernel was compiled for all forty-seven, and the prefix rule disagrees with
+none of them.
+
+| Family | Wait the fence produced | Targets compiled |
+|---|---|---|
+| gfx9 | `s_waitcnt lgkmcnt(0)` | gfx900, 902, 904, 906, 908, 909, 90a, 90c, 942, 950 |
+| gfx10, gfx11 | that, plus `s_waitcnt_vscnt null, 0x0` | gfx1010-1013, 1030-1036, 1100-1103, 1150-1153 |
+| gfx12 | `s_wait_kmcnt 0x0` and `s_wait_storecnt 0x0` | gfx1200, 1201, **1250, 1251** |
+| refused | `s_waitcnt expcnt(0)`, alone | gfx600, 601, 602 |
+| refused | `s_waitcnt lgkmcnt(0)` | gfx700-705, gfx801-810 |
+
+gfx1250 and gfx1251 are the targets past gfx1201, and they measure to the
+same family. That is what closed this entry: not a chip nobody has, but the
+newest two this toolchain can name.
+
+The refused rows are the point of the exercise. gfx7 and gfx8 compile, and
+for this kernel they emit exactly what gfx9 does -- but one kernel is not
+enough to say they share the whole scheme, so they stay refused.
+
+**gfx6 is the one that earns its refusal.** It emits `s_waitcnt expcnt(0)`
+**alone**, on a store path. That is the shape P0-5 refuses, and the one
+LLVM predicts: it sends the `EXP_CNT` event for a buffer store only when
+`vmemWriteNeedsExpWaitcnt()` holds, which is `getGeneration() <
+SEA_ISLANDS`. gfx6 is Southern Islands, so it holds there and nowhere
+later. The repository had recorded that reading from the LLVM source;
+`tests/fixtures/fence_gfx600.s` is the compiled output that confirms it,
+and a gfx6 kernel returns UNDECIDED naming the chip.
+
+A target outside the modelled prefixes gets no family and no target, so a
+prefix cannot be re-derived from what comes back.
+
+P0-5 has a worked example on gfx906, gfx1100 and
+   gfx1200, and a target's family is decided from its prefix. That prefix
+   rule is measured, not assumed: the same fence kernel compiled for twelve
+   targets separates into exactly the three families the rule predicts.
+
+   | Family | Targets compiled |
+   |---|---|
+   | gfx9 | gfx906, gfx908, gfx90a, gfx942, gfx950 |
+   | gfx10 | gfx1010, gfx1030, gfx1100, gfx1101, gfx1151 |
+   | gfx12 | gfx1200, gfx1201 |
+
+   The gfx9 targets inserted `s_waitcnt lgkmcnt(0)`. The gfx10 targets
+   inserted that and `s_waitcnt_vscnt null, 0x0`, the separate store
+   counter. The gfx12 targets inserted `s_wait_kmcnt 0x0` and
+   `s_wait_storecnt 0x0`, the split counters with hex operands. Every
+   target within a family produced identical output.
+
+   So gfx950 and gfx1151 are covered by evidence rather than by a prefix
+   that happens to match. A target outside the three prefixes still refuses
+   rather than being read with the wrong counter model.
+
+   **What a `flat_*` operation needs is now known exactly, and it is not a
+   missing model.** LLVM does not prove a flat address avoids LDS: it reads
+   the address space on each memory operand, sending the LDS event for a
+   `LOCAL` or `FLAT` operand and not for a `GLOBAL` one. An assembly file
+   carries no such address space, so P0-5 cannot tell the two apart.
+   Counting on both counters is the strict reading of that unknown, and
+   strict is safe in the one direction that matters: more counters pending
+   makes a PASS harder to earn, never easier, so a wrong PASS cannot come
+   of it. On gfx12 the counters are split four ways, so a strict reading
+   would have to name which two — `loadcnt` plus `dscnt` for a load,
+   `storecnt` plus `dscnt` for a store — and that pair depends on the same
+   unknown, so it is refused instead of picked.
+
+   No kernel in this repository emits a flat memory operation at all; the
+   only `flat_` matches are the `flat_scratch` register and
+   `flat_workgroup_size` metadata. A test keeps that measurement honest,
+   so a kernel that ever emits one makes this note be revisited rather
+   than left standing.
 A **range**, such as every `n` from 1 to 100000, needs a bound that
 moves with `n`, because over a range the address and the buffer both
 do. `RKV.Spec.Linear` bounds a register by a linear form in the
@@ -1068,47 +1141,11 @@ touches no memory and it makes the count add up.
 
 A fault is still a fault whatever the census says.
 
-Not done, in order:
+Not done:
 
-1. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
-   gfx1200, and a target's family is decided from its prefix. That prefix
-   rule is measured, not assumed: the same fence kernel compiled for twelve
-   targets separates into exactly the three families the rule predicts.
+Nothing. Every entry above was closed by
+building or by measuring.
 
-   | Family | Targets compiled |
-   |---|---|
-   | gfx9 | gfx906, gfx908, gfx90a, gfx942, gfx950 |
-   | gfx10 | gfx1010, gfx1030, gfx1100, gfx1101, gfx1151 |
-   | gfx12 | gfx1200, gfx1201 |
-
-   The gfx9 targets inserted `s_waitcnt lgkmcnt(0)`. The gfx10 targets
-   inserted that and `s_waitcnt_vscnt null, 0x0`, the separate store
-   counter. The gfx12 targets inserted `s_wait_kmcnt 0x0` and
-   `s_wait_storecnt 0x0`, the split counters with hex operands. Every
-   target within a family produced identical output.
-
-   So gfx950 and gfx1151 are covered by evidence rather than by a prefix
-   that happens to match. A target outside the three prefixes still refuses
-   rather than being read with the wrong counter model.
-
-   **What a `flat_*` operation needs is now known exactly, and it is not a
-   missing model.** LLVM does not prove a flat address avoids LDS: it reads
-   the address space on each memory operand, sending the LDS event for a
-   `LOCAL` or `FLAT` operand and not for a `GLOBAL` one. An assembly file
-   carries no such address space, so P0-5 cannot tell the two apart.
-   Counting on both counters is the strict reading of that unknown, and
-   strict is safe in the one direction that matters: more counters pending
-   makes a PASS harder to earn, never easier, so a wrong PASS cannot come
-   of it. On gfx12 the counters are split four ways, so a strict reading
-   would have to name which two — `loadcnt` plus `dscnt` for a load,
-   `storecnt` plus `dscnt` for a store — and that pair depends on the same
-   unknown, so it is refused instead of picked.
-
-   No kernel in this repository emits a flat memory operation at all; the
-   only `flat_` matches are the `flat_scratch` register and
-   `flat_workgroup_size` metadata. A test keeps that measurement honest,
-   so a kernel that ever emits one makes this note be revisited rather
-   than left standing.
 
 ## Licence
 

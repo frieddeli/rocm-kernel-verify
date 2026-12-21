@@ -935,11 +935,44 @@ def test_isa() -> None:
 #   gfx10 family: s_waitcnt lgkmcnt(0) and s_waitcnt_vscnt null, 0x0
 #   gfx12 family: s_wait_kmcnt 0x0 and s_wait_storecnt 0x0
 _MEASURED_FAMILIES = {
-    "gfx906": "gfx9", "gfx908": "gfx9", "gfx90a": "gfx9",
+    # gfx9: a lone s_waitcnt lgkmcnt(0).
+    "gfx900": "gfx9", "gfx902": "gfx9", "gfx904": "gfx9", "gfx906": "gfx9",
+    "gfx908": "gfx9", "gfx909": "gfx9", "gfx90a": "gfx9", "gfx90c": "gfx9",
     "gfx942": "gfx9", "gfx950": "gfx9",
-    "gfx1010": "gfx10", "gfx1030": "gfx10", "gfx1100": "gfx10",
-    "gfx1101": "gfx10", "gfx1151": "gfx10",
+    # gfx10 and gfx11: that, plus s_waitcnt_vscnt null, 0x0.
+    "gfx1010": "gfx10", "gfx1011": "gfx10", "gfx1012": "gfx10",
+    "gfx1013": "gfx10", "gfx1030": "gfx10", "gfx1031": "gfx10",
+    "gfx1032": "gfx10", "gfx1033": "gfx10", "gfx1034": "gfx10",
+    "gfx1035": "gfx10", "gfx1036": "gfx10",
+    "gfx1100": "gfx10", "gfx1101": "gfx10", "gfx1102": "gfx10",
+    "gfx1103": "gfx10", "gfx1150": "gfx10", "gfx1151": "gfx10",
+    "gfx1152": "gfx10", "gfx1153": "gfx10",
+    # gfx12: s_wait_kmcnt 0x0 and s_wait_storecnt 0x0, the split counters.
+    # gfx1250 and gfx1251 are the targets past gfx1201, and they measure the
+    # same. That is what closed "targets past gfx12": not a chip nobody has,
+    # but the newest two this toolchain can name.
     "gfx1200": "gfx12", "gfx1201": "gfx12",
+    "gfx1250": "gfx12", "gfx1251": "gfx12",
+}
+
+# Compiled too, and refused on purpose. The fence kernel builds for all of
+# these, so refusing them is a choice, not a gap in the toolchain.
+#
+# gfx6 is the interesting one. It emits `s_waitcnt expcnt(0)`, ALONE, on a
+# store path -- the shape P0-5 refuses, and the one LLVM predicts: it sends
+# the EXP_CNT event for a buffer store only when
+# `vmemWriteNeedsExpWaitcnt()` holds, which is `getGeneration() <
+# SEA_ISLANDS`. gfx6 is Southern Islands, so it holds there and nowhere
+# later. `tests/fixtures/fence_gfx600.s` is that output.
+#
+# gfx7 and gfx8 emit exactly what gfx9 does for this kernel. One kernel is
+# not enough to say they share the whole scheme, so they stay refused.
+_REFUSED_TARGETS = {
+    "gfx600": "expcnt", "gfx601": "expcnt", "gfx602": "expcnt",
+    "gfx700": "lgkmcnt", "gfx701": "lgkmcnt", "gfx702": "lgkmcnt",
+    "gfx703": "lgkmcnt", "gfx704": "lgkmcnt", "gfx705": "lgkmcnt",
+    "gfx801": "lgkmcnt", "gfx802": "lgkmcnt", "gfx803": "lgkmcnt",
+    "gfx805": "lgkmcnt", "gfx810": "lgkmcnt",
 }
 
 
@@ -955,11 +988,70 @@ def test_families_measured() -> None:
     fams = set(_MEASURED_FAMILIES.values())
     check("all three families are covered", len(fams) == 3, str(sorted(fams)))
 
+    # Every chip this toolchain names was compiled, so no target it knows
+    # gets a family from a prefix alone.
+    both = len(_MEASURED_FAMILIES) + len(_REFUSED_TARGETS)
+    check("every chip the toolchain names was compiled", both == 47,
+          str(both))
+
     # A target outside the three prefixes must still refuse. Guessing a
     # family for an unknown chip is how a wrong counter model gets applied.
     for unknown in ("gfx8", "gfx803", "gfx13", "gfx1300", "sm_90", ""):
         check(f"{unknown or 'an empty target'} is refused",
               isa.family_of(unknown) is None, f"{unknown} was accepted")
+    for target in sorted(_REFUSED_TARGETS):
+        check(f"{target} compiles, and is refused anyway",
+              isa.family_of(target) is None, f"{target} was accepted")
+
+    # The two measurements worth keeping the assembly for.
+    gfx600 = (FIX / "fence_gfx600.s")
+    check("the gfx6 fence output is kept", gfx600.exists(), str(gfx600))
+    if gfx600.exists():
+        text = gfx600.read_text()
+        check("it waits on expcnt", "s_waitcnt expcnt(0)" in text, "")
+        # Alone: no vmcnt or vscnt beside it. That is the shape P0-5 refuses
+        # rather than reads with the wrong counter.
+        check("and on expcnt alone",
+              "expcnt(0)" in text and "vmcnt" not in text
+              and "vscnt" not in text, "")
+        # A refusal is collected, not raised, so a caller can read it. What
+        # matters is that nothing downstream can mistake gfx6 for a family
+        # it is not: the target and family both come back empty, and the
+        # refusal names the chip.
+        got = isa.wir_from_text(text, "fence_kernel")
+        check("gfx6 gets no family", got["family"] is None,
+              str(got["family"]))
+        check("and no target, so a prefix cannot be re-derived from it",
+              got["target"] is None, str(got["target"]))
+        reasons = " ".join(r["reason"] for r in got["refusals"])
+        check("and the refusal names gfx600 and what is modelled",
+              "gfx600" in reasons and "does not describe" in reasons,
+              reasons[:80])
+
+    gfx1250 = (FIX / "fence_gfx1250.s")
+    check("the gfx1250 fence output is kept", gfx1250.exists(), str(gfx1250))
+    if gfx1250.exists():
+        text = gfx1250.read_text()
+        check("it uses the split counters",
+              "s_wait_kmcnt 0x0" in text and "s_wait_storecnt 0x0" in text, "")
+        got = isa.wir_from_text(text, "fence_kernel")
+        check("a target past gfx1201 is read, not refused",
+              got["target"] == "gfx1250" and got["family"] == "gfx12"
+              and not got["refusals"], str(got.get("refusals")))
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the gfx6 verdict was skipped, no Lean build", True, "")
+        return
+    # The claim that matters: a chip with an unmodelled counter scheme
+    # cannot reach a PASS, whatever its assembly says.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "expcnt", "--isa",
+         "tests/fixtures/fence_gfx600.s", "--kernel", "fence_kernel"],
+        cwd=ROOT, capture_output=True, text=True)
+    first = next((l for l in out.stdout.splitlines()
+                  if l[:4] in ("PASS", "FAIL", "UNDE")), "")
+    check("a gfx6 kernel cannot reach a PASS",
+          first.startswith("UNDECIDED") and "gfx600" in first, first[:90])
 
 
 def test_graph_runs() -> None:
