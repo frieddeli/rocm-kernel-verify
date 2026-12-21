@@ -1076,6 +1076,86 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+## P2-1: the writes to one element land in an order that does not matter
+
+Opt-in, and it changes no P0 verdict. Many kernels add floating-point values
+atomically on purpose. What this says is narrower than reproducibility: for
+each element of each buffer, either at most one write reaches it, or every
+write that reaches it commutes with the others.
+
+The classes come from the hardware's own operations, keyed by exact name:
+
+| Class | Operations |
+|---|---|
+| order-free | `and`, `or`, `xor`, and integer `add`, `min`, `max` |
+| order-sensitive | floating-point `add`, `cmpswap`, `swap`, `inc`, `dec`, `sub`, and a plain store |
+| unknown | anything else, floating-point `min` and `max` included |
+
+Order-free operations commute **only with the same operation**. Starting
+from 0, an `or 1` and an `and 0` give 1 or 0 depending on which landed last,
+so an order-free write whose operation differs from the element's first
+counts as order-sensitive. `applyOp_comm` is the theorem that makes the
+label mean something: for each of the six, two writes applied in either
+order leave the accumulator the same.
+
+### A float atomic add is not a float add
+
+Two split-K kernels of one shape decide this spec, and the measurement is
+the finding. On gfx906, without `-munsafe-fp-atomics`, a float `atomicAdd`
+compiles to a **compare-and-swap loop**:
+
+| Kernel | Atomic emitted | P2-1 |
+|---|---|---|
+| `splitk_u32` | `global_atomic_add` | PASS |
+| `splitk_f32` | `global_atomic_cmpswap` | FAIL |
+
+So the fault names `global_atomic_cmpswap`, which is order-sensitive because
+it reads the value it replaces, and not a float add that is not in the
+output. The integer kernel emits `global_atomic_add` with no type suffix at
+all, which is why the classifier keys on the bare name too.
+
+A FAIL here is a statement about determinism, not about correctness. It says
+the result of a run depends on which workgroup reached the element first,
+and that this model sees nothing ordering them.
+
+## P0-11: a named barrier is initialised before it is waited on
+
+gfx12 added named barriers: `s_barrier_init`, `s_barrier_signal <id>`,
+`s_barrier_wait <id>`. Several can be in flight at once, each with its own
+member count, which is what lets producer and consumer roles coexist inside
+one workgroup.
+
+Measured first: the builtins compile for gfx1200 and gfx1250, and are
+rejected for gfx906 and gfx1100 with `needs target feature`. This is a gfx12
+spec by measurement.
+
+A hang is not a wrong answer, which is why this needs a spec of its own. A
+wait on a barrier nothing set up does not return, and the kernel stops
+rather than producing anything to check. A workgroup that signals and then
+ends leaves every other member blocked.
+
+The model is a forward dataflow over the control-flow graph, and a join
+takes the weaker of two states: a wait is safe only if it is safe on every
+path that reaches it. `bMerge_disagree` is the theorem that pins that down.
+
+### Why the correct kernel is undecided, not a pass
+
+On real gfx1200 output the compiler does not put the barrier id in the
+instruction. It packs the id and the member count into `m0`:
+
+    s_mov_b32 m0, 0x1000000
+    s_barrier_init m0
+
+Matching that init to a later `s_barrier_signal 1` would need `m0` tracked
+through the kernel, and this model does not track it. So the frontend
+refuses the init, and `examples/named-barrier` shows the verdict. Guessing
+that `m0` holds barrier 1 with 256 members would turn a kernel this tool
+cannot check into one it reports as safe.
+
+The same measurement is why the member count is not checked against the
+number of signallers, which is the half of LKV's P0-2 this spec does not
+answer. See the comparison table in `README.md`.
+
 ### Every target the toolchain names, measured
 
 A target's wait-counter family was decided from its prefix, and twelve chips

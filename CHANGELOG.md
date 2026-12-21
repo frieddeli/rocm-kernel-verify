@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.40.0 — 2026-12-21
+
+Measured against the project this forked from, rather than against this
+project's own roadmap. `README.md` now carries the row-by-row comparison
+with `facebookresearch/lean_kernel_verify`. Two of its specs had no answer
+here. Both are built.
+
+### Added
+**P2-1, the writes to one element land in an order that does not matter.**
+Opt-in, and it changes no P0 verdict: many kernels add floating-point values
+atomically on purpose. For each element, either at most one write reaches
+it, or every write that reaches it commutes with the others. Fifteen
+theorems, `applyOp_comm` among them, which is what makes "order-free" more
+than a label.
+
+The measurement is the finding. On gfx906, without `-munsafe-fp-atomics`, a
+float `atomicAdd` **is not a float add**: it compiles to a compare-and-swap
+loop. So the fault names `global_atomic_cmpswap`, which is order-sensitive
+because it reads the value it replaces, and not an add that is not in the
+output. The integer kernel emits `global_atomic_add` with no type suffix at
+all. `examples/splitk-determinism` has both.
+
+**P0-11, a named barrier is initialised before it is waited on.** gfx12
+only, by measurement: `__builtin_amdgcn_s_barrier_signal` and `_wait`
+compile for gfx1200 and gfx1250 and are rejected for gfx906 and gfx1100
+with `needs target feature`. Nine theorems. A hang is not a wrong answer,
+which is why this needs its own spec: a wait on a barrier nothing set up
+does not return, and the kernel stops rather than producing anything to
+check.
+
+`examples/named-barrier` has a faulty kernel that is unmodified gfx1200
+output, and a correct one that comes back **UNDECIDED**. That second verdict
+is the point. The compiler packs the barrier id and member count into `m0`
+and emits a bare `s_barrier_init m0`, so the instruction names neither.
+Matching it to a later `s_barrier_signal 1` would need `m0` tracked, and
+this model does not track it, so the frontend refuses rather than guess.
+
+That same measurement is why the member count is not checked against the
+number of signallers, which is the half of LKV's P0-2 left unanswered. It is
+recorded as a limit with its reason, not as a gap in effort.
+
+### Changed
+`rkv.py` gained `determinism` and `namedbarrier`. The Lean kernel carries
+192 hand-written theorems, still with no axiom beyond Lean's own.
+
 ## 0.39.0 — 2026-12-21
 
 ### Changed

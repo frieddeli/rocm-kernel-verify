@@ -1507,6 +1507,178 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_a_named_barrier_must_be_set_up() -> None:
+    """P0-11: a named barrier is initialised before it is waited on.
+
+    This is the upstream project's P0-6 adapted to the hardware that has the
+    feature. Measured first: `__builtin_amdgcn_s_barrier_signal` and
+    `_wait` compile for gfx1200 and gfx1250 and are rejected for gfx906 and
+    gfx1100 with "needs target feature". So the spec is a gfx12 spec, by
+    measurement.
+
+    A hang is not a wrong answer, which is why this needs its own spec: a
+    wait on a barrier nothing set up does not return, and the kernel stops
+    rather than producing anything to check.
+
+    The undecided case is the one that matters. On real gfx1200 output the
+    compiler packs the barrier id and member count into `m0` and emits a
+    bare `s_barrier_init m0`, so neither is in the instruction. Matching
+    that init to a later `s_barrier_signal 1` would need `m0` tracked, and
+    this model does not track it. Guessing would turn a kernel this tool
+    cannot check into one it calls safe.
+    """
+    sys.path.insert(0, str(ROOT))
+    from frontend import namedbarrier as nb
+
+    check("an immediate id is read", nb._imm("1") == 1, "")
+    check("a hex id is read", nb._imm("0x3") == 3, "")
+    check("a trailing comma does not stop it", nb._imm("2,") == 2, "")
+    check("a register is not an id", nb._imm("m0") is None, "")
+    check("nor is a scalar register", nb._imm("s0") is None, "")
+
+    for name in ("nb_bug", "nb_init"):
+        f = FIX / f"{name}.s"
+        check(f"{name} assembly is kept", f.exists(), str(f))
+    ex = ROOT / "examples/named-barrier/README.md"
+    check("the worked example is kept", ex.exists(), str(ex))
+
+    bug = FIX / "nb_bug.s"
+    if bug.exists():
+        text = bug.read_text()
+        check("the faulty kernel is real gfx1200 output",
+              "gfx1200" in text, "")
+        check("it signals barrier 1", "s_barrier_signal 1" in text, "")
+        check("and waits on it", "s_barrier_wait 1" in text, "")
+        check("and never sets it up", "s_barrier_init" not in text, "")
+    init = FIX / "nb_init.s"
+    if init.exists():
+        text = init.read_text()
+        # The measurement that makes the correct kernel undecided.
+        check("a real init takes its operand from m0",
+              "s_barrier_init m0" in text, "")
+        check("and m0 is loaded with the id and count packed together",
+              "s_mov_b32 m0," in text, "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the P0-11 verdicts were skipped, no Lean build", True, "")
+        return
+
+    def verdict(f: str, kernel: str) -> str:
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "namedbarrier", "--isa",
+             f"tests/fixtures/{f}.s", "--kernel", kernel],
+            cwd=ROOT, capture_output=True, text=True)
+        return out.stdout
+
+    bad = verdict("nb_bug", "nb_bug")
+    check("a barrier never set up is a fault", bad.startswith("FAIL"),
+          bad[:120])
+    # The report must say which instruction it was. A signal before a setup
+    # hangs as surely as a wait before one, and it is a different line.
+    check("and the report names the signal, not a wait that is not there",
+          "a signal on barrier 1" in bad, bad[:200])
+    check("and points at the instruction",
+          "s_barrier_signal 1" in bad, bad[:250])
+    check("and says a hang is not a wrong answer",
+          "does not return" in bad, bad[:300])
+
+    ok = verdict("nb_init", "nb_imm")
+    check("a real init is refused, not guessed",
+          ok.startswith("UNDECIDED"), ok[:120])
+    check("and the refusal names m0 and what tracking it would take",
+          "m0" in ok, ok[:300])
+
+
+def test_a_reduction_order_is_decided() -> None:
+    """P2-1: the writes to one element land in an order that does not matter.
+
+    This is the spec the upstream project has as P2-1 and this one did not.
+    It is opt-in and changes no P0 verdict: many kernels add floating-point
+    values atomically on purpose.
+
+    Two split-K kernels of one shape decide it, and the measurement is the
+    interesting part. A float `atomicAdd` on gfx906 **is not a float add**:
+    without `-munsafe-fp-atomics` the compiler lowers it to a
+    compare-and-swap loop. So the fault names `global_atomic_cmpswap`, which
+    is order-sensitive because it reads the value it replaces, not an add
+    that is not in the output. The integer kernel emits `global_atomic_add`
+    with no type suffix at all, and integer addition commutes exactly.
+
+    The classes are keyed by exact operation name, never by prefix:
+    `global_atomic_add_f32` and `global_atomic_add_u32` share a prefix and
+    belong to different classes, which is the whole point.
+    """
+    sys.path.insert(0, str(ROOT))
+    from frontend import determinism as det
+
+    # Order-free only with the SAME operation. From 0, an `or 1` and an
+    # `and 0` give 1 or 0 by their order, so the operation is the key.
+    for op, want, key in (
+            ("global_atomic_add", "free", "add"),
+            ("global_atomic_add_u32", "free", "add"),
+            ("global_atomic_or", "free", "bor"),
+            ("global_atomic_and", "free", "band"),
+            ("global_atomic_xor", "free", "bxor"),
+            ("global_atomic_smax", "free", "umax"),
+            ("global_atomic_umin", "free", "umin"),
+            ("global_atomic_add_f32", "sensitive", None),
+            ("global_atomic_cmpswap", "sensitive", None),
+            ("global_atomic_swap", "sensitive", None),
+            ("global_atomic_sub", "sensitive", None),
+            ("global_store_dword", "sensitive", None),
+            ("global_atomic_min_f32", "unknown", None),
+            ("global_atomic_max_f32", "unknown", None)):
+        got = det.classify(op)
+        check(f"{op} is {want}", got == (want, key), f"{op} gave {got}")
+
+    # A float add and an integer add share a prefix. A prefix rule would put
+    # them in one class and call a nondeterministic kernel determinate.
+    check("a float add and an integer add are not one class",
+          det.classify("global_atomic_add_f32")[0]
+          != det.classify("global_atomic_add_u32")[0], "")
+
+    for name in ("splitk_u32", "splitk_f32"):
+        f = FIX / f"{name}.s"
+        check(f"{name} assembly is kept", f.exists(), str(f))
+    ex = ROOT / "examples/splitk-determinism/README.md"
+    check("the worked example is kept", ex.exists(), str(ex))
+
+    f32 = FIX / "splitk_f32.s"
+    if f32.exists():
+        text = f32.read_text()
+        # The measurement itself, so a toolchain change makes this be redone.
+        check("a float atomicAdd compiled to a compare-and-swap",
+              "global_atomic_cmpswap" in text, "")
+        check("and emitted no float add at all",
+              "global_atomic_add_f32" not in text, "")
+    u32 = FIX / "splitk_u32.s"
+    if u32.exists():
+        text = u32.read_text()
+        check("an integer atomicAdd compiled to a bare global_atomic_add",
+              "global_atomic_add" in text
+              and "global_atomic_add_u32" not in text, "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the P2-1 verdicts were skipped, no Lean build", True, "")
+        return
+
+    def verdict(name: str) -> str:
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "determinism", "--isa",
+             f"tests/fixtures/{name}.s", "--kernel", name],
+            cwd=ROOT, capture_output=True, text=True)
+        return out.stdout
+
+    ok = verdict("splitk_u32")
+    check("an integer split-K passes P2-1", ok.startswith("PASS"), ok[:120])
+    bad = verdict("splitk_f32")
+    check("a float split-K fails P2-1", bad.startswith("FAIL"), bad[:120])
+    check("and the fault names the operation the hardware runs",
+          "global_atomic_cmpswap" in bad, bad[:200])
+    check("and says it is about determinism, not correctness",
+          "docs/specs.md" in bad or "means to do this" in bad, bad[:250])
+
+
 def test_the_library_was_run_against_a_real_runtime() -> None:
     """The capture library must have been run, not only compiled.
 
@@ -4425,6 +4597,8 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_named_barrier_must_be_set_up()
+    test_a_reduction_order_is_decided()
     test_the_library_was_run_against_a_real_runtime()
     test_a_graph_can_bound_its_own_allocations()
     test_every_extent_setter_is_seen()

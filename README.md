@@ -572,9 +572,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.39. Ten specs, eleven worked examples, three wait-counter
-families, a host capture through twenty-five entry points, and
-one hundred and sixty-eight theorems in the Lean kernel.
+Version 0.40. Twelve specs, thirteen worked examples, three wait-counter
+families, forty-seven targets measured, a host capture through twenty-five
+entry points, and one hundred and ninety-two theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -582,6 +582,60 @@ conflict for every stored value the frontend can translate. And P0-7
 proves the split-K kernel in bounds: 40 blocks, 558 registers, two
 software-pipelined loops and an LDS double buffer, with every access
 inside a buffer for every work item the launch admits.
+
+## What this covers, measured against the project it forked from
+
+This is a ROCm port of [`facebookresearch/lean_kernel_verify`][lkv] (LKV),
+which verifies NVIDIA kernels. The useful question is not whether this
+project's own roadmap is empty. It is whether it covers what LKV covers, on
+hardware that is not the same.
+
+Each row is one of LKV's specs, and what answers it here.
+
+| LKV spec | Here | How |
+|---|---|---|
+| P0-1 global accesses in bounds | **P0-1, P0-7, P0-8** | Bounds per access, then per work item of a launch, then over a range of launches. |
+| P0-2 role trip-count agreement | **partly, P0-11** | See below. |
+| P0-3 output coverage exactly once | **P0-3** | The same spec. |
+| P0-4 mbarrier protocol | **P0-2, P0-4** | AMD has no mbarrier. `s_barrier` is the workgroup barrier, so P0-2 checks the workgroup agrees on its barriers and P0-4 checks LDS accesses are ordered by one. |
+| P0-5 mask-elision soundness | **P0-7** | A mask dropped as provably safe is a fault only if an access then leaves its buffer, and P0-7 decides that for every work item of a launch. |
+| P0-6 named barriers convergent | **P0-11** | gfx12 named barriers. Measured: the builtins compile for gfx1200 and gfx1250, and are rejected earlier with `needs target feature`. |
+| P0-7 global waits reached | **P0-5** | `s_waitcnt` coverage, over the three measured counter families. |
+| P1-1 TMEM reuse ordered | **not applicable** | AMD has no tensor memory. The nearest storage is LDS, which P0-4 and P0-6 cover. |
+| P1-2 async store source reuse | **P0-10** | A register overwritten while an export or GDS operation still has to read it. The analogue of reusing an async store's source. |
+| P1-3 async-proxy accesses ordered | **P0-5** | AMD has no proxy. A direct-to-LDS load is ordered against ordinary access by `s_waitcnt`, which is what P0-5 decides. |
+| P2-1 reductions in a fixed order | **P2-1** | The same spec, keyed by the reductions this hardware has. |
+
+And three specs with no LKV counterpart, because the hazards are AMD's own:
+
+| Here | What |
+|---|---|
+| **P0-6** | No two lanes write one LDS byte at one instruction. |
+| **P0-9** | Every memory-copy node of a HIP graph stays inside its buffers. |
+| **P0-11** | *(also above)* a named barrier is set up before it is waited on. |
+
+### The one partial row, and why
+
+LKV's P0-2 checks that producer and consumer roles agree on how many times
+they loop, which it reads from each mbarrier's declared member count against
+the arrivals on it. P0-11 checks the first half of that on gfx12: a barrier
+must be set up before anything signals or waits on it.
+
+It does **not** check that the declared member count matches the number of
+signallers, and the reason is measured rather than chosen. On real gfx1200
+output the compiler packs the barrier id and the member count into `m0`:
+
+    s_mov_b32 m0, 0x1000000
+    s_barrier_init m0
+
+So the instruction names neither. Reading the count would need `m0` tracked
+through the kernel, and this model does not track it, so the frontend
+refuses the init instead of guessing. `examples/named-barrier` shows that
+verdict. Guessing that `m0` holds barrier 1 with 256 members would turn a
+kernel this tool cannot check into one it reports as safe, and a wrong PASS
+is the one answer this tool must never give.
+
+[lkv]: https://github.com/facebookresearch/lean_kernel_verify
 
 Done, and how it was reached:
 

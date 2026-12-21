@@ -1653,3 +1653,31 @@ never give. Better to leave it precisely described than half proved.
    collects the refusal instead, which is the better shape. Corrected the
    test to assert what matters -- no family, no target, and no PASS.
 9. Deleted all three jobs.
+
+## 0.40.0 — measured against the parent project, not against our own roadmap
+
+1. Stopped measuring completeness against this repo's roadmap. Read the
+   fork's parent instead: 382 files, fifteen Lean spec modules, eleven
+   numbered specs.
+2. Mapped every one of its specs to ours, with the reason for each. Eight
+   were covered. One is not applicable: AMD has no tensor memory. Two had
+   no answer here at all.
+3. Built P2-1, reductions in a fixed order. Fifteen theorems. Compiled two
+   split-K kernels to decide it rather than hand-writing fixtures.
+4. The compile found that a float atomicAdd on gfx906 is not a float add at
+   all: it lowers to a compare-and-swap loop. Fixed the classifier to key on
+   what the hardware emits, including a bare global_atomic_add with no type
+   suffix, and recorded both measurements.
+5. Measured whether AMD has named barriers before writing a spec for them.
+   gfx1200 and gfx1250 compile the builtins; gfx906 and gfx1100 reject them.
+6. Built P0-11, named barriers. Nine theorems.
+7. Compiled a faulty kernel and a correct one. The faulty one fails on
+   unmodified gfx1200 output. The correct one is UNDECIDED, because the
+   compiler packs the barrier id and count into m0 and the model does not
+   track m0. Kept the refusal rather than guess.
+8. Two of my own report messages were wrong and the real fixtures showed it:
+   a signal before a setup was reported as a wait, and a register operand
+   was described as a missing count. Fixed both.
+9. Recorded the one half-answered row, the member count, with its measured
+   reason, in the comparison table. Not relabelled as done.
+10. Deleted all four jobs.

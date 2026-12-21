@@ -616,6 +616,19 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A reduction order must be decided
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_a_reduction_order_is_decided
+
+      - name: A named barrier must be set up before it is used
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_a_named_barrier_must_be_set_up
+
       - name: Every target the toolchain names must be measured
         run: |
           set -e

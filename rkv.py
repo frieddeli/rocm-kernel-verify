@@ -65,6 +65,8 @@ MODULES = ["RKV/Ops.lean",
            "RKV/Examples/RangeOfLaunches.lean",
            "RKV/Examples/LoopCarried.lean",
            "RKV/Examples/LaneFloat.lean",
+           "RKV/Spec/Determinism.lean",
+           "RKV/Spec/NamedBarrier.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Expcnt.lean",
            "RKV/Spec/Waitcnt.lean",
@@ -74,6 +76,34 @@ MODULES = ["RKV/Ops.lean",
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
 # audit` checks that, because the difference is the whole trust argument.
 CLASS_A = [
+    # P0-11, named barriers. gfx12 only, and measured: the builtins
+    # compile for gfx1200 and gfx1250 and are rejected earlier.
+    "RKV.NamedBarrier.bMerge_idem",
+    "RKV.NamedBarrier.bMerge_comm",
+    "RKV.NamedBarrier.bMerge_disagree",
+    "RKV.NamedBarrier.statusOf_init",
+    "RKV.NamedBarrier.statusOf_setStatus",
+    "RKV.NamedBarrier.wait_on_unknown",
+    "RKV.NamedBarrier.signal_on_unknown",
+    "RKV.NamedBarrier.safe_iff_no_finding",
+    "RKV.NamedBarrier.no_fuel_is_not_safe",
+    # P2-1, determinism. `applyOp_comm` is the one that carries the
+    # weight: it is why an order-free class may be called order-free.
+    "RKV.Determinism.bvUmax_comm",
+    "RKV.Determinism.bvUmin_comm",
+    "RKV.Determinism.bvUmax_assoc",
+    "RKV.Determinism.bvUmin_assoc",
+    "RKV.Determinism.applyOp_comm",
+    "RKV.Determinism.no_conflict_of_small",
+    "RKV.Determinism.ok_of_small",
+    "RKV.Determinism.conflict_needs_two",
+    "RKV.Determinism.no_conflict_of_all_free",
+    "RKV.Determinism.ok_of_all_free",
+    "RKV.Determinism.fault_needs_conflict",
+    "RKV.Determinism.fault_needs_cross_group",
+    "RKV.Determinism.fault_needs_known",
+    "RKV.Determinism.crossGroup_false_of_one_wg",
+    "RKV.Determinism.rollUp_ok_iff",
     "RKV.cap_lt_clear",
     "RKV.mergeReg_wf",
     "RKV.mergeReg_isClear",
@@ -265,7 +295,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.39.0"
+VERSION = "0.40.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -410,6 +440,10 @@ SPEC_TITLE = {
     "p0_7": "P0-7 in bounds for every work item of each launch",
     "p0_8": "P0-8 in bounds for every launch in a range",
     "p0_9": "P0-9 every memory-copy node stays inside its buffers",
+    "p0_11": "P0-11 a named barrier is initialised before it "
+             "is waited on",
+    "p2_1": "P2-1 the writes to one element land in an order "
+            "that does not matter",
     "p0_10": "P0-10 no register is overwritten while an export or GDS "
                "operation still has to read it",
 }
@@ -781,7 +815,8 @@ def cmd_audit(args) -> int:
         return 1
     lines = ["import RKV.WirProofs", "import RKV.Spec.Range",
              "import RKV.Spec.Linear", "import RKV.Spec.Copy",
-             "import RKV.Spec.Expcnt"]
+             "import RKV.Spec.Expcnt", "import RKV.Spec.Determinism",
+             "import RKV.Spec.NamedBarrier"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1051,6 +1086,219 @@ def cmd_capture(args) -> int:
         print(f"  note    : {n}")
     print("  P0-3 needs the output region. Fill in `spec_todo_p0_3` and "
           "rename the key to `p0_3`.")
+    return 0
+
+
+def cmd_namedbarrier(args: argparse.Namespace) -> int:
+    """P0-11: a named barrier is initialised before it is waited on.
+
+    A wait on a barrier nothing set up does not return, and a workgroup that
+    signals and then ends leaves the others blocked. Neither shows up as a
+    wrong answer: the kernel stops.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    sys.path.insert(0, str(root))
+    from frontend import namedbarrier as nb
+    from frontend.isa import IsaRefusal
+
+    text = pathlib.Path(args.isa).read_text()
+    try:
+        w = nb.bwir_from_text(text, args.kernel)
+    except IsaRefusal as exc:
+        print(f"{UNDECIDED}: {exc.reason}")
+        return 0
+
+    if w["refusals"]:
+        print(f"{UNDECIDED}: the frontend refused "
+              f"{len(w['refusals'])} instruction(s)")
+        for r in w["refusals"][:5]:
+            print(f"  - {r['reason']}")
+            print(f"    at: {r['where'].strip()}")
+        print("  A barrier id this model cannot read is one it cannot "
+              "match, so")
+        print("  this spec refuses rather than guess which barrier was "
+              "meant.")
+        return 0
+
+    def steps_of(b):
+        out = []
+        for st in b["steps"]:
+            if st["k"] == "binit":
+                out.append(".binit %d %d %d"
+                           % (st["id"], st["count"], st["site"]))
+            elif st["k"] == "bsignal":
+                out.append(".bsignal %d %d" % (st["id"], st["site"]))
+            elif st["k"] == "bwait":
+                out.append(".bwait %d %d" % (st["id"], st["site"]))
+            else:
+                out.append(".bend %d" % st["site"])
+        return out
+
+    blocks = []
+    for b in w["blocks"]:
+        blocks.append(
+            "{ steps := #[%s], succs := #[%s], preds := #[%s] }"
+            % (", ".join(steps_of(b)),
+               ", ".join(str(x) for x in b["succs"]),
+               ", ".join(str(x) for x in b["preds"])))
+
+    mod = ["import RKV.Spec.NamedBarrier", "open RKV.NamedBarrier", "",
+           "def rkvBwir : BWir :=",
+           "  { nbar := %d, entry := %d," % (w["nbar"], w["entry"]),
+           "    sites := #[%s],"
+           % ", ".join(json.dumps(x) for x in w["sites"]),
+           "    blocks := #[%s] }"
+           % ",\n              ".join(blocks), "",
+           "-- The verdict, and what it rests on.",
+           f"#eval barrierBriefOf (namedBarriersOk? rkvBwir {args.fuel})",
+           "#eval barrierSteps rkvBwir", ""]
+
+    with tempfile.TemporaryDirectory() as td:
+        gen = pathlib.Path(td) / "Nb.lean"
+        gen.write_text("\n".join(mod))
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(BUILD_DIR)
+        out = subprocess.run(["lean", str(gen)], cwd=root / "lean",
+                             capture_output=True, text=True, env=env)
+    if out.returncode != 0:
+        print(f"{ERROR}: Lean did not accept the contract")
+        print(out.stdout[-900:] or out.stderr[-900:])
+        return 1
+
+    lines = [l.strip() for l in out.stdout.splitlines() if l.strip()]
+    if len(lines) < 2:
+        print(f"{ERROR}: Lean printed no verdict")
+        print(out.stdout[-600:])
+        return 1
+    brief = lines[0].strip('"')
+    steps = lines[1]
+    if brief == "ok":
+        print(f"{PASS}: P0-11 over {steps} barrier step(s), "
+              f"barrier id(s) {', '.join(str(i) for i in w['ids'])}")
+        print("  Every wait is on a barrier set up first on every path, and")
+        print("  no path ends owing one.")
+        return 0
+    print(f"{FAIL}: P0-11, {brief}")
+    # Name the instruction, so the report points at the assembly.
+    import re as _re
+    m = _re.search(r"site (\d+)", brief)
+    if m:
+        idx = int(m.group(1))
+        if idx < len(w["sites"]):
+            print(f"  at: {w['sites'][idx]}")
+    print("  A wait that nothing can release does not return. The kernel "
+          "stops,")
+    print("  so this never shows up as a wrong answer.")
+    return 0
+
+
+def cmd_determinism(args: argparse.Namespace) -> int:
+    """P2-1: the writes to one element land in an order that does not matter.
+
+    This is opt-in. A kernel that adds floating-point values atomically does
+    so on purpose most of the time, so a fault here is a statement about
+    determinism, not about correctness, and it changes no P0 verdict.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    sys.path.insert(0, str(root))
+    from frontend import determinism as det
+    from frontend.isa import IsaRefusal
+
+    text = pathlib.Path(args.isa).read_text()
+    try:
+        w = det.dwir_from_text(text, args.kernel)
+    except IsaRefusal as exc:
+        print(f"{UNDECIDED}: {exc.reason}")
+        return 0
+
+    # No wait-counter family is needed here. Which reductions commute is a
+    # property of the operations, not of the chip's counters, so a target
+    # P0-5 refuses still gets a P2-1 verdict.
+
+    # Every workgroup runs this code, so an instruction that writes an
+    # element is a write from every workgroup. Two is enough to show a
+    # conflict between workgroups, and the model needs no more.
+    order = sorted(w["elems"])
+    elems = []
+    for addr in order:
+        ws = w["elems"][addr]
+        parts = []
+        for wg in (0, 1):
+            for i, one in enumerate(ws):
+                if one["cls"] == "free":
+                    cls = f"DClass.free DOp.{one['key']}"
+                elif one["cls"] == "sensitive":
+                    cls = "DClass.sensitive"
+                else:
+                    cls = "DClass.unknown"
+                parts.append(
+                    "{ elem := %d, wg := %d, cls := %s, site := %d }"
+                    % (order.index(addr), wg, cls, i))
+        elems.append("#[%s]" % ", ".join(parts))
+
+    mod = ["import RKV.Spec.Determinism", "open RKV.Determinism", "",
+           "def rkvElems : Array (Array DWrite) :=",
+           "  #[%s]" % ",\n    ".join(elems), "",
+           "-- The verdict, and what it rests on.",
+           "#eval brief rkvElems",
+           "#eval firstFault rkvElems",
+           "#eval firstUndecided rkvElems",
+           "#eval conflictCount rkvElems", ""]
+
+    with tempfile.TemporaryDirectory() as td:
+        gen = pathlib.Path(td) / "Det.lean"
+        gen.write_text("\n".join(mod))
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(BUILD_DIR)
+        out = subprocess.run(["lean", str(gen)], cwd=root / "lean",
+                             capture_output=True, text=True, env=env)
+    if out.returncode != 0:
+        print(f"{ERROR}: Lean did not accept the contract")
+        print(out.stdout[-900:] or out.stderr[-900:])
+        return 1
+
+    lines = [l.strip() for l in out.stdout.splitlines() if l.strip()]
+    if len(lines) < 4:
+        print(f"{ERROR}: Lean printed no verdict")
+        print(out.stdout[-600:])
+        return 1
+    verdict = lines[0].strip('"')
+    fault = lines[1]
+    undec = lines[2]
+    nconf = lines[3]
+
+    def named(raw: str) -> str:
+        # `some 3` names the element; `none` means there was none.
+        if raw.startswith("some"):
+            idx = int(raw.split()[-1])
+            return order[idx] if idx < len(order) else raw
+        return ""
+
+    if verdict == "fault":
+        addr = named(fault)
+        print(f"{FAIL}: P2-1, element {addr} gets writes that do not commute, "
+              "from workgroups nothing orders")
+        for one in w["elems"].get(addr, []):
+            print(f"  - {one['cls']}: {one['text']}")
+        print("  Two workgroups share no barrier in this model, so both "
+              "orders happen.")
+        print("  A kernel that means to do this declares it; see "
+              "docs/specs.md.")
+        return 0
+    if verdict == "undecided":
+        addr = named(undec)
+        print(f"{UNDECIDED}: P2-1, element {addr} has writes this model "
+              "cannot order")
+        for one in w["elems"].get(addr, []):
+            print(f"  - {one['cls']}: {one['text']}")
+        print("  A class this model could not read, or a conflict inside one "
+              "workgroup")
+        print("  that a barrier may already order, leaves this undecided.")
+        return 0
+    print(f"{PASS}: P2-1 over {len(order)} element(s), "
+          f"{nconf} with writes that do not commute")
+    print("  Every write to an element either stands alone or commutes with "
+          "the rest.")
     return 0
 
 
@@ -1688,6 +1936,22 @@ def main(argv: list[str] | None = None) -> int:
     ec.add_argument("--fuel", type=int, default=200,
                     help="fixpoint rounds before refusing (default 200)")
     ec.set_defaults(func=cmd_expcnt)
+
+    dt = sub.add_parser("determinism",
+                        help="P2-1: the writes to one element land in an "
+                             "order that does not matter")
+    dt.add_argument("--isa", required=True, help="an assembly file")
+    dt.add_argument("--kernel", required=True, help="the kernel's name")
+    dt.set_defaults(func=cmd_determinism)
+
+    nb = sub.add_parser("namedbarrier",
+                        help="P0-11: a named barrier is initialised before "
+                             "it is waited on")
+    nb.add_argument("--isa", required=True, help="an assembly file")
+    nb.add_argument("--kernel", required=True, help="the kernel's name")
+    nb.add_argument("--fuel", type=int, default=200,
+                    help="fixpoint rounds before refusing (default 200)")
+    nb.set_defaults(func=cmd_namedbarrier)
 
     r = sub.add_parser("release",
                        help="refuse a release the tree is not ready for")
