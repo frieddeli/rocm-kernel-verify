@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Thirteen entry points
+## Fifteen entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,7 +145,7 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes thirteen entry points. Six carry kernel parameters:
+It interposes fifteen entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
@@ -159,6 +159,17 @@ Three more are graph nodes that are not kernels:
 | `hipGraphAddHostNode` | The node and its callback address. A host callback runs arbitrary host code, so it is refused by name rather than passed over. |
 | `hipGraphAddMemsetNode` | The destination's extent, as a copy with one side, so P0-9 decides it. A 2D memset's extent allows for its pitch. |
 | `hipGraphAddEmptyNode` | The node. It touches no memory, and it makes the node census add up. |
+
+Two more can change what an executable graph runs, after it was built and
+after any verdict about it:
+
+| Entry point | What it records |
+|---|---|
+| `hipGraphExecUpdate` | That the exec's parameters were replaced wholesale, from which graph, and whether the runtime accepted it. Only an accepted update retracts a verdict; a refused one leaves the old parameters in place. |
+| `hipGraphExecMemcpyNodeSetParams1D` | One copy node's new extents, recorded against the exec. P0-9 decides these, because these are what a run will copy. |
+
+The node census cannot catch either: neither adds a node, so the counts
+still add up. A verdict nobody retracted is worse than no verdict.
 
 At instantiate the library also calls `hipGraphGetNodes` to learn how many
 nodes a graph really holds. That count is what tells a complete trace from

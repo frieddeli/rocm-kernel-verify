@@ -453,9 +453,9 @@ void recordRefusal(unsigned long seq, const char *entry,
 // runtime will not answer for is recorded as refused, never guessed at: a
 // host pointer in a host-to-device copy is the ordinary case, and its
 // extent is not the runtime's to give.
-void recordCopy(const char *entry, const void *graph, const void *node,
-                const void *dst, const void *src, size_t bytes,
-                unsigned kind) {
+void recordCopyOn(const char *entry, const void *graph, const void *exec,
+                  const void *node, const void *dst, const void *src,
+                  size_t bytes, unsigned kind) {
   uint64_t dbase = 0, dsize = 0, sbase = 0, ssize = 0;
   const bool dok = dst && extentOf((uint64_t)(uintptr_t)dst, &dbase, &dsize);
   const bool sok = src && extentOf((uint64_t)(uintptr_t)src, &sbase, &ssize);
@@ -466,6 +466,8 @@ void recordCopy(const char *entry, const void *graph, const void *node,
   fprintf(f, ",\"bytes\":%zu,\"kind\":%u", bytes, kind);
   if (graph) fprintf(f, ",\"graph\":%llu",
                      (unsigned long long)(uintptr_t)graph);
+  if (exec) fprintf(f, ",\"exec\":%llu",
+                    (unsigned long long)(uintptr_t)exec);
   if (node) fprintf(f, ",\"node\":%llu",
                     (unsigned long long)(uintptr_t)node);
   if (dok)
@@ -484,6 +486,13 @@ void recordCopy(const char *entry, const void *graph, const void *node,
                "pointer's extent\"}");
   fprintf(f, "}\n");
   fflush(f);
+}
+
+// A copy node of a graph. Every existing caller means this one.
+void recordCopy(const char *entry, const void *graph, const void *node,
+                const void *dst, const void *src, size_t bytes,
+                unsigned kind) {
+  recordCopyOn(entry, graph, nullptr, node, dst, src, bytes, kind);
 }
 
 // Record one set of kernel-node parameters as a launch.
@@ -510,6 +519,30 @@ void recordOpaque(const char *entry, const char *kind, const void *graph,
     recordHandle(f, "node", node);
     if (fn) recordHandle(f, "fn", fn);
     fprintf(f, "}\n");
+    fflush(f);
+  }
+  g_inside.store(false);
+}
+
+// An executable graph whose parameters were replaced wholesale from
+// another graph. Every verdict about that exec was about the graph it was
+// instantiated from, and after this it runs a different graph's parameters.
+// A verdict nobody retracted is worse than no verdict.
+void recordUpdate(const char *entry, const void *exec, const void *graph,
+                  unsigned result, bool took) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"update\",\"entry\":");
+    emitJsonString(f, entry);
+    recordHandle(f, "exec", exec);
+    recordHandle(f, "graph", graph);
+    fprintf(f, ",\"result\":%u,\"took\":%s}\n", result,
+            took ? "true" : "false");
     fflush(f);
   }
   g_inside.store(false);
@@ -896,6 +929,59 @@ hipError_t hipGraphExecKernelNodeSetParams(
   recordNode(pNodeParams, "hipGraphExecKernelNodeSetParams", nullptr, node,
              hGraphExec);
   return fn(hGraphExec, node, pNodeParams);
+}
+
+typedef hipError_t (*ExecUpdateFn)(hipGraphExec_t, hipGraph_t,
+                                   hipGraphNode_t *,
+                                   hipGraphExecUpdateResult *);
+
+// Replace every node's parameters in an executable graph, from another
+// graph. Without this hook a verified exec could be handed a different
+// graph's parameters and run them under the old verdict.
+hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
+                              hipGraphNode_t *hErrorNode_out,
+                              hipGraphExecUpdateResult *updateResult_out) {
+  mark("hipGraphExecUpdate: entered");
+  static ExecUpdateFn fn = real<ExecUpdateFn>("hipGraphExecUpdate");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(hGraphExec, hGraph, hErrorNode_out, updateResult_out);
+  // Only a successful update changes what the exec runs. A refused one
+  // leaves the old parameters in place, and so leaves the old verdict
+  // standing.
+  const unsigned res = updateResult_out ? (unsigned)*updateResult_out : 0u;
+  const bool took = (rc == hipSuccess) &&
+                    (!updateResult_out ||
+                     *updateResult_out == hipGraphExecUpdateSuccess);
+  recordUpdate("hipGraphExecUpdate", (const void *)hGraphExec,
+               (const void *)hGraph, res, took);
+  return rc;
+}
+
+typedef hipError_t (*ExecMemcpy1DFn)(hipGraphExec_t, hipGraphNode_t, void *,
+                                     const void *, size_t, hipMemcpyKind);
+
+// Replace one copy node's extents in an executable graph. P0-9 decided the
+// old ones; these are the ones that will run.
+hipError_t hipGraphExecMemcpyNodeSetParams1D(hipGraphExec_t hGraphExec,
+                                             hipGraphNode_t node, void *dst,
+                                             const void *src, size_t count,
+                                             hipMemcpyKind kind) {
+  mark("hipGraphExecMemcpyNodeSetParams1D: entered");
+  static ExecMemcpy1DFn fn =
+      real<ExecMemcpy1DFn>("hipGraphExecMemcpyNodeSetParams1D");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    // Recorded against the exec, not a graph: it belongs to no graph's node
+    // census, and it is what the next run of this exec will copy.
+    recordCopyOn("hipGraphExecMemcpyNodeSetParams1D", nullptr,
+                 (const void *)hGraphExec, node, dst, src, count,
+                 (unsigned)kind);
+    g_inside.store(false);
+  }
+  return fn(hGraphExec, node, dst, src, count, kind);
 }
 
 hipError_t hipGraphInstantiate(hipGraphExec_t *pGraphExec, hipGraph_t graph,

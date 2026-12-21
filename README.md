@@ -355,7 +355,7 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks thirteen entry points. Three are launches: `hipLaunchKernel`,
+It hooks fifteen entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
@@ -372,6 +372,14 @@ extent, as a copy with one side, so P0-9 decides it too.
 `hipGraphAddHostNode` records a host callback, which gets no verdict and is
 refused by name. `hipGraphAddEmptyNode` records a node that touches no
 memory, so that a graph's node count adds up.
+
+Two entry points can change what an executable graph runs after any verdict
+about it, and neither adds a node, so the census cannot catch them.
+`hipGraphExecUpdate` replaces every node's parameters from another graph:
+an accepted update retracts the verdict, and one the runtime refused leaves
+it standing. `hipGraphExecMemcpyNodeSetParams1D` replaces one copy node's
+extents, and P0-9 decides the new ones, because those are what a run will
+copy.
 
 At instantiate the library also calls `hipGraphGetNodes` for the number of
 nodes a graph really holds. That count is what tells a complete trace from
@@ -524,8 +532,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.32. Ten specs, eleven worked examples, three wait-counter
-families, a host capture through thirteen entry points, and
+Version 0.33. Ten specs, eleven worked examples, three wait-counter
+families, a host capture through fifteen entry points, and
 one hundred and sixty-eight theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared

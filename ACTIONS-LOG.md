@@ -1499,3 +1499,23 @@ never give. Better to leave it precisely described than half proved.
    an extent. An empty node is recorded so the count adds up.
 7. Allowed for a 2D memset's pitch, so its extent is never understated.
 8. Checked that a fault is still a fault whatever the census says.
+
+## 0.33.0 — a verdict that outlived its parameters
+
+1. The node census (0.32.0) answers "did the tool see every node". It does
+   not answer "are the parameters still the ones it saw". Looked for ways
+   those could change without adding a node.
+2. Found two. hipGraphExecUpdate replaces every node's parameters from
+   another graph. hipGraphExecMemcpyNodeSetParams1D replaces one copy
+   node's extents. Neither adds a node, so the census counts still add up.
+3. Interposed both. An accepted update retracts the verdict, naming the
+   exec and the graph the parameters came from.
+4. Did not over-refuse. An update the runtime rejects leaves the old
+   parameters in place, so the old verdict stands; that is a note, not a
+   refusal.
+5. Gave replaced extents a real verdict rather than only a warning. They
+   are recorded against the exec and decided by P0-9, because those are
+   the extents a run will copy.
+6. Checked it on a replacement that is out of bounds: 2048 bytes from
+   offset 1024 of a 2048-byte buffer. It reads FAIL, and the fault names
+   the replacement entry point rather than the original node.

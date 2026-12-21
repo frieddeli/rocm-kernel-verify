@@ -299,8 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes thirteen entry points",
-          len(hooks) == 13,
+    check("the library interposes fifteen entry points",
+          len(hooks) == 15,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -1407,6 +1407,73 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_a_verdict_is_retracted_when_the_parameters_change() -> None:
+    """A verdict must not outlive the parameters it was about.
+
+    An executable graph's parameters can change after it was instantiated,
+    and two entry points do it without adding a single node. The node
+    census cannot catch either, because the counts still add up.
+
+      hipGraphExecUpdate                   replaces every node's
+                                           parameters, from another graph
+      hipGraphExecMemcpyNodeSetParams1D    replaces one copy node's extents
+
+    Without these hooks a verified exec could be handed a different graph's
+    parameters and run them under the old verdict. A verdict nobody
+    retracted is worse than no verdict.
+
+    An update the runtime refuses changes nothing, so the old verdict
+    stands; that case is reported as a note, not a refusal.
+    """
+    lib = (ROOT / "host/rkv_capture.cpp").read_text()
+    for hook in ("hipGraphExecUpdate", "hipGraphExecMemcpyNodeSetParams1D"):
+        check(f"the library interposes {hook}", f'"{hook}"' in lib, "")
+    check("only a successful update counts as taken",
+          "hipGraphExecUpdateSuccess" in lib, "")
+    check("and a replacement is recorded against the exec",
+          "recordCopyOn(" in lib and '"exec"' in lib, "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the retraction verdicts were skipped, no Lean build",
+              True, "")
+        return
+
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_exec_update.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("an update that took retracts the verdict",
+          "UNDECIDED" in out.stdout and "PASS" not in out.stdout,
+          out.stdout[-260:])
+    check("and names the exec and the graph it came from",
+          "555" in out.stdout and "888" in out.stdout, out.stdout[-260:])
+
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_exec_update_refused.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("an update the runtime refused leaves the verdict standing",
+          "PASS" in out.stdout, out.stdout[-260:])
+    check("and says so rather than staying silent",
+          "was refused by the runtime" in out.stdout, out.stdout[-260:])
+
+    # The one that matters: extents replaced after the graph was built, and
+    # the new ones are out of bounds. Before this hook the tool decided the
+    # original and never saw the replacement.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_exec_replaced.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("replaced extents out of bounds are a fault",
+          "FAIL" in out.stdout, out.stdout[-260:])
+    check("and the fault names the replacement, not the original",
+          "hipGraphExecMemcpyNodeSetParams1D" in out.stdout,
+          out.stdout[-260:])
+    check("and gives the offending extents",
+          "2048 bytes" in out.stdout and "offset 1024 of 2048" in out.stdout,
+          out.stdout[-260:])
 
 
 def test_a_graph_knows_what_it_did_not_see() -> None:
@@ -3889,6 +3956,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_verdict_is_retracted_when_the_parameters_change()
     test_a_graph_knows_what_it_did_not_see()
     test_the_other_expcnt_hazard_is_decided()
     test_a_real_gds_kernel_gets_a_verdict()

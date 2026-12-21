@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.33.0 — 2026-12-21
+
+### Fixed
+**A verdict must not outlive the parameters it was about.**
+
+An executable graph's parameters can change after it was instantiated, and
+two entry points do it without adding a single node. The node census added
+in 0.32.0 cannot catch either, because the counts still add up.
+
+| Entry point | What it now records |
+|---|---|
+| `hipGraphExecUpdate` | That the exec's parameters were replaced wholesale, from which graph, and whether the runtime accepted it. An accepted update retracts the verdict. One the runtime refused leaves the old parameters in place and the old verdict standing, reported as a note rather than a refusal. |
+| `hipGraphExecMemcpyNodeSetParams1D` | One copy node's new extents, against the exec. P0-9 decides these, because these are what a run will copy. |
+
+Before this, a verified exec could be handed a different graph's parameters
+and run them under the old verdict, and a copy node's extents could be
+replaced with out-of-bounds ones that nothing looked at.
+
+Fifteen entry points, up from thirteen.
+
 ## 0.32.0 — 2026-12-21
 
 ### Fixed

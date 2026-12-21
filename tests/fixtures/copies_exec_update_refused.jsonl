@@ -1,0 +1,4 @@
+{"record": "copy", "entry": "hipGraphAddMemcpyNode1D", "bytes": 1024, "kind": 3, "graph": 777, "node": 901, "dst": {"base": 4096, "size": 2048, "off": 0}, "src": {"base": 8192, "size": 1024, "off": 0}}
+{"record": "census", "entry": "hipGraphInstantiate", "graph": 777, "nodes": 1}
+{"record": "graph", "entry": "hipGraphInstantiate", "exec": 555, "graph": 777}
+{"record": "update", "entry": "hipGraphExecUpdate", "exec": 555, "graph": 888, "result": 2, "took": false}

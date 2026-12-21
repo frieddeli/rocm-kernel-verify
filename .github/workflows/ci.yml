@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A verdict must be retracted when the parameters change
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_a_verdict_is_retracted_when_the_parameters_change
+
       - name: A graph must know what it did not see
         run: |
           set -e

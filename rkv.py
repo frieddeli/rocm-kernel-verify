@@ -265,7 +265,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.32.0"
+VERSION = "0.33.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1264,6 +1264,40 @@ def cmd_copies(args: argparse.Namespace) -> int:
               "a verdict")
         print("  from this tool at all. That is a fact about the node, not "
               "the trace.")
+
+    # An executable graph whose parameters were replaced wholesale. Every
+    # verdict about that exec was about the graph it was instantiated from,
+    # and it now runs another graph's parameters. A verdict nobody
+    # retracted is worse than no verdict.
+    took = [r for r in records
+            if r.get("record") == "update" and r.get("took")]
+    for r in took:
+        incomplete = True
+        print(f"{UNDECIDED}: executable graph {r.get('exec', '?')}: its "
+              f"parameters were replaced from graph {r.get('graph', '?')}")
+        print("  Any verdict here is about the graph this exec was "
+              "instantiated from,")
+        print("  and the exec no longer runs that graph's parameters. "
+              "Verify the")
+        print("  graph it was updated from, or capture again after the "
+              "update.")
+    for r in records:
+        if r.get("record") == "update" and not r.get("took"):
+            print(f"note     : an update of executable graph "
+                  f"{r.get('exec', '?')} was refused by the runtime "
+                  f"(result {r.get('result', '?')}), so its parameters "
+                  f"still stand")
+
+    # A copy recorded against an exec rather than a graph is a replacement
+    # of one node's extents, after the graph was built. It gets a verdict
+    # like any other, and it belongs to no graph's node census.
+    repl = [r for r in records
+            if r.get("record") == "copy" and "exec" in r
+            and "graph" not in r]
+    if repl:
+        print(f"note     : {len(repl)} copy node(s) had their extents "
+              f"replaced in an executable graph; these are the extents a "
+              f"run will use")
 
     copies = [r for r in records if r.get("record") == "copy"]
     if not copies:

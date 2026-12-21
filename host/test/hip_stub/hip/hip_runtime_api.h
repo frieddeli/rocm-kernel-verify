@@ -72,6 +72,19 @@ typedef enum hipMemcpyKind {
  */
 /* A host callback node. The callback is arbitrary host code, so nothing
    here says what it reads or writes. */
+/* What hipGraphExecUpdate reports. Only "success" means the exec took the
+   source graph's parameters. */
+typedef enum hipGraphExecUpdateResult {
+  hipGraphExecUpdateSuccess = 0,
+  hipGraphExecUpdateError = 1,
+  hipGraphExecUpdateErrorTopologyChanged = 2,
+  hipGraphExecUpdateErrorNodeTypeChanged = 3,
+  hipGraphExecUpdateErrorFunctionChanged = 4,
+  hipGraphExecUpdateErrorParametersChanged = 5,
+  hipGraphExecUpdateErrorNotSupported = 6,
+  hipGraphExecUpdateErrorUnsupportedFunctionChange = 7
+} hipGraphExecUpdateResult;
+
 typedef struct hipHostNodeParams {
   void (*fn)(void *userData);
   void *userData;

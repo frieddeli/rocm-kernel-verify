@@ -1076,6 +1076,25 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+### A verdict must not outlive the parameters it was about
+
+An executable graph's parameters can change after it was instantiated, and
+two entry points do it without adding a single node. The node census cannot
+catch either, because the counts still add up.
+
+`hipGraphExecUpdate` replaces every node's parameters, from another graph.
+Any verdict about that exec was about the graph it was instantiated from,
+so an accepted update retracts it. An update the runtime refused leaves the
+old parameters in place and the old verdict standing; that is reported as a
+note rather than a refusal, because nothing changed.
+
+`hipGraphExecMemcpyNodeSetParams1D` replaces one copy node's extents. P0-9
+decides the new ones, recorded against the exec, because those are what a
+run will copy. Before this hook the tool decided the original extents and
+never saw the replacement.
+
+**A verdict nobody retracted is worse than no verdict.**
+
 ## P0-10: no register is overwritten while an export or GDS operation still has to read it
 
 This is the hazard `expcnt` guards, and it is **not** the one P0-5 asks
