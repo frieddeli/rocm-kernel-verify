@@ -265,7 +265,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.31.0"
+VERSION = "0.32.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1194,12 +1194,94 @@ def cmd_copies(args: argparse.Namespace) -> int:
                 print(f"{ERROR}: trace line {n} is not JSON: {e}")
                 return 1
 
+    # Before any verdict: does this trace hold the whole graph?
+    #
+    # A graph node this library does not interpose is worse than one it
+    # refuses, because a refusal is visible and a gap is not. So the
+    # library asks the runtime how many nodes each graph really holds, and
+    # the count is compared against what was recorded. A graph of five
+    # nodes with two recorded must not read like a graph of two.
+    census: dict[object, object] = {}
+    for r in records:
+        if r.get("record") == "census" and "graph" in r:
+            census[r["graph"]] = r.get("nodes") if "nodes" in r else None
+    seen: dict[object, int] = {}
+    hosts: dict[object, list] = {}
+    for r in records:
+        if r.get("record") in ("copy", "launch", "opaque") and "graph" in r:
+            seen[r["graph"]] = seen.get(r["graph"], 0) + 1
+        if r.get("record") == "opaque" and r.get("kind") == "host":
+            hosts.setdefault(r.get("graph"), []).append(r)
+
+    incomplete = False
+    # A trace with no census at all cannot show a complete graph either. It
+    # is reported differently, because the cause is the capture library's
+    # age rather than a node kind it skipped.
+    for g in sorted({k for k in seen if k not in census},
+                    key=lambda k: str(k)):
+        incomplete = True
+        print(f"{UNDECIDED}: graph {g}: this trace holds no node census")
+        print(f"  {seen[g]} node(s) were recorded, and there is no count to "
+              f"compare them")
+        print("  against, so a node kind that went unseen would leave no "
+              "trace of")
+        print("  itself. Capture again with a library that records one.")
+    for g, n in sorted(census.items(), key=lambda kv: str(kv[0])):
+        got = seen.get(g, 0)
+        if n is None:
+            incomplete = True
+            print(f"{UNDECIDED}: graph {g}: the runtime would not count "
+                  f"its nodes")
+            print("  Without a count there is no way to tell a complete "
+                  "trace from")
+            print("  one that missed a node kind this library does not "
+                  "interpose.")
+        elif got < n:
+            incomplete = True
+            print(f"{UNDECIDED}: graph {g}: it holds {n} node(s) and this "
+                  f"trace saw {got}")
+            print(f"  The {n - got} this library did not interpose could "
+                  f"be any node kind,")
+            print("  and a node nothing saw is not a node nothing wrote. "
+                  "Hook the")
+            print("  remaining kinds, or accept that this graph has no "
+                  "verdict.")
+
+    # A host callback node runs arbitrary host code. No spec here can read
+    # it: there are no instructions to read, and the callback is a function
+    # pointer into the program. It is named rather than passed over.
+    for g, rs in sorted(hosts.items(), key=lambda kv: str(kv[0])):
+        incomplete = True
+        print(f"{UNDECIDED}: graph {g}: it holds {len(rs)} host callback "
+              f"node(s)")
+        for r in rs:
+            fn = r.get("fn")
+            print(f"  - node {r.get('node', '?')}"
+                  + (f", callback at {fn}" if fn is not None else ""))
+        print("  A host callback runs arbitrary host code. There are no "
+              "instructions")
+        print("  to read and no buffer extents to bound, so it cannot have "
+              "a verdict")
+        print("  from this tool at all. That is a fact about the node, not "
+              "the trace.")
+
     copies = [r for r in records if r.get("record") == "copy"]
     if not copies:
+        if incomplete:
+            return 0
         print(f"{UNDECIDED}: the trace holds no memory-copy node")
-        print("  P0-9 asks about copy nodes, and this graph has none. A "
-              "graph of")
-        print("  kernel nodes alone is answered by the other specs.")
+        print("  P0-9 asks about copy nodes, and this trace holds none.")
+        if census:
+            print("  Every node each graph holds was seen, so the rest are "
+                  "kernel")
+            print("  nodes and nodes that touch no memory; the other specs "
+                  "answer those.")
+        else:
+            print("  The trace also holds no node census, so there is no "
+                  "way to tell")
+            print("  whether a node kind went unseen. Capture with a "
+                  "library new")
+            print("  enough to record one.")
         return 0
 
     # A pointer the runtime would not answer for is refused, never guessed
@@ -1265,6 +1347,18 @@ def cmd_copies(args: argparse.Namespace) -> int:
         return 1
     tail = line.strip()[len("RKV p0_9 "):]
     if tail == "ok":
+        # "Every copy node" means every one in the graph, not every one the
+        # trace happened to hold. A graph with a node nothing saw cannot
+        # earn that word, so it gets the narrower claim instead.
+        if incomplete:
+            print(f"{UNDECIDED}: P0-9 over the copy nodes this trace holds, "
+                  f"but not over the graph")
+            print(f"  {len(nodes)} copy node(s) decided and in bounds, "
+                  f"{len(refused)} refused.")
+            print("  A node this trace did not see is reported above. The "
+                  "copies here")
+            print("  are sound; the graph as a whole is not decided.")
+            return 0
         print(f"{PASS}: P0-9 every memory-copy node stays inside its "
               f"buffers")
         print(f"  {len(nodes)} copy node(s) decided, "

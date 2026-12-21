@@ -1047,6 +1047,35 @@ no AMD counterpart at all. P0-4 is new.
 | P1-1 TMEM reuse | none | there is no TMEM |
 | P1-3 async-proxy fences | none | there is no async proxy |
 
+### A graph's verdict must cover the graph
+
+A HIP graph can hold node kinds this library did not interpose. Before
+version 0.32 a host callback, a memset node or an empty node left no trace
+of itself, so a graph of five nodes with two recorded read exactly like a
+graph of two. "Every memory-copy node stays inside its buffers" was then a
+claim about the trace wearing the words of a claim about the graph.
+
+**A node this tool never saw is not a node nothing wrote.**
+
+Two changes close it.
+
+The library asks the runtime how many nodes each graph holds, at
+instantiate, when the graph is complete. The count is compared against what
+was recorded, and a graph with fewer recorded nodes than it holds gets no
+verdict -- it says how many went unseen. A trace with no count at all is
+treated the same way, because its completeness is equally unknown.
+
+And three more kinds are interposed:
+
+| Kind | What it gets |
+|---|---|
+| `hipGraphAddHostNode` | Refused by name. Arbitrary host code has no instructions to read and no extents to bound, so it cannot have a verdict from this tool at all. The node and its callback address are reported. |
+| `hipGraphAddMemsetNode` | A verdict. It has an extent, so it is recorded as a copy with one side and P0-9 decides it. A 2D memset's extent allows for its pitch, so the bytes it touches are never understated. |
+| `hipGraphAddEmptyNode` | Recorded. It touches no memory, and it makes the count add up. |
+
+A fault is still a fault whatever the census says: a copy out of bounds
+fails whether or not the rest of the graph was seen.
+
 ## P0-10: no register is overwritten while an export or GDS operation still has to read it
 
 This is the hazard `expcnt` guards, and it is **not** the one P0-5 asks

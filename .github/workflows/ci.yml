@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A graph must know what it did not see
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_a_graph_knows_what_it_did_not_see
+
       - name: The other expcnt hazard must be decided
         run: |
           set -e

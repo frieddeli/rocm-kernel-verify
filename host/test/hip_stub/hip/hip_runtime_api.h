@@ -70,6 +70,24 @@ typedef enum hipMemcpyKind {
  * reads this struct through a pointer the application owns, so the order
  * has to agree exactly or every field would be read from the wrong place.
  */
+/* A host callback node. The callback is arbitrary host code, so nothing
+   here says what it reads or writes. */
+typedef struct hipHostNodeParams {
+  void (*fn)(void *userData);
+  void *userData;
+} hipHostNodeParams;
+
+/* A memset node. Unlike a host callback this has an extent, so it can be
+   checked against its buffer. */
+typedef struct hipMemsetParams {
+  void *dst;
+  unsigned int elementSize;
+  size_t height;
+  size_t pitch;
+  unsigned int value;
+  size_t width;
+} hipMemsetParams;
+
 typedef struct hipKernelNodeParams {
   dim3 blockDim;
   void **extra;

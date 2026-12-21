@@ -1477,3 +1477,25 @@ never give. Better to leave it precisely described than half proved.
    and so never inserted the wait.
 8. The third case is what the roadmap said this needed: assembly where the
    compiler got it wrong. It was already in the file.
+
+## 0.32.0 — the node nothing saw
+
+1. Went to answer the roadmap's host-callback entry. The answer is short:
+   a callback is arbitrary host code, with no instructions to read and no
+   extents to bound, so it cannot have a verdict.
+2. Checked what the tool actually did with one, rather than stopping at
+   the answer. It did nothing: the library never interposed
+   hipGraphAddHostNode, so the node left no trace of itself.
+3. That is worse than a missing verdict. A graph of five nodes with two
+   recorded read exactly like a graph of two, and P0-9 said "every
+   memory-copy node" over a graph it had only partly seen.
+4. Fixed the claim before adding features. The library asks the runtime
+   how many nodes a graph holds, and a graph with fewer recorded nodes
+   than it holds now gets no verdict.
+5. Treated a trace with no count the same way. Its completeness is just as
+   unknown, and an older capture must not read as a complete one.
+6. Interposed the three missing kinds. A host callback is refused by name,
+   with its callback address. A memset gets a real verdict, because it has
+   an extent. An empty node is recorded so the count adds up.
+7. Allowed for a 2D memset's pitch, so its extent is never understated.
+8. Checked that a fault is still a fault whatever the census says.

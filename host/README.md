@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Ten entry points
+## Thirteen entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,12 +145,26 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes ten entry points. Six carry kernel parameters:
+It interposes thirteen entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
 to the parameters it uses: `hipGraphInstantiate`,
 `hipGraphInstantiateWithFlags` and `hipGraphLaunch`.
+
+Three more are graph nodes that are not kernels:
+
+| Entry point | What it records |
+|---|---|
+| `hipGraphAddHostNode` | The node and its callback address. A host callback runs arbitrary host code, so it is refused by name rather than passed over. |
+| `hipGraphAddMemsetNode` | The destination's extent, as a copy with one side, so P0-9 decides it. A 2D memset's extent allows for its pitch. |
+| `hipGraphAddEmptyNode` | The node. It touches no memory, and it makes the node census add up. |
+
+At instantiate the library also calls `hipGraphGetNodes` to learn how many
+nodes a graph really holds. That count is what tells a complete trace from
+one that missed a node kind. It is a call, not an interposition, so it is
+not one of the thirteen.
+
 
 The tenth is not a kernel at all. `hipGraphAddMemcpyNode1D` records a
 memory-copy node: the byte count, the direction, and each pointer's base,

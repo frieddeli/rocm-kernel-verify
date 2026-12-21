@@ -490,6 +490,58 @@ void recordCopy(const char *entry, const void *graph, const void *node,
 // A record that names handles and nothing else. Instantiating a graph and
 // running one launch no kernels by themselves; they say which parameters a
 // run will use, and that is what makes a per-run answer possible.
+// A node kind that has no verdict, recorded so that it is at least seen.
+// A graph node this library does not interpose is worse than one it
+// refuses: a refusal is visible and a gap is not.
+void recordOpaque(const char *entry, const char *kind, const void *graph,
+                  const void *node, const void *fn) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"opaque\",\"entry\":");
+    emitJsonString(f, entry);
+    fprintf(f, ",\"kind\":");
+    emitJsonString(f, kind);
+    recordHandle(f, "graph", graph);
+    recordHandle(f, "node", node);
+    if (fn) recordHandle(f, "fn", fn);
+    fprintf(f, "}\n");
+    fflush(f);
+  }
+  g_inside.store(false);
+}
+
+// How many nodes the runtime says a graph holds. Compared against how many
+// this library recorded, it says whether the trace is complete. Without it
+// a graph of five nodes with two recorded looks exactly like a graph of
+// two.
+void recordCensus(const char *entry, const void *graph, size_t nodes,
+                  bool known) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"census\",\"entry\":");
+    emitJsonString(f, entry);
+    recordHandle(f, "graph", graph);
+    if (known)
+      fprintf(f, ",\"nodes\":%zu", nodes);
+    else
+      fprintf(f, ",\"refused\":\"the runtime would not count the "
+                 "graph's nodes\"");
+    fprintf(f, "}\n");
+    fflush(f);
+  }
+  g_inside.store(false);
+}
+
 void recordLink(const char *entry, const void *exec, const void *graph) {
   bool expected = false;
   if (g_closed.load() ||
@@ -733,6 +785,105 @@ hipError_t hipGraphAddMemcpyNode1D(hipGraphNode_t *pGraphNode,
   return rc;
 }
 
+typedef hipError_t (*AddHostNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                    const hipGraphNode_t *, size_t,
+                                    const hipHostNodeParams *);
+
+// A host callback node. It runs arbitrary host code, so no spec here can
+// say what it reads or writes: there are no instructions to read, and the
+// callback is a function pointer into the program. It is recorded so that
+// a graph holding one is refused by name rather than passed over.
+hipError_t hipGraphAddHostNode(hipGraphNode_t *pGraphNode, hipGraph_t graph,
+                               const hipGraphNode_t *pDependencies,
+                               size_t numDependencies,
+                               const hipHostNodeParams *pNodeParams) {
+  mark("hipGraphAddHostNode: entered");
+  static AddHostNodeFn fn = real<AddHostNodeFn>("hipGraphAddHostNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, pNodeParams);
+  const void *node = (rc == hipSuccess && pGraphNode)
+                         ? (const void *)*pGraphNode : nullptr;
+  recordOpaque("hipGraphAddHostNode", "host", graph, node,
+               pNodeParams ? (const void *)pNodeParams->fn : nullptr);
+  return rc;
+}
+
+typedef hipError_t (*AddMemsetNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                      const hipGraphNode_t *, size_t,
+                                      const hipMemsetParams *);
+
+// A memset node. Unlike a host callback this has an extent, so it is
+// recorded as a copy with one side: the destination it writes. P0-9 then
+// decides it the same way.
+hipError_t hipGraphAddMemsetNode(hipGraphNode_t *pGraphNode,
+                                 hipGraph_t graph,
+                                 const hipGraphNode_t *pDependencies,
+                                 size_t numDependencies,
+                                 const hipMemsetParams *pNodeParams) {
+  mark("hipGraphAddMemsetNode: entered");
+  static AddMemsetNodeFn fn = real<AddMemsetNodeFn>("hipGraphAddMemsetNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, pNodeParams);
+  bool expected = false;
+  if (!g_closed.load() && pNodeParams &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const void *node = (rc == hipSuccess && pGraphNode)
+                           ? (const void *)*pGraphNode : nullptr;
+    // A 2D memset writes `height` rows of `width` elements. The bytes it
+    // touches run to the last row's end, which a pitch makes larger than
+    // the product; the pitch is used when the runtime gave one, so the
+    // extent is never understated.
+    const size_t rows = pNodeParams->height ? pNodeParams->height : 1;
+    const size_t row = (size_t)pNodeParams->elementSize * pNodeParams->width;
+    const size_t stride = (rows > 1 && pNodeParams->pitch > row)
+                              ? pNodeParams->pitch : row;
+    const size_t bytes = (rows > 1) ? (stride * (rows - 1) + row) : row;
+    recordCopy("hipGraphAddMemsetNode", graph, node, pNodeParams->dst,
+               pNodeParams->dst, bytes, 0);
+    g_inside.store(false);
+  }
+  return rc;
+}
+
+typedef hipError_t (*AddEmptyNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                     const hipGraphNode_t *, size_t);
+
+// An empty node carries a dependency and nothing else. It touches no
+// memory, so it needs no verdict; it is recorded so the node census adds
+// up.
+hipError_t hipGraphAddEmptyNode(hipGraphNode_t *pGraphNode, hipGraph_t graph,
+                                const hipGraphNode_t *pDependencies,
+                                size_t numDependencies) {
+  mark("hipGraphAddEmptyNode: entered");
+  static AddEmptyNodeFn fn = real<AddEmptyNodeFn>("hipGraphAddEmptyNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies);
+  const void *node = (rc == hipSuccess && pGraphNode)
+                         ? (const void *)*pGraphNode : nullptr;
+  recordOpaque("hipGraphAddEmptyNode", "empty", graph, node, nullptr);
+  return rc;
+}
+
+typedef hipError_t (*GraphGetNodesFn)(hipGraph_t, hipGraphNode_t *,
+                                      size_t *);
+
+// Ask the runtime how many nodes a graph really holds. Compared against
+// what was recorded, this is what turns "the trace saw two nodes" into
+// "the graph has two nodes".
+static void censusOf(const char *entry, hipGraph_t graph) {
+  static GraphGetNodesFn fn = real<GraphGetNodesFn>("hipGraphGetNodes");
+  size_t n = 0;
+  bool known = false;
+  if (fn) {
+    // Passing a null array asks for the count alone.
+    known = (fn(graph, nullptr, &n) == hipSuccess);
+  }
+  recordCensus(entry, graph, n, known);
+}
+
 hipError_t hipGraphExecKernelNodeSetParams(
     hipGraphExec_t hGraphExec, hipGraphNode_t node,
     const hipKernelNodeParams *pNodeParams) {
@@ -758,6 +909,7 @@ hipError_t hipGraphInstantiate(hipGraphExec_t *pGraphExec, hipGraph_t graph,
       fn(pGraphExec, graph, pErrorNode, pLogBuffer, bufferSize);
   if (rc == hipSuccess && pGraphExec)
     recordLink("hipGraphInstantiate", (const void *)*pGraphExec, graph);
+    censusOf("hipGraphInstantiate", graph);
   return rc;
 }
 
@@ -772,6 +924,7 @@ hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t *pGraphExec,
   if (rc == hipSuccess && pGraphExec)
     recordLink("hipGraphInstantiateWithFlags", (const void *)*pGraphExec,
                graph);
+    censusOf("hipGraphInstantiateWithFlags", graph);
   return rc;
 }
 

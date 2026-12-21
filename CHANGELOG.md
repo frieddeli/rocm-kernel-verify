@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.32.0 — 2026-12-21
+
+### Fixed
+**A graph's verdict covers the graph now, not just the trace.** This closes
+a real hole.
+
+A HIP graph can hold node kinds the capture library did not interpose at
+all. A host callback, a memset node and an empty node left no trace of
+themselves, so a graph of five nodes with two recorded read exactly like a
+graph of two. "Every memory-copy node stays inside its buffers" was a claim
+about the trace wearing the words of a claim about the graph.
+
+A node this tool never saw is not a node nothing wrote.
+
+At instantiate the library now calls `hipGraphGetNodes` for the number of
+nodes a graph really holds, and that count is compared against what was
+recorded. A graph with fewer recorded nodes than it holds gets no verdict,
+and it says how many went unseen. A trace with no count at all is treated
+the same way, because its completeness is equally unknown.
+
+A fault is still a fault whatever the census says.
+
+### Added
+Three more entry points, thirteen in all:
+
+| Entry point | What it gets |
+|---|---|
+| `hipGraphAddHostNode` | Refused by name, with its node and callback address. Arbitrary host code has no instructions to read and no extents to bound, so it cannot have a verdict from this tool at all. |
+| `hipGraphAddMemsetNode` | A verdict. It has an extent, so it is recorded as a copy with one side and P0-9 decides it. A 2D memset's extent allows for its pitch, so the bytes it touches are never understated. |
+| `hipGraphAddEmptyNode` | Recorded. It touches no memory, and it makes the count add up. |
+
+This also answers the roadmap's host-callback entry. The verdict is that
+such a node cannot have one, and the useful part was never the verdict: it
+was noticing that the node had been invisible.
+
 ## 0.31.0 — 2026-12-21
 
 ### Added

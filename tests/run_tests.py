@@ -299,7 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes ten entry points", len(hooks) == 10,
+    check("the library interposes thirteen entry points",
+          len(hooks) == 13,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -308,7 +309,9 @@ def test_docs() -> None:
         check(f"README.md names {hook}", hook in main_doc, hook)
     # The word, not the digit: both files write the count out.
     words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven",
-             8: "eight", 9: "nine", 10: "ten"}
+             8: "eight", 9: "nine", 10: "ten", 11: "eleven",
+             12: "twelve", 13: "thirteen", 14: "fourteen",
+             15: "fifteen", 16: "sixteen"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
         said = re.findall(r"(\w+) entry points", text)
@@ -1404,6 +1407,87 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_a_graph_knows_what_it_did_not_see() -> None:
+    """A graph's verdict must cover the graph, not just the trace.
+
+    This closes a real hole. A HIP graph can hold node kinds this library
+    did not interpose at all -- a host callback, a memset, an empty node --
+    and before this they left no trace of themselves. A graph of five nodes
+    with two recorded read exactly like a graph of two, and "every
+    memory-copy node stays inside its buffers" was a claim about the trace
+    wearing the words of a claim about the graph.
+
+    A node this tool never saw is not a node nothing wrote.
+
+    So the library now asks the runtime how many nodes each graph holds,
+    and the count is compared against what was recorded. Three kinds are
+    interposed as well: a host callback (refused by name, because arbitrary
+    host code has no instructions to read), a memset (recorded as a copy
+    with one side, so P0-9 decides it), and an empty node (it touches no
+    memory, and it makes the count add up).
+    """
+    lib = (ROOT / "host/rkv_capture.cpp").read_text()
+    for hook in ("hipGraphAddHostNode", "hipGraphAddMemsetNode",
+                 "hipGraphAddEmptyNode", "hipGraphGetNodes"):
+        check(f"the library interposes {hook}", f'"{hook}"' in lib, "")
+    check("the census asks the runtime for a count",
+          "censusOf" in lib and "passing a null array" in lib.lower(), "")
+    check("and a memset's extent allows for its pitch",
+          "pitch > row" in lib, "")
+    check("a host node records its callback",
+          'recordOpaque("hipGraphAddHostNode", "host"' in lib, "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the graph census verdicts were skipped, no Lean build",
+              True, "")
+        return
+
+    for name, want, why in (
+            ("copies_census_ok", "PASS",
+             "every node the graph holds was seen"),
+            ("copies_census_gap", "UNDECIDED",
+             "the graph holds three nodes and the trace saw one"),
+            ("copies_host_node", "UNDECIDED",
+             "a host callback has no verdict to give"),
+            ("copies_no_census", "UNDECIDED",
+             "there is no count to compare the nodes against")):
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "copies",
+             "--trace", f"tests/fixtures/{name}.jsonl"],
+            cwd=ROOT, capture_output=True, text=True)
+        check(f"{name} reads as {want}, because {why}",
+              want in out.stdout, out.stdout[-260:])
+        if want == "UNDECIDED":
+            check(f"{name} does not also claim a pass",
+                  "PASS" not in out.stdout, out.stdout[-200:])
+
+    # The gap must say how many nodes went unseen, or a reader cannot act
+    # on it.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_census_gap.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("the gap names the counts",
+          "holds 3 node(s)" in out.stdout and "saw 1" in out.stdout,
+          out.stdout[-260:])
+    # And the host node must be named, not merely counted.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_host_node.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("the host node is named", "node 902" in out.stdout,
+          out.stdout[-260:])
+    check("with its callback", "55555" in out.stdout, out.stdout[-260:])
+
+    # A fault is still a fault whatever the census says.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_bug.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("and a copy out of bounds is still a fault",
+          "FAIL" in out.stdout, out.stdout[-200:])
 
 
 def test_the_other_expcnt_hazard_is_decided() -> None:
@@ -3805,6 +3889,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_graph_knows_what_it_did_not_see()
     test_the_other_expcnt_hazard_is_decided()
     test_a_real_gds_kernel_gets_a_verdict()
     test_a_compiled_float_broadcast_is_not_a_fault()

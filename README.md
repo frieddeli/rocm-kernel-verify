@@ -355,7 +355,7 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks ten entry points. Three are launches: `hipLaunchKernel`,
+It hooks thirteen entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
@@ -364,10 +364,20 @@ divides. Three are graph nodes: `hipGraphAddKernelNode`,
 is where a graph's grid and arguments are actually set. Three more launch
 nothing and are hooked only for their handles: `hipGraphInstantiate`,
 `hipGraphInstantiateWithFlags` and `hipGraphLaunch`, which between them say
-which run used which parameters. The tenth launches nothing either and is
-not a kernel at all: `hipGraphAddMemcpyNode1D` records a memory-copy node,
-with each pointer's extent resolved through the runtime, which is what
-P0-9 decides.
+which run used which parameters. The last four launch nothing either and
+are not kernels at all. `hipGraphAddMemcpyNode1D` records a memory-copy
+node, with each pointer's extent resolved through the runtime, which is
+what P0-9 decides. `hipGraphAddMemsetNode` records the destination's
+extent, as a copy with one side, so P0-9 decides it too.
+`hipGraphAddHostNode` records a host callback, which gets no verdict and is
+refused by name. `hipGraphAddEmptyNode` records a node that touches no
+memory, so that a graph's node count adds up.
+
+At instantiate the library also calls `hipGraphGetNodes` for the number of
+nodes a graph really holds. That count is what tells a complete trace from
+one that missed a node kind, and a graph with fewer recorded nodes than it
+holds gets no verdict.
+
 Buffer sizes come from the
 runtime, through `hipPointerGetAttribute`, so a kernel handed `buf + offset`
 is credited with the room left from the pointer on and not the whole
@@ -514,8 +524,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.31. Ten specs, eleven worked examples, three wait-counter
-families, a host capture through ten entry points, and
+Version 0.32. Ten specs, eleven worked examples, three wait-counter
+families, a host capture through thirteen entry points, and
 one hundred and sixty-eight theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
@@ -983,53 +993,36 @@ gfx11 form that writes two. That is the spec working.
 
 Nine theorems, all hand-written, 168 in all. See `docs/specs.md`.
 
+**A graph's verdict covers the graph now.** The roadmap asked for a verdict
+on a graph's host callback nodes, and the answer is that they cannot have
+one: a callback is arbitrary host code, with no instructions to read and no
+extents to bound. But looking at it turned up something worse than a
+missing verdict.
+
+A HIP graph can hold node kinds the capture library did not interpose at
+all. A host callback, a memset node and an empty node left **no trace of
+themselves**, so a graph of five nodes with two recorded read exactly like
+a graph of two. "Every memory-copy node stays inside its buffers" was a
+claim about the trace wearing the words of a claim about the graph. A node
+this tool never saw is not a node nothing wrote.
+
+The library now asks the runtime how many nodes each graph holds, at
+instantiate, and the count is compared against what was recorded. A graph
+with fewer recorded nodes than it holds gets no verdict, and it says how
+many went unseen. A trace with no count at all is treated the same way.
+
+Three more kinds are interposed. A host callback is refused **by name**,
+with its node and callback address, rather than passed over. A memset node
+gets a real verdict, because it has an extent: it is recorded as a copy
+with one side, and a 2D memset's extent allows for its pitch so the bytes
+it touches are never understated. An empty node is recorded, because it
+touches no memory and it makes the count add up.
+
+A fault is still a fault whatever the census says.
+
 Not done, in order:
 
-1. A verdict on a graph's **host callback** nodes, which cannot have one.
-   A graph's kernel nodes are tied to the runs that use them: a node
-   records its graph, `hipGraphInstantiate` ties an executable graph to the
-   graph it came from, and `hipGraphLaunch` records which executable graph
-   ran, so `rkv.py capture` reports `node of graph 777, run 2 time(s)`, or
-   says plainly that a set of parameters was built and never run.
-
-   **A memory-copy node now gets a verdict of its own.** `P0-9` asks
-   whether a copy stays inside both buffers, and `rkv.py copies` answers
-   it. The capture library resolves each pointer through the runtime, so a
-   node gives an offset and a size per side, and the check is arithmetic
-   with no IR and no interpreter:
-
-   ```
-   rkv.py copies --trace t.jsonl
-   PASS: P0-9 every memory-copy node stays inside its buffers
-     2 copy node(s) decided, 0 refused
-   ```
-
-   Both sides are asked, because a copy that reads past the end of its
-   source is a fault even when the destination is large enough. A
-   zero-byte copy is refused rather than passed: it is not an access, and
-   admitting one would let a trace claim an empty copy was checked.
-   `copiesFit_sound` is what the verdict rests on — not that some node was
-   checked, but that none was missed.
-
-   A **host pointer** has no device extent, so a host-to-device copy reads
-   as `UNDECIDED`. That is a fact about the trace, not about the copy.
-
-   What is left is a **host callback** node, and it is left because it
-   cannot be answered: the node runs arbitrary code on the processor, and
-   nothing in a trace says what it touches. Saying so is the only honest
-   verdict, and a graph holding one gets no verdict for that node.
-
-   The packed `extra` form of the module and node entry points is seen but
-   refused. Two runs of one executable graph with the same parameters get
-   one verdict, which is correct: the kernel and its arguments are the same
-   both times.
-
-   Checked on a real device: on an MI50 under ROCm 7.14 a program that adds
-   a node, instantiates the graph and launches it twice produces a trace
-   that joins to `run 2 time(s)`, with the node's grid and block intact and
-   the kernel writing the same results with and without the library. That
-   trace is kept as a fixture.
-2. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
+1. Targets past gfx12. P0-5 has a worked example on gfx906, gfx1100 and
    gfx1200, and a target's family is decided from its prefix. That prefix
    rule is measured, not assumed: the same fence kernel compiled for twelve
    targets separates into exactly the three families the rule predicts.
