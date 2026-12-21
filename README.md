@@ -355,7 +355,7 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks twenty-one entry points. Three are launches: `hipLaunchKernel`,
+It hooks twenty-three entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
@@ -393,6 +393,15 @@ that a capture began; each launch hook asks the runtime, through
 joins the two. Capture spreads from one stream to another through an
 event, so asking the runtime is exact where our own bookkeeping would be a
 guess. A capture with no end in the trace is refused.
+
+Two more replace an extent in an executable graph after any verdict about
+it. `hipGraphExecMemsetNodeSetParams` replaces a memset node's extent, and
+P0-9 decides the new one. `hipGraphExecMemcpyNodeSetParams` replaces a copy
+node's 3D parameters, decided when the extent is one row of one slice and
+refused otherwise. The exec-side setters that carry no extent need nothing:
+an event setter touches no memory, a host node is refused already so its
+verdict cannot go stale, and a child-graph setter is decided by that
+child's own accounting.
 
 Two entry points can change what an executable graph runs after any verdict
 about it, and neither adds a node, so the census cannot catch them.
@@ -553,8 +562,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.35. Ten specs, eleven worked examples, three wait-counter
-families, a host capture through twenty-one entry points, and
+Version 0.36. Ten specs, eleven worked examples, three wait-counter
+families, a host capture through twenty-three entry points, and
 one hundred and sixty-eight theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.36.0 — 2026-12-21
+
+### Fixed
+Two more entry points that replace an extent after a verdict, closing the
+same hole 0.33.0 closed for 1D copies:
+
+| Entry point | What it now records |
+|---|---|
+| `hipGraphExecMemsetNodeSetParams` | A memset node's new extent, against the exec. P0-9 decides it, with the pitch allowed for. |
+| `hipGraphExecMemcpyNodeSetParams` | A copy node's new 3D parameters. Decided when the extent is one row of one slice, refused otherwise. |
+
+Before this a verified exec could have a memset node's extent replaced with
+one that writes past the buffer, under a verdict nobody retracted. A
+fixture now replaces it with 4096 bytes into a 2048-byte buffer, and it
+reads FAIL.
+
+The exec-side setters that carry no extent need nothing, and the reason is
+written down rather than left implied. An event setter touches no memory. A
+host setter swaps a callback, and a host node is refused already, so its
+verdict cannot go stale. A child-graph setter changes which graph a child
+node holds, and that child's own accounting is what decides it.
+
+Twenty-three entry points, up from twenty-one.
+
 ## 0.35.0 — 2026-12-21
 
 ### Added

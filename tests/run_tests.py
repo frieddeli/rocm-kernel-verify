@@ -299,8 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes twenty-one entry points",
-          len(hooks) == 21,
+    check("the library interposes twenty-three entry points",
+          len(hooks) == 23,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -317,7 +317,9 @@ def test_docs() -> None:
              23: "twenty-three", 24: "twenty-four"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
-        said = re.findall(r"(\w+) entry points", text)
+        # The count may be hyphenated ("twenty-three"), which `\w+` would
+        # cut at the hyphen and read as "three".
+        said = re.findall(r"([\w-]+) entry points", text)
         wrong = [w for w in said if w.lower() in words.values()
                  and w.lower() != word]
         check(f"{rel} says {word} entry points, not another count",
@@ -1410,6 +1412,67 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_every_extent_setter_is_seen() -> None:
+    """Every entry point that can replace an extent must be interposed.
+
+    0.33.0 closed this for `hipGraphExecMemcpyNodeSetParams1D`: a verified
+    exec could have a copy node's extents replaced with out-of-bounds ones
+    under a verdict nobody retracted. Two more entry points do the same
+    thing to other node kinds, and they were the same hole.
+
+      hipGraphExecMemsetNodeSetParams    a memset node's extent
+      hipGraphExecMemcpyNodeSetParams    a copy node's 3D parameters
+
+    The exec-side setters that carry no extent need nothing. An event
+    setter touches no memory. A host setter swaps a callback, and a host
+    node is refused already, so its verdict cannot go stale. A child-graph
+    setter changes which graph a child node holds, and that child's own
+    accounting is what decides it.
+    """
+    lib = (ROOT / "host/rkv_capture.cpp").read_text()
+    for hook in ("hipGraphExecMemsetNodeSetParams",
+                 "hipGraphExecMemcpyNodeSetParams"):
+        check(f"the library interposes {hook}", f'"{hook}"' in lib, "")
+    check("the memset setter allows for a pitch too",
+          lib.count("pitch > row") >= 2, str(lib.count("pitch > row")))
+    check("and the 3D setter is decided only when flat",
+          lib.count("const bool flat =") >= 2,
+          str(lib.count("const bool flat =")))
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the extent-setter verdicts were skipped, no Lean build",
+              True, "")
+        return
+
+    # The one that matters: a memset extent replaced with one that runs off
+    # the end. Before this hook the tool decided the original and never saw
+    # the replacement.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_exec_memset.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("a replaced memset extent out of bounds is a fault",
+          "FAIL" in out.stdout, out.stdout[-260:])
+    check("and the fault names the setter",
+          "hipGraphExecMemsetNodeSetParams" in out.stdout,
+          out.stdout[-260:])
+    check("and gives the extent that would have run",
+          "4096 bytes" in out.stdout and "of 2048" in out.stdout,
+          out.stdout[-260:])
+
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_exec_memcpy3d.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    # "PASS" appears in the refusal's own explanation, so the verdict line
+    # is what to read, not the whole report.
+    verdict = [l for l in out.stdout.splitlines()
+               if l.startswith(("PASS", "FAIL", "UNDECIDED"))]
+    check("a replaced 3D copy that is not flat is refused",
+          verdict and all(l.startswith("UNDECIDED") for l in verdict),
+          str(verdict))
 
 
 def test_every_node_kind_gets_its_own_treatment() -> None:
@@ -4118,6 +4181,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_every_extent_setter_is_seen()
     test_every_node_kind_gets_its_own_treatment()
     test_a_stream_captured_graph_counts_as_a_graph()
     test_a_verdict_is_retracted_when_the_parameters_change()

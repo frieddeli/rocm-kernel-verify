@@ -1560,3 +1560,25 @@ never give. Better to leave it precisely described than half proved.
    up is now decided, and its own copy nodes are decided too.
 6. Made event and empty nodes raise nothing. A report whose refusals are
    mostly noise is one whose refusals stop being read.
+
+## 0.36.0 — the same hole, for the other node kinds
+
+1. 0.33.0 closed a stale-verdict hole for 1D copy extents. Asked which
+   other entry points could replace an extent the same way, rather than
+   treating the one fix as the whole answer.
+2. Two: hipGraphExecMemsetNodeSetParams and
+   hipGraphExecMemcpyNodeSetParams. Both were the same hole.
+3. Decided the replaced memset extent, with the pitch allowed for, exactly
+   as the node-adding form does.
+4. Decided the replaced 3D parameters only when flat, and refused the rest,
+   for the same reason the node-adding form does.
+5. Checked it on a replacement that writes past the buffer: 4096 bytes
+   into a 2048-byte buffer. It reads FAIL, and names the setter.
+6. Wrote down why the other exec-side setters need nothing, rather than
+   leaving it implied: an event setter touches no memory, a host node is
+   refused already, and a child-graph setter is decided by that child's
+   own accounting.
+7. Two of my own checks were wrong, not the code: a count regex cut
+   "twenty-three" at the hyphen, and a refusal test matched the word PASS
+   inside the refusal's own explanation. Fixed both to read the verdict
+   line.

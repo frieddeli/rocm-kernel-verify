@@ -1138,6 +1138,74 @@ hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t *pGraph) {
   return rc;
 }
 
+typedef hipError_t (*ExecMemsetFn)(hipGraphExec_t, hipGraphNode_t,
+                                   const hipMemsetParams *);
+
+// Replace one memset node's extent in an executable graph. P0-9 decided
+// the old one; this is the one that will run. Without this hook a verified
+// exec could write past a buffer under a verdict nobody retracted, exactly
+// as it could for a copy node before 0.33.0.
+hipError_t hipGraphExecMemsetNodeSetParams(
+    hipGraphExec_t hGraphExec, hipGraphNode_t node,
+    const hipMemsetParams *pNodeParams) {
+  mark("hipGraphExecMemsetNodeSetParams: entered");
+  static ExecMemsetFn fn =
+      real<ExecMemsetFn>("hipGraphExecMemsetNodeSetParams");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() && pNodeParams &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const size_t rows = pNodeParams->height ? pNodeParams->height : 1;
+    const size_t row = (size_t)pNodeParams->elementSize * pNodeParams->width;
+    const size_t stride = (rows > 1 && pNodeParams->pitch > row)
+                              ? pNodeParams->pitch : row;
+    const size_t bytes = (rows > 1) ? (stride * (rows - 1) + row) : row;
+    recordCopyOn("hipGraphExecMemsetNodeSetParams", nullptr,
+                 (const void *)hGraphExec, node, pNodeParams->dst,
+                 pNodeParams->dst, bytes, 0);
+    g_inside.store(false);
+  }
+  return fn(hGraphExec, node, pNodeParams);
+}
+
+typedef hipError_t (*ExecMemcpyFn)(hipGraphExec_t, hipGraphNode_t,
+                                   const hipMemcpy3DParms *);
+
+// Replace one copy node's 3D parameters in an executable graph. Decided
+// when the new extent is one row of one slice, refused otherwise, for the
+// same reason the node-adding form is.
+hipError_t hipGraphExecMemcpyNodeSetParams(
+    hipGraphExec_t hGraphExec, hipGraphNode_t node,
+    const hipMemcpy3DParms *pNodeParams) {
+  mark("hipGraphExecMemcpyNodeSetParams: entered");
+  static ExecMemcpyFn fn =
+      real<ExecMemcpyFn>("hipGraphExecMemcpyNodeSetParams");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() && pNodeParams &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const hipExtent e = pNodeParams->extent;
+    const bool flat = (e.height <= 1) && (e.depth <= 1) &&
+                      pNodeParams->srcPos.x == 0 &&
+                      pNodeParams->srcPos.y == 0 &&
+                      pNodeParams->srcPos.z == 0 &&
+                      pNodeParams->dstPos.x == 0 &&
+                      pNodeParams->dstPos.y == 0 &&
+                      pNodeParams->dstPos.z == 0 &&
+                      !pNodeParams->srcArray && !pNodeParams->dstArray;
+    if (flat)
+      recordCopyOn("hipGraphExecMemcpyNodeSetParams", nullptr,
+                   (const void *)hGraphExec, node, pNodeParams->dstPtr.ptr,
+                   pNodeParams->srcPtr.ptr, e.width,
+                   (unsigned)pNodeParams->kind);
+    else
+      recordOpaque("hipGraphExecMemcpyNodeSetParams", "memcpy3d", nullptr,
+                   node, nullptr);
+    g_inside.store(false);
+  }
+  return fn(hGraphExec, node, pNodeParams);
+}
+
 typedef hipError_t (*ExecUpdateFn)(hipGraphExec_t, hipGraph_t,
                                    hipGraphNode_t *,
                                    hipGraphExecUpdateResult *);

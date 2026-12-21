@@ -1076,6 +1076,30 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+### Every entry point that can replace an extent
+
+A verdict about an extent is only as good as the extent still being the one
+that was decided. Four entry points can replace one after the fact:
+
+| Entry point | What it replaces |
+|---|---|
+| `hipGraphExecMemcpyNodeSetParams1D` | A copy node's extents. |
+| `hipGraphExecMemsetNodeSetParams` | A memset node's extent. |
+| `hipGraphExecMemcpyNodeSetParams` | A copy node's 3D parameters. |
+| `hipGraphExecUpdate` | Every node's parameters at once. |
+
+The first three are decided like any other extent, recorded against the
+exec rather than a graph: they belong to no graph's node census, and they
+are what a run will actually copy or write. The fourth retracts the verdict
+outright, because the parameters now come from a graph this trace may never
+have seen.
+
+The exec-side setters that carry no extent need nothing, and the reason is
+worth stating rather than leaving implied. An event setter touches no
+memory. A host setter swaps a callback, and a host node is refused already,
+so its verdict cannot go stale. A child-graph setter changes which graph a
+child node holds, and that child's own accounting is what decides it.
+
 ### Each node kind gets the answer it deserves
 
 | Node kind | What it gets |

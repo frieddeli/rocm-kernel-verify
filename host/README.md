@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Twenty-one entry points
+## Twenty-three entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,7 +145,7 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes twenty-one entry points. Six carry kernel parameters:
+It interposes twenty-three entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
@@ -159,6 +159,20 @@ Three more are graph nodes that are not kernels:
 | `hipGraphAddHostNode` | The node and its callback address. A host callback runs arbitrary host code, so it is refused by name rather than passed over. |
 | `hipGraphAddMemsetNode` | The destination's extent, as a copy with one side, so P0-9 decides it. A 2D memset's extent allows for its pitch. |
 | `hipGraphAddEmptyNode` | The node. It touches no memory, and it makes the node census add up. |
+
+Two more replace an extent in an executable graph, after any verdict about
+it:
+
+| Entry point | What it records |
+|---|---|
+| `hipGraphExecMemsetNodeSetParams` | A memset node's new extent, against the exec. P0-9 decides it, with the pitch allowed for. |
+| `hipGraphExecMemcpyNodeSetParams` | A copy node's new 3D parameters. Decided when the extent is one row of one slice, refused otherwise. |
+
+The exec-side setters that carry no extent need nothing. An event setter
+touches no memory. A host setter swaps a callback, and a host node is
+refused already, so its verdict cannot go stale. A child-graph setter
+changes which graph a child node holds, and that child's own accounting is
+what decides it.
 
 Two more can change what an executable graph runs, after it was built and
 after any verdict about it:

@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: Every extent setter must be seen
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_every_extent_setter_is_seen
+
       - name: Every node kind must get its own treatment
         run: |
           set -e
