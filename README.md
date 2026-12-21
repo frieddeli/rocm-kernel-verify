@@ -572,9 +572,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.41. Twelve specs, thirteen worked examples, three wait-counter
+Version 0.42. Thirteen specs, fourteen worked examples, three wait-counter
 families, forty-seven targets measured, a host capture through twenty-five
-entry points, and one hundred and ninety-three theorems in the Lean kernel.
+entry points, and two hundred and two theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -601,12 +601,13 @@ Each row is one of LKV's specs, and what answers it here.
 | P0-5 mask-elision soundness | **P0-7** | A mask dropped as provably safe is a fault only if an access then leaves its buffer, and P0-7 decides that for every work item of a launch. |
 | P0-6 named barriers convergent | **P0-11** | gfx12 named barriers. Measured: the builtins compile for gfx1200 and gfx1250, and are rejected earlier with `needs target feature`. |
 | P0-7 global waits reached | **P0-5** | `s_waitcnt` coverage, over the three measured counter families. |
-| P1-1 TMEM reuse ordered | **not applicable** | AMD has no tensor memory. The nearest storage is LDS, which P0-4 and P0-6 cover. |
+| P1-1 TMEM reuse ordered | **P0-12** | AMD has no tensor memory, but it has the hazard: a `v_mfma_*` accumulator reused before its wait states pass. A register dependency does not supply them. |
 | P1-2 async store source reuse | **P0-10** | A register overwritten while an export or GDS operation still has to read it. The analogue of reusing an async store's source. |
 | P1-3 async-proxy accesses ordered | **P0-5** | AMD has no proxy. A direct-to-LDS load is ordered against ordinary access by `s_waitcnt`, which is what P0-5 decides. |
 | P2-1 reductions in a fixed order | **P2-1** | The same spec, keyed by the reductions this hardware has. |
 
-And three specs with no LKV counterpart, because the hazards are AMD's own:
+Every row is answered. And three specs here have no LKV counterpart,
+because the hazards are AMD's own:
 
 | Here | What |
 |---|---|
@@ -660,6 +661,41 @@ hardware keeps no phase.
 `s_barrier_join` and `s_barrier_leave` are refused by name: either changes
 which waves the barrier waits for, so the count read from the init is no
 longer the count in force.
+
+### The P1-1 row, and what carried across
+
+LKV's P1-1 is about NVIDIA tensor memory, which AMD does not have. What
+carries across is not the storage but the **hazard**: an accumulator reused
+while an earlier access still has to finish, where completion comes from an
+explicit wait rather than from a register name. LKV states it plainly --
+"a register dependency does not prevent a WAR hazard".
+
+AMD has exactly that in `v_mfma_*`. The instruction writes its accumulator
+over many cycles and the hardware does not interlock every case, so the ISA
+requires wait states before the next read or write of the destination. P0-12
+checks them.
+
+The gaps were measured rather than assumed. One matrix instruction followed
+by an immediate read of its destination, compiled for sixteen shapes on
+gfx90a, gfx942 and gfx950:
+
+| Shape | gfx90a | gfx942 | gfx950 |
+|---|---|---|---|
+| `32x32x8f16` | 19 | 11 | 12 |
+| `16x16x16f16` | 11 | 7 | 8 |
+| `32x32x4f16` | 19 | 19 | 20 |
+| `32x32x1f32` | 19 | 18 | 18 |
+| `4x4x1f32` | 5 | 4 | 4 |
+
+The same shape needs a different gap on each chip, so a single number would
+be wrong on two of the three. A pair that was not measured is refused, and
+so is an accumulator that feeds straight into another matrix instruction:
+the hardware forwards that with a much smaller gap, and that gap was not
+measured either.
+
+`examples/mfma-waitstates` pins the boundary. The passing file is
+unmodified gfx90a output with 19 wait states; the failing one is that file
+with a single state taken away.
 
 [lkv]: https://github.com/facebookresearch/lean_kernel_verify
 

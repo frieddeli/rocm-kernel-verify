@@ -1507,6 +1507,103 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_a_matrix_accumulator_waits() -> None:
+    """P0-12: a matrix destination is not touched before its wait states.
+
+    This is LKV's P1-1 on the hardware that has the hazard. A `v_mfma_*`
+    writes its accumulator over many cycles and the hardware does not
+    interlock every case: the ISA requires wait states before the next read
+    or write of the destination, and a register dependency does not supply
+    them. Same shape as reusing an asynchronous accumulator anywhere else --
+    the dependency is plain to a reader and invisible to the hardware.
+
+    Every gap was measured. One matrix instruction followed by an immediate
+    read of its destination, compiled for sixteen shapes on gfx90a, gfx942
+    and gfx950. The same shape needs a different gap on each chip, so one
+    number would be wrong on two of the three.
+
+    The boundary test is the point: the passing fixture is unmodified
+    compiler output with 19 wait states, and the failing one is that file
+    with a single state taken away.
+    """
+    sys.path.insert(0, str(ROOT))
+    from frontend import mfma as mf
+
+    check("three targets are measured", sorted(mf.NEED) ==
+          ["gfx90a", "gfx942", "gfx950"], str(sorted(mf.NEED)))
+    # The same shape needs a different gap per chip, which is why the table
+    # is keyed by both.
+    check("32x32x8f16 needs 19 on gfx90a",
+          mf.NEED["gfx90a"]["f32_32x32x8f16"] == 19, "")
+    check("and 11 on gfx942",
+          mf.NEED["gfx942"]["f32_32x32x8_f16"] == 11, "")
+    check("and 12 on gfx950",
+          mf.NEED["gfx950"]["f32_32x32x8_f16"] == 12, "")
+    check("so one number would be wrong on two chips of three",
+          len({mf.NEED["gfx90a"]["f32_32x32x8f16"],
+               mf.NEED["gfx942"]["f32_32x32x8_f16"],
+               mf.NEED["gfx950"]["f32_32x32x8_f16"]}) == 3, "")
+    check("the shape is read off the mnemonic",
+          mf.shape_of("v_mfma_f32_32x32x8f16") == "f32_32x32x8f16", "")
+    check("and an encoding suffix does not change it",
+          mf.shape_of("v_mfma_f32_32x32x8_f16_e64") == "f32_32x32x8_f16", "")
+
+    for name in ("mfma_ok.gfx90a", "mfma_ok.gfx942", "mfma_bug.gfx90a"):
+        f = FIX / f"{name}.s"
+        check(f"{name} is kept", f.exists(), str(f))
+    ex = ROOT / "examples/mfma-waitstates/README.md"
+    check("the worked example is kept", ex.exists(), str(ex))
+
+    ok = FIX / "mfma_ok.gfx90a.s"
+    bug = FIX / "mfma_bug.gfx90a.s"
+    if ok.exists() and bug.exists():
+        okt, bugt = ok.read_text(), bug.read_text()
+        check("the passing file is real output with 19 wait states",
+              "\ts_nop 15\n\ts_nop 2\n" in okt, "")
+        check("and the failing one is that file with one state removed",
+              "\ts_nop 15\n\ts_nop 1\n" in bugt, "")
+        # Nothing else may differ, or the test proves something else.
+        check("and nothing else differs",
+              okt.replace("\ts_nop 15\n\ts_nop 2\n", "X", 1)
+              == bugt.replace("\ts_nop 15\n\ts_nop 1\n", "X", 1), "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the P0-12 verdicts were skipped, no Lean build", True, "")
+        return
+
+    def verdict(f: str) -> str:
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "mfma", "--isa",
+             f"tests/fixtures/{f}.s", "--kernel", "mfma_one"],
+            cwd=ROOT, capture_output=True, text=True)
+        return out.stdout
+
+    good = verdict("mfma_ok.gfx90a")
+    check("real gfx90a output passes", good.startswith("PASS"), good[:140])
+    g942 = verdict("mfma_ok.gfx942")
+    check("and real gfx942 output passes, on its own smaller gap",
+          g942.startswith("PASS"), g942[:140])
+    bad = verdict("mfma_bug.gfx90a")
+    check("one wait state short is a fault", bad.startswith("FAIL"),
+          bad[:140])
+    check("and the fault names the register",
+          "v14" in bad, bad[:200])
+    check("and the instruction that touched it",
+          "global_store_dwordx4" in bad, bad[:250])
+    check("and says a register dependency does not make the hardware wait",
+          "does not make the hardware wait" in bad, bad[:300])
+
+    # A target with no measured table must refuse, not pass. gfx906 has no
+    # matrix instruction at all, so the fence fixture stands in for "a
+    # kernel this spec has nothing to say about".
+    none = subprocess.run(
+        ["python3", "-I", "rkv.py", "mfma", "--isa",
+         "tests/fixtures/fence_gfx600.s", "--kernel", "fence_kernel"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("a kernel with no matrix instruction is undecided, not passed",
+          none.stdout.startswith("UNDECIDED"), none.stdout[:140])
+
+
 def test_a_named_barrier_must_be_set_up() -> None:
     """P0-11: a named barrier is initialised before it is waited on.
 
@@ -4640,6 +4737,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_matrix_accumulator_waits()
     test_a_named_barrier_must_be_set_up()
     test_a_reduction_order_is_decided()
     test_the_library_was_run_against_a_real_runtime()

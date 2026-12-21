@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.42.0 — 2026-12-22
+
+**Every row of the comparison with the parent project is now answered.**
+
+### Added
+**P0-12, a matrix destination is not touched before its wait states pass.**
+Nine theorems.
+
+The last open row was LKV's P1-1, TMEM reuse, marked not applicable because
+AMD has no tensor memory. The storage does not carry across; the **hazard**
+does, and LKV states it plainly: "a register dependency does not prevent a
+WAR hazard". A `v_mfma_*` writes its accumulator over many cycles, the
+hardware does not interlock every case, and the ISA requires wait states
+before the next read or write of the destination.
+
+The gaps were measured, not assumed. One matrix instruction followed by an
+immediate read of its destination, compiled for sixteen shapes on gfx90a,
+gfx942 and gfx950. The same shape needs a different gap on each chip — a
+`32x32x8f16` needs 19 wait states on gfx90a, 11 on gfx942 and 12 on gfx950 —
+so a single number would be wrong on two of the three.
+
+A target or shape not in the table is refused, and so is an accumulator that
+feeds straight into another matrix instruction: the hardware forwards that
+with a much smaller gap, and that gap was not measured either.
+
+`examples/mfma-waitstates` pins the boundary. The passing file is
+unmodified gfx90a output with nineteen wait states; the failing one is that
+file with a single state taken away. The check names the register and the
+instruction that touched it.
+
+### Changed
+`rkv.py` gained `mfma`. Thirteen specs, 202 hand-written theorems, still
+with no axiom beyond Lean's own.
+
 ## 0.41.0 — 2026-12-21
 
 ### Fixed

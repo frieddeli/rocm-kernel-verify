@@ -1703,3 +1703,24 @@ never give. Better to leave it precisely described than half proved.
    s_barrier is rejected. None takes a phase or parity, so LKV's phase
    clauses have no counterpart rather than being unbuilt.
 8. Deleted all three jobs.
+
+## 0.42.0 — the TMEM row, answered by finding the same hazard on AMD
+
+1. Stopped accepting my own "not applicable". Read what LKV's P1-1 actually
+   claims instead of what its title says.
+2. The storage is NVIDIA tensor memory, which AMD does not have. The hazard
+   is an accumulator reused before an explicit wait, and LKV says it plainly:
+   a register dependency does not prevent a WAR hazard.
+3. AMD has exactly that in v_mfma_*. Compiled a chain and a single shape and
+   found the compiler inserting s_nop around every matrix instruction.
+4. Measured the gap for sixteen shapes on gfx90a, gfx942 and gfx950. Forty-
+   four points. The same shape needs a different gap on each chip, so one
+   number would have been wrong on two of three.
+5. Built P0-12. Nine theorems.
+6. Checked the boundary rather than trusting a PASS: took one wait state out
+   of real compiler output and confirmed it fails, naming v14 and the store.
+7. Refused two cases by name rather than guessing: an unmeasured pair, and
+   an accumulator forwarded straight into another matrix instruction, which
+   the hardware allows with a far smaller gap I did not measure.
+8. Every row of the parent-project comparison is now answered.
+9. Deleted all five jobs.

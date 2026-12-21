@@ -66,6 +66,7 @@ MODULES = ["RKV/Ops.lean",
            "RKV/Examples/LoopCarried.lean",
            "RKV/Examples/LaneFloat.lean",
            "RKV/Spec/Determinism.lean",
+           "RKV/Spec/Mfma.lean",
            "RKV/Spec/NamedBarrier.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Expcnt.lean",
@@ -76,6 +77,17 @@ MODULES = ["RKV/Ops.lean",
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
 # audit` checks that, because the difference is the whole trust argument.
 CLASS_A = [
+    # P0-12, matrix accumulators. Every wait-state count was
+    # measured from compiled output; an unmeasured pair is refused.
+    "RKV.Mfma.hot_init",
+    "RKV.Mfma.mGap_of_zero",
+    "RKV.Mfma.mGap_enough",
+    "RKV.Mfma.not_hot_of_left_zero",
+    "RKV.Mfma.leftOf_mArm",
+    "RKV.Mfma.need_zero_is_free",
+    "RKV.Mfma.firstHot_is_hot",
+    "RKV.Mfma.touch_hot_is_a_finding",
+    "RKV.Mfma.safe_iff_no_finding",
     # P0-11, named barriers. gfx12 only, and measured: the builtins
     # compile for gfx1200 and gfx1250 and are rejected earlier.
     "RKV.NamedBarrier.bMerge_idem",
@@ -296,7 +308,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.41.0"
+VERSION = "0.42.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -441,6 +453,8 @@ SPEC_TITLE = {
     "p0_7": "P0-7 in bounds for every work item of each launch",
     "p0_8": "P0-8 in bounds for every launch in a range",
     "p0_9": "P0-9 every memory-copy node stays inside its buffers",
+    "p0_12": "P0-12 a matrix destination is not touched "
+             "before its wait states pass",
     "p0_11": "P0-11 a named barrier is initialised before it "
              "is waited on",
     "p2_1": "P2-1 the writes to one element land in an order "
@@ -817,7 +831,8 @@ def cmd_audit(args) -> int:
     lines = ["import RKV.WirProofs", "import RKV.Spec.Range",
              "import RKV.Spec.Linear", "import RKV.Spec.Copy",
              "import RKV.Spec.Expcnt", "import RKV.Spec.Determinism",
-             "import RKV.Spec.NamedBarrier"]
+             "import RKV.Spec.NamedBarrier",
+             "import RKV.Spec.Mfma"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1087,6 +1102,114 @@ def cmd_capture(args) -> int:
         print(f"  note    : {n}")
     print("  P0-3 needs the output region. Fill in `spec_todo_p0_3` and "
           "rename the key to `p0_3`.")
+    return 0
+
+
+def cmd_mfma(args: argparse.Namespace) -> int:
+    """P0-12: a matrix destination is not touched before its wait states."""
+    root = pathlib.Path(__file__).resolve().parent
+    sys.path.insert(0, str(root))
+    from frontend import mfma as mf
+    from frontend.isa import IsaRefusal
+
+    text = pathlib.Path(args.isa).read_text()
+    try:
+        w = mf.mwir_from_text(text, args.kernel)
+    except IsaRefusal as exc:
+        print(f"{UNDECIDED}: {exc.reason}")
+        return 0
+
+    if w["refusals"]:
+        print(f"{UNDECIDED}: the frontend refused "
+              f"{len(w['refusals'])} instruction(s)")
+        for r in w["refusals"][:4]:
+            print(f"  - {r['reason']}")
+            print(f"    at: {r['where'].strip()}")
+        print("  Every wait-state count here was measured. A gap nobody "
+              "measured is")
+        print("  one this spec will not assume.")
+        return 0
+
+    def steps_of(b):
+        out = []
+        for st in b["steps"]:
+            if st["k"] == "mfma":
+                out.append(".mfma #[%s] #[%s] %d %d"
+                           % (", ".join(str(x) for x in st["defs"]),
+                              ", ".join(str(x) for x in st["uses"]),
+                              st["need"], st["site"]))
+            elif st["k"] == "gap":
+                out.append(".gap %d %d" % (st["n"], st["site"]))
+            elif st["k"] == "other":
+                out.append(".other #[%s] #[%s] %d"
+                           % (", ".join(str(x) for x in st["defs"]),
+                              ", ".join(str(x) for x in st["uses"]),
+                              st["site"]))
+            else:
+                out.append(".leave %d" % st["site"])
+        return out
+
+    blocks = ["{ steps := #[%s] }" % ", ".join(steps_of(b))
+              for b in w["blocks"]]
+    mod = ["import RKV.Spec.Mfma", "open RKV.Mfma", "",
+           "def rkvMwir : MWir :=",
+           "  { nregs := %d," % w["nregs"],
+           "    sites := #[%s],"
+           % ", ".join(json.dumps(x) for x in w["sites"]),
+           "    regs := #[%s],"
+           % ", ".join(json.dumps(x) for x in w["regs"]),
+           "    blocks := #[%s] }"
+           % ",\n              ".join(blocks), "",
+           "-- The verdict, and what it rests on.",
+           "#eval mfmaBriefOf (mfmaOk? rkvMwir)",
+           "#eval mfmaCount rkvMwir", ""]
+
+    with tempfile.TemporaryDirectory() as td:
+        gen = pathlib.Path(td) / "Mf.lean"
+        gen.write_text("\n".join(mod))
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(BUILD_DIR)
+        out = subprocess.run(["lean", str(gen)], cwd=root / "lean",
+                             capture_output=True, text=True, env=env)
+    if out.returncode != 0:
+        print(f"{ERROR}: Lean did not accept the contract")
+        print(out.stdout[-900:] or out.stderr[-900:])
+        return 1
+
+    lines = [l.strip() for l in out.stdout.splitlines() if l.strip()]
+    if len(lines) < 2:
+        print(f"{ERROR}: Lean printed no verdict")
+        print(out.stdout[-600:])
+        return 1
+    brief = lines[0].strip('"')
+    if brief == "ok":
+        print(f"{PASS}: P0-12 over {lines[1]} matrix instruction(s) on "
+              f"{w['target']}")
+        print("  Every destination had its measured wait states before "
+              "anything")
+        print("  read or wrote it.")
+        return 0
+    import re as _re
+    m = _re.search(r"register (\d+)", brief)
+    reg = (w["regs"][int(m.group(1))]
+           if m and int(m.group(1)) < len(w["regs"]) else "?")
+    m2 = _re.search(r"site (\d+)", brief)
+    where = (w["sites"][int(m2.group(1))]
+             if m2 and int(m2.group(1)) < len(w["sites"]) else "?")
+    if "still counting" in brief:
+        print(f"{UNDECIDED}: P0-12, {reg} is still counting down when its "
+              "block ends")
+        print(f"  at: {where}")
+        print("  A later block may supply the gap, and this model does not "
+              "follow")
+        print("  the path, so this is undecided rather than a fault.")
+        return 0
+    print(f"{FAIL}: P0-12, {reg} is touched before its wait states have "
+          "passed")
+    print(f"  at: {where}")
+    print("  A matrix instruction writes its accumulator over many cycles, "
+          "and a")
+    print("  register dependency does not make the hardware wait.")
     return 0
 
 
@@ -1953,6 +2076,14 @@ def main(argv: list[str] | None = None) -> int:
     nb.add_argument("--fuel", type=int, default=200,
                     help="fixpoint rounds before refusing (default 200)")
     nb.set_defaults(func=cmd_namedbarrier)
+
+    mfp = sub.add_parser("mfma",
+                         help="P0-12: a matrix destination is not "
+                              "touched before its wait states pass")
+    mfp.add_argument("--isa", required=True, help="an assembly file")
+    mfp.add_argument("--kernel", required=True,
+                     help="the kernel name")
+    mfp.set_defaults(func=cmd_mfma)
 
     r = sub.add_parser("release",
                        help="refuse a release the tree is not ready for")

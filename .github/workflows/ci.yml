@@ -616,6 +616,12 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A matrix accumulator must wait
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_a_matrix_accumulator_waits
+
       - name: A reduction order must be decided
         run: |
           set -e
