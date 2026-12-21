@@ -1,0 +1,2 @@
+{"record": "capture", "entry": "hipStreamBeginCapture", "stream": 42}
+{"record": "launch", "entry": "hipLaunchKernel", "seq": 0, "kernel": "k", "grid": [1, 1, 1], "block": [64, 1, 1], "shared": 0, "capturing": 42}

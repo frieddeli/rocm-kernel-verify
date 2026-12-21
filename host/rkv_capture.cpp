@@ -356,10 +356,30 @@ void recordHandle(FILE *f, const char *key, const void *h) {
   fprintf(f, ",\"%s\":%llu", key, (unsigned long long)(uintptr_t)h);
 }
 
+typedef hipError_t (*StreamIsCapturingFn)(hipStream_t, unsigned *);
+
+// Is this stream capturing into a graph right now? Asked of the runtime,
+// never tracked here: capture begins on one stream and spreads to another
+// through an event, so our own bookkeeping would be a guess at something
+// the runtime already knows.
+//
+// Returns false when the runtime will not say, which is the strict answer:
+// a launch that is not tied to a graph counts towards no graph's node
+// census, so the graph is refused rather than credited.
+bool streamCapturing(const void *stream) {
+  static StreamIsCapturingFn fn =
+      real<StreamIsCapturingFn>("hipStreamIsCapturing");
+  if (!fn) return false;
+  unsigned status = 0;
+  if (fn((hipStream_t)stream, &status) != hipSuccess) return false;
+  return status != 0;      // hipStreamCaptureStatusNone == 0
+}
+
 void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
                   size_t shared, unsigned long seq, const char *entry,
                   const void *graph = nullptr, const void *node = nullptr,
-                  const void *exec = nullptr) {
+                  const void *exec = nullptr,
+                  const void *stream = nullptr, bool haveStream = false) {
   mark("launch: entered");
   std::vector<ArgShape> shape;
   std::string why;
@@ -384,6 +404,12 @@ void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
   recordHandle(f, "graph", graph);
   recordHandle(f, "node", node);
   recordHandle(f, "exec", exec);
+  // A launch on a capturing stream becomes a node of the graph that stream
+  // is building. Which graph is not known until hipStreamEndCapture, so
+  // the stream is recorded and the two are joined afterwards.
+  if (haveStream && streamCapturing(stream))
+    fprintf(f, ",\"capturing\":%llu",
+            (unsigned long long)(uintptr_t)stream);
 
   if (!haveShape) {
     fprintf(f, ",\"refused\":");
@@ -548,6 +574,29 @@ void recordUpdate(const char *entry, const void *exec, const void *graph,
   g_inside.store(false);
 }
 
+// A stream capture, and the graph it produced. Every launch recorded with
+// `capturing` set to this stream is a node of this graph; which graph was
+// not knowable until now, so the two are joined here rather than guessed
+// at earlier.
+void recordCaptured(const char *entry, const void *stream,
+                    const void *graph) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"capture\",\"entry\":");
+    emitJsonString(f, entry);
+    recordHandle(f, "stream", stream);
+    recordHandle(f, "graph", graph);
+    fprintf(f, "}\n");
+    fflush(f);
+  }
+  g_inside.store(false);
+}
+
 // How many nodes the runtime says a graph holds. Compared against how many
 // this library recorded, it says whether the trace is complete. Without it
 // a graph of five nodes with two recorded looks exactly like a graph of
@@ -643,7 +692,8 @@ hipError_t hipLaunchKernel(const void *func, dim3 grid, dim3 block,
     const long only = onlyLaunch();
     if (only < 0 || (unsigned long)only == seq) {
       recordLaunch(func, grid, block, args, shared, seq,
-                   "hipLaunchKernel");
+                   "hipLaunchKernel", nullptr, nullptr, nullptr,
+                   (const void *)stream, true);
     } else {
       mark("launch: skipped, RKV_ONLY names another one");
     }
@@ -675,7 +725,8 @@ hipError_t hipModuleLaunchKernel(hipFunction_t f, unsigned gridX,
         const dim3 grid{gridX, gridY, gridZ};
         const dim3 block{blockX, blockY, blockZ};
         recordLaunch(nullptr, grid, block, kernelParams, shared, seq,
-                     "hipModuleLaunchKernel");
+                     "hipModuleLaunchKernel", nullptr, nullptr, nullptr,
+                     (const void *)stream, true);
       } else {
         // The other form packs every argument into one buffer behind
         // HIP_LAUNCH_PARAM_BUFFER_POINTER. Reading it needs the ABI's
@@ -738,7 +789,8 @@ hipError_t hipExtModuleLaunchKernel(hipFunction_t f, uint32_t gwsX,
         const dim3 grid{gwsX / lwsX, gwsY / lwsY, gwsZ / lwsZ};
         const dim3 block{lwsX, lwsY, lwsZ};
         recordLaunch(nullptr, grid, block, kernelParams, shared, seq,
-                     "hipExtModuleLaunchKernel");
+                     "hipExtModuleLaunchKernel", nullptr, nullptr, nullptr,
+                     (const void *)stream, true);
       }
     } else {
       mark("launch: skipped, RKV_ONLY names another one");
@@ -929,6 +981,39 @@ hipError_t hipGraphExecKernelNodeSetParams(
   recordNode(pNodeParams, "hipGraphExecKernelNodeSetParams", nullptr, node,
              hGraphExec);
   return fn(hGraphExec, node, pNodeParams);
+}
+
+typedef hipError_t (*StreamBeginCaptureFn)(hipStream_t, unsigned);
+typedef hipError_t (*StreamEndCaptureFn)(hipStream_t, hipGraph_t *);
+
+// A stream capture begins. Nothing is tied to a graph yet -- there is no
+// graph handle until the capture ends -- so this is recorded for the
+// reader, and the tie is made at the end.
+hipError_t hipStreamBeginCapture(hipStream_t stream, unsigned mode) {
+  mark("hipStreamBeginCapture: entered");
+  static StreamBeginCaptureFn fn =
+      real<StreamBeginCaptureFn>("hipStreamBeginCapture");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc = fn(stream, mode);
+  if (rc == hipSuccess)
+    recordCaptured("hipStreamBeginCapture", (const void *)stream, nullptr);
+  return rc;
+}
+
+// A stream capture ends, and now the graph has a handle. This is what ties
+// every launch made on the capturing stream to the graph those launches
+// became, so a stream-captured graph's nodes count towards its census
+// rather than leaving it refused for holding nothing.
+hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t *pGraph) {
+  mark("hipStreamEndCapture: entered");
+  static StreamEndCaptureFn fn =
+      real<StreamEndCaptureFn>("hipStreamEndCapture");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc = fn(stream, pGraph);
+  const void *graph =
+      (rc == hipSuccess && pGraph) ? (const void *)*pGraph : nullptr;
+  recordCaptured("hipStreamEndCapture", (const void *)stream, graph);
+  return rc;
 }
 
 typedef hipError_t (*ExecUpdateFn)(hipGraphExec_t, hipGraph_t,

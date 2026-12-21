@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.34.0 — 2026-12-21
+
+### Added
+**A stream-captured graph gets a verdict now, not a refusal.** This is how
+most frameworks build a HIP graph:
+
+```cpp
+hipStreamBeginCapture(stream, mode);
+  ... ordinary launches ...
+hipStreamEndCapture(stream, &graph);
+```
+
+There is no `hipGraphAdd*` call anywhere -- HIP turns the launches into
+nodes. So a captured graph held zero recorded nodes against a census of N,
+and the node census added in 0.32.0 refused it. Correct, and useless.
+
+The launch hooks already saw those launches. What was missing was the tie:
+which graph a launch became. Each launch hook now asks the runtime, through
+`hipStreamIsCapturing`, whether its stream is capturing, and records the
+stream when it is. `hipStreamEndCapture` names the graph, and the two are
+joined.
+
+Capture is asked of the runtime rather than tracked here, because a capture
+begun on one stream spreads to another through an event. A stream the
+runtime will not answer for counts towards no graph, which is the strict
+reading.
+
+A capture with no end in the trace is refused, and it says how many
+launches were left untied.
+
+Seventeen entry points, up from fifteen.
+
 ## 0.33.0 — 2026-12-21
 
 ### Fixed

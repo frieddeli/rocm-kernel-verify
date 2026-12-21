@@ -299,8 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes fifteen entry points",
-          len(hooks) == 15,
+    check("the library interposes seventeen entry points",
+          len(hooks) == 17,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -311,7 +311,8 @@ def test_docs() -> None:
     words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven",
              8: "eight", 9: "nine", 10: "ten", 11: "eleven",
              12: "twelve", 13: "thirteen", 14: "fourteen",
-             15: "fifteen", 16: "sixteen"}
+             15: "fifteen", 16: "sixteen", 17: "seventeen",
+             18: "eighteen", 19: "nineteen", 20: "twenty"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
         said = re.findall(r"(\w+) entry points", text)
@@ -1407,6 +1408,78 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_a_stream_captured_graph_counts_as_a_graph() -> None:
+    """A stream-captured graph must get a verdict, not a refusal.
+
+    This is how real frameworks build HIP graphs: `hipStreamBeginCapture`,
+    ordinary launches, `hipStreamEndCapture`. There is no `hipGraphAdd*`
+    call anywhere, so before this a captured graph held zero recorded nodes
+    against a census of N, and the node census refused it. Correct, and
+    useless.
+
+    The launch hooks already see those launches. What was missing was the
+    tie: which graph a launch became. The library asks the runtime whether
+    the stream is capturing -- never tracks it here, because capture
+    spreads from one stream to another through an event -- and records the
+    stream. `hipStreamEndCapture` names the graph, and the two are joined.
+
+    A capture with no end in the trace is refused, because there is no
+    graph handle to tie its launches to.
+    """
+    lib = (ROOT / "host/rkv_capture.cpp").read_text()
+    for hook in ("hipStreamBeginCapture", "hipStreamEndCapture",
+                 "hipStreamIsCapturing"):
+        check(f"the library interposes or calls {hook}",
+              f'"{hook}"' in lib, "")
+    check("capture is asked of the runtime, not tracked here",
+          "never tracked here" in lib, "")
+    check("and a stream that will not answer counts towards no graph",
+          "return false;" in lib and "strict answer" in lib, "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the capture verdicts were skipped, no Lean build", True, "")
+        return
+
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/capture_ok.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("a captured graph whose nodes all add up passes",
+          "PASS" in out.stdout, out.stdout[-260:])
+    check("and is not refused for holding nothing",
+          "saw 0" not in out.stdout, out.stdout[-260:])
+
+    # The arithmetic must do real work: one more node in the census and the
+    # same trace is refused.
+    import json as _j
+    recs = [_j.loads(l) for l in
+            (FIX / "capture_ok.jsonl").read_text().splitlines() if l.strip()]
+    for r in recs:
+        if r.get("record") == "census":
+            r["nodes"] = r["nodes"] + 1
+    tmp = FIX / "capture_ok_plus_one.jsonl"
+    tmp.write_text("".join(_j.dumps(r) + "\n" for r in recs))
+    try:
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "copies", "--trace", str(tmp)],
+            cwd=ROOT, capture_output=True, text=True)
+        check("one more node in the census refuses the same trace",
+              "UNDECIDED" in out.stdout and "PASS" not in out.stdout,
+              out.stdout[-260:])
+    finally:
+        tmp.unlink(missing_ok=True)
+
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/capture_unended.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("a capture with no end is refused",
+          "UNDECIDED" in out.stdout and "no end for it" in out.stdout,
+          out.stdout[-260:])
+    check("and says how many launches were left untied",
+          "1 launch(es)" in out.stdout, out.stdout[-260:])
 
 
 def test_a_verdict_is_retracted_when_the_parameters_change() -> None:
@@ -3956,6 +4029,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_stream_captured_graph_counts_as_a_graph()
     test_a_verdict_is_retracted_when_the_parameters_change()
     test_a_graph_knows_what_it_did_not_see()
     test_the_other_expcnt_hazard_is_decided()

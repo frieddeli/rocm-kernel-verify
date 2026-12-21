@@ -1076,6 +1076,35 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+### A stream-captured graph is still a graph
+
+Most frameworks build a HIP graph by capture, not by `hipGraphAdd*`:
+
+```cpp
+hipStreamBeginCapture(stream, mode);
+  ... ordinary launches ...
+hipStreamEndCapture(stream, &graph);
+```
+
+There is no node-adding call anywhere. HIP turns the launches into nodes.
+So a captured graph held zero recorded nodes against a census of N, and the
+node census refused it. Correct, and useless.
+
+The launch hooks already saw those launches. What was missing was the tie:
+which graph a launch became. Each launch hook asks the runtime, through
+`hipStreamIsCapturing`, whether its stream is capturing, and records the
+stream when it is. `hipStreamEndCapture` names the graph, and the two are
+joined afterwards.
+
+Capture is asked of the runtime rather than tracked here, because a capture
+begun on one stream spreads to another through an event. Our own
+bookkeeping would be a guess at something the runtime already knows. A
+stream the runtime will not answer for counts towards no graph, which is
+the strict reading: the graph is refused rather than credited.
+
+A capture with no end in the trace is refused, and it says how many
+launches were left untied. There is no graph handle to tie them to.
+
 ### A verdict must not outlive the parameters it was about
 
 An executable graph's parameters can change after it was instantiated, and

@@ -1519,3 +1519,25 @@ never give. Better to leave it precisely described than half proved.
 6. Checked it on a replacement that is out of bounds: 2048 bytes from
    offset 1024 of a 2048-byte buffer. It reads FAIL, and the fault names
    the replacement entry point rather than the original node.
+
+## 0.34.0 — the graph nobody added
+
+1. The node census (0.32.0) refuses a graph whose nodes it did not see.
+   Asked which real programs that would refuse, rather than assuming the
+   fixtures were representative.
+2. Stream capture is the answer, and it is how most frameworks build a
+   graph. There is no hipGraphAdd* call at all: HIP turns ordinary
+   launches on a capturing stream into nodes.
+3. So a captured graph held zero recorded nodes against a census of N and
+   was refused. Correct, and useless.
+4. Found that the launch hooks already saw those launches. Only the tie
+   was missing: which graph a launch became.
+5. Asked the runtime whether a stream is capturing, rather than tracking
+   it here. A capture begun on one stream spreads to another through an
+   event, so our own bookkeeping would be a guess.
+6. Took the strict reading where the runtime will not answer: that launch
+   counts towards no graph, so the graph is refused rather than credited.
+7. Refused a capture with no end, and said how many launches were left
+   untied.
+8. Checked the arithmetic does real work: one more node in the census and
+   the same trace is refused.

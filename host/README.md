@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Fifteen entry points
+## Seventeen entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,7 +145,7 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes fifteen entry points. Six carry kernel parameters:
+It interposes seventeen entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
@@ -170,6 +170,23 @@ after any verdict about it:
 
 The node census cannot catch either: neither adds a node, so the counts
 still add up. A verdict nobody retracted is worse than no verdict.
+
+Two cover stream capture, which is how most frameworks build a graph:
+
+| Entry point | What it records |
+|---|---|
+| `hipStreamBeginCapture` | That a capture began on this stream. |
+| `hipStreamEndCapture` | The graph the capture produced. Every launch recorded on that stream is a node of it, and this is what joins the two. |
+
+A capture makes nodes without any `hipGraphAdd*` call: HIP turns ordinary
+launches on a capturing stream into nodes. Each launch hook asks the
+runtime, through `hipStreamIsCapturing`, whether its stream is capturing,
+and records the stream when it is. Capture spreads from one stream to
+another through an event, so asking the runtime is exact where our own
+bookkeeping would be a guess.
+
+A capture with no end in the trace is refused: there is no graph handle to
+tie its launches to.
 
 At instantiate the library also calls `hipGraphGetNodes` to learn how many
 nodes a graph really holds. That count is what tells a complete trace from

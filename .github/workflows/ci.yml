@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A stream-captured graph must count as a graph
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_a_stream_captured_graph_counts_as_a_graph
+
       - name: A verdict must be retracted when the parameters change
         run: |
           set -e

@@ -265,7 +265,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.33.0"
+VERSION = "0.34.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1205,15 +1205,46 @@ def cmd_copies(args: argparse.Namespace) -> int:
     for r in records:
         if r.get("record") == "census" and "graph" in r:
             census[r["graph"]] = r.get("nodes") if "nodes" in r else None
+    # A stream-captured graph has no `hipGraphAdd*` call at all: HIP turns
+    # ordinary launches on a capturing stream into nodes. Those launches
+    # are recorded with the stream they were made on, and the graph that
+    # stream produced is known only at `hipStreamEndCapture`. Join them
+    # here, so a captured graph's nodes count towards its own census
+    # instead of leaving it refused for holding nothing.
+    captured: dict[object, object] = {}
+    for r in records:
+        if (r.get("record") == "capture"
+                and r.get("entry") == "hipStreamEndCapture"
+                and "stream" in r and "graph" in r):
+            captured[r["stream"]] = r["graph"]
+
     seen: dict[object, int] = {}
     hosts: dict[object, list] = {}
     for r in records:
-        if r.get("record") in ("copy", "launch", "opaque") and "graph" in r:
-            seen[r["graph"]] = seen.get(r["graph"], 0) + 1
+        g = r.get("graph")
+        if g is None and "capturing" in r:
+            g = captured.get(r["capturing"])
+        if r.get("record") in ("copy", "launch", "opaque") and g is not None:
+            seen[g] = seen.get(g, 0) + 1
         if r.get("record") == "opaque" and r.get("kind") == "host":
             hosts.setdefault(r.get("graph"), []).append(r)
 
     incomplete = False
+    began = {r["stream"] for r in records
+             if r.get("record") == "capture"
+             and r.get("entry") == "hipStreamBeginCapture"
+             and "stream" in r}
+    for st in sorted(began - set(captured), key=str):
+        orphan = sum(1 for r in records if r.get("capturing") == st)
+        incomplete = True
+        print(f"{UNDECIDED}: stream {st}: a capture began and this trace "
+              f"holds no end for it")
+        print(f"  {orphan} launch(es) were recorded on that stream, and "
+              f"without an end")
+        print("  there is no graph handle to tie them to. The graph they "
+              "became is")
+        print("  not named in this trace.")
+
     # A trace with no census at all cannot show a complete graph either. It
     # is reported differently, because the cause is the capture library's
     # age rather than a node kind it skipped.
