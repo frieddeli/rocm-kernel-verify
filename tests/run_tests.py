@@ -1536,11 +1536,31 @@ def test_a_named_barrier_must_be_set_up() -> None:
     check("a register is not an id", nb._imm("m0") is None, "")
     check("nor is a scalar register", nb._imm("s0") is None, "")
 
-    for name in ("nb_bug", "nb_init"):
+    for name in ("nb_bug", "nb_init", "nb_good"):
         f = FIX / f"{name}.s"
         check(f"{name} assembly is kept", f.exists(), str(f))
     ex = ROOT / "examples/named-barrier/README.md"
     check("the worked example is kept", ex.exists(), str(ex))
+
+    # The m0 packing, read off compiled output. If a toolchain change moves
+    # the fields, these numbers stop matching and this must be redone.
+    check("m0 packs count 2 as 0x20000",
+          nb.m0_fields(0x20000) == (0, 2), str(nb.m0_fields(0x20000)))
+    check("m0 packs count 64 as 0x400000",
+          nb.m0_fields(0x400000) == (0, 64), str(nb.m0_fields(0x400000)))
+    check("m0 packs count 256 as 0x1000000",
+          nb.m0_fields(0x1000000) == (0, 256), str(nb.m0_fields(0x1000000)))
+    check("and the id sits in the low half",
+          nb.m0_fields(0x1000003) == (3, 256), str(nb.m0_fields(0x1000003)))
+
+    # Membership changes are refused by name, not mismodelled.
+    check("s_barrier_leave is refused by name",
+          "s_barrier_leave" in nb.MEMBERSHIP, str(nb.MEMBERSHIP))
+    check("s_barrier_join too", "s_barrier_join" in nb.MEMBERSHIP,
+          str(nb.MEMBERSHIP))
+    # And leaving is not waiting: a wave that leaves has not waited.
+    check("s_barrier_leave is not treated as a wait",
+          "s_barrier_leave" not in nb.WAIT, str(nb.WAIT))
 
     bug = FIX / "nb_bug.s"
     if bug.exists():
@@ -1553,11 +1573,26 @@ def test_a_named_barrier_must_be_set_up() -> None:
     init = FIX / "nb_init.s"
     if init.exists():
         text = init.read_text()
-        # The measurement that makes the correct kernel undecided.
         check("a real init takes its operand from m0",
               "s_barrier_init m0" in text, "")
         check("and m0 is loaded with the id and count packed together",
-              "s_mov_b32 m0," in text, "")
+              "s_mov_b32 m0, 0x1000000" in text, "")
+        # The mismatch itself: slot 0 set up, barrier 1 used.
+        check("the kernel that looks right signals a different barrier",
+              "s_barrier_signal 1" in text, "")
+    good_f = FIX / "nb_good.s"
+    if good_f.exists():
+        text = good_f.read_text()
+        check("the passing kernel signals the barrier it set up",
+              "s_barrier_signal 0" in text and "s_barrier_wait 0" in text, "")
+    # Plain s_barrier is gone on gfx12, which is why named barriers are not
+    # an optional extra there.
+    for f in ("nb_good", "nb_init", "nb_bug"):
+        p = FIX / f"{f}.s"
+        if p.exists():
+            body = p.read_text()
+            check(f"{f} uses no plain s_barrier",
+                  "\ts_barrier\n" not in body, "")
 
     if not (ROOT / "lean/.build/RKV").exists():
         check("the P0-11 verdicts were skipped, no Lean build", True, "")
@@ -1582,11 +1617,19 @@ def test_a_named_barrier_must_be_set_up() -> None:
     check("and says a hang is not a wrong answer",
           "does not return" in bad, bad[:300])
 
-    ok = verdict("nb_init", "nb_imm")
-    check("a real init is refused, not guessed",
-          ok.startswith("UNDECIDED"), ok[:120])
-    check("and the refusal names m0 and what tracking it would take",
-          "m0" in ok, ok[:300])
+    # The kernel that looks right and is not. The backend gives the LDS
+    # barrier variable slot 0, so an init of 0 does not set up barrier 1.
+    mism = verdict("nb_init", "nb_imm")
+    check("a barrier set up under one id and used under another is a fault",
+          mism.startswith("FAIL"), mism[:140])
+    check("and the report names barrier 1, the one never set up",
+          "barrier 1" in mism, mism[:200])
+
+    # And the same kernel with the ids agreeing passes.
+    good = verdict("nb_good", "nb_good")
+    check("matching ids pass", good.startswith("PASS"), good[:140])
+    check("and the pass names the barrier it decided",
+          "barrier id(s) 0" in good, good[:200])
 
 
 def test_a_reduction_order_is_decided() -> None:

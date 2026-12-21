@@ -572,9 +572,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.40. Twelve specs, thirteen worked examples, three wait-counter
+Version 0.41. Twelve specs, thirteen worked examples, three wait-counter
 families, forty-seven targets measured, a host capture through twenty-five
-entry points, and one hundred and ninety-two theorems in the Lean kernel.
+entry points, and one hundred and ninety-three theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -595,7 +595,7 @@ Each row is one of LKV's specs, and what answers it here.
 | LKV spec | Here | How |
 |---|---|---|
 | P0-1 global accesses in bounds | **P0-1, P0-7, P0-8** | Bounds per access, then per work item of a launch, then over a range of launches. |
-| P0-2 role trip-count agreement | **partly, P0-11** | See below. |
+| P0-2 role trip-count agreement | **P0-11**, for the clauses this hardware has | See below. |
 | P0-3 output coverage exactly once | **P0-3** | The same spec. |
 | P0-4 mbarrier protocol | **P0-2, P0-4** | AMD has no mbarrier. `s_barrier` is the workgroup barrier, so P0-2 checks the workgroup agrees on its barriers and P0-4 checks LDS accesses are ordered by one. |
 | P0-5 mask-elision soundness | **P0-7** | A mask dropped as provably safe is a fault only if an access then leaves its buffer, and P0-7 decides that for every work item of a launch. |
@@ -614,26 +614,52 @@ And three specs with no LKV counterpart, because the hazards are AMD's own:
 | **P0-9** | Every memory-copy node of a HIP graph stays inside its buffers. |
 | **P0-11** | *(also above)* a named barrier is set up before it is waited on. |
 
-### The one partial row, and why
+### The P0-2 row, and what it can mean here
 
-LKV's P0-2 checks that producer and consumer roles agree on how many times
-they loop, which it reads from each mbarrier's declared member count against
-the arrivals on it. P0-11 checks the first half of that on gfx12: a barrier
-must be set up before anything signals or waits on it.
+LKV's P0-2 has three clauses. The first is a malformed barrier: a member
+count of zero or less, an init of the same slot with another count, or a
+slot used without exactly one init. **P0-11 decides all three.**
 
-It does **not** check that the declared member count matches the number of
-signallers, and the reason is measured rather than chosen. On real gfx1200
-output the compiler packs the barrier id and the member count into `m0`:
+Deciding them needed the member count, and the count is not in the
+instruction. The compiler packs it with the barrier id into `m0`, and the
+packing was read off compiled output rather than guessed:
 
-    s_mov_b32 m0, 0x1000000
-    s_barrier_init m0
+| Count written | `m0` emitted |
+|---|---|
+| 2 | `0x20000` |
+| 64 | `0x400000` |
+| 256 | `0x1000000` |
 
-So the instruction names neither. Reading the count would need `m0` tracked
-through the kernel, and this model does not track it, so the frontend
-refuses the init instead of guessing. `examples/named-barrier` shows that
-verdict. Guessing that `m0` holds barrier 1 with 256 members would turn a
-kernel this tool cannot check into one it reports as safe, and a wrong PASS
-is the one answer this tool must never give.
+So `m0 = (count << 16) | id`. The frontend tracks an `m0` written by an
+immediate in the same block, and refuses an init whose `m0` came from
+anywhere else.
+
+Tracking it found a real fault, in `examples/named-barrier`. This kernel
+looks right and is not:
+
+    __builtin_amdgcn_s_barrier_init(&bar, 256);
+    __builtin_amdgcn_s_barrier_signal(1);
+    __builtin_amdgcn_s_barrier_wait(1);
+
+The backend gives the LDS barrier variable **slot 0**, so the init sets up
+barrier 0 while the signal and wait name barrier 1. Nothing sets up barrier
+1, and the wait does not return. The literal passed to the builtin is not
+the slot the init got, and on unmodified gfx1200 output P0-11 reports it.
+
+LKV's other two clauses are about mbarrier **phases**: a waited phase
+completing early, arrivals that do not match the count per phase, a
+cross-role wait cycle in the lockstep model. Those have no counterpart here,
+and that is measured too. Assembling every barrier mnemonic for gfx1200
+gives `s_barrier_init`, `s_barrier_join`, `s_barrier_signal`,
+`s_barrier_signal_isfirst`, `s_barrier_wait`, `s_barrier_leave` and
+`s_get_barrier_state` — and plain `s_barrier`, rejected as "not supported on
+this GPU". Not one of them takes a phase or a parity. Each names a barrier,
+and the init also a count. There is no phase ledger to check because the
+hardware keeps no phase.
+
+`s_barrier_join` and `s_barrier_leave` are refused by name: either changes
+which waves the barrier waits for, so the count read from the init is no
+longer the count in force.
 
 [lkv]: https://github.com/facebookresearch/lean_kernel_verify
 

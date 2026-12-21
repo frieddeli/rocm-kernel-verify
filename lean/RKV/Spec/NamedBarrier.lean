@@ -84,6 +84,8 @@ inductive BFinding where
   | endPending (id site : Nat)
   /-- A barrier set up twice while in use. -/
   | initInUse (id site : Nat)
+  /-- Set up for no members at all. Nothing can ever release it. -/
+  | countZero (id site : Nat)
   deriving Repr, Inhabited
 
 def BFinding.brief : BFinding → String
@@ -97,6 +99,8 @@ def BFinding.brief : BFinding → String
       s!"the program ends with barrier {id} still owed a wait (site {s})"
   | .initInUse id s =>
       s!"barrier {id} is initialised again while in use (site {s})"
+  | .countZero id s =>
+      s!"barrier {id} is set up for no members, so nothing can release it (site {s})"
 
 def barrierBriefOf : Option BFinding → String
   | none => "ok"
@@ -109,10 +113,12 @@ def bRunBlock (b : BBlock) (st : BState) : BState × Option BFinding :=
     | some _ => (s, found)
     | none =>
       match step with
-      | .binit id _ site =>
-        match statusOf s id with
-        | .unknown => (setStatus s id .ready, none)
-        | _ => (s, some (.initInUse id site))
+      | .binit id count site =>
+        if count == 0 then (s, some (.countZero id site))
+        else
+          match statusOf s id with
+          | .unknown => (setStatus s id .ready, none)
+          | _ => (s, some (.initInUse id site))
       | .bsignal id site =>
         match statusOf s id with
         | .unknown => (s, some (.signalUninit id site))
@@ -239,6 +245,13 @@ theorem signal_on_unknown (s : BState) (id site : Nat)
     (bRunBlock { steps := #[BStep.bsignal id site], succs := #[],
                  preds := #[] } s).2 = some (.signalUninit id site) := by
   simp [bRunBlock, h]
+
+/-- A barrier set up for no members is a finding, whatever else is true of
+the path. Nothing can ever release it, so a wait on it does not return. -/
+theorem init_zero_is_a_finding (s : BState) (id site : Nat) :
+    (bRunBlock { steps := #[BStep.binit id 0 site], succs := #[],
+                 preds := #[] } s).2 = some (.countZero id site) := by
+  simp [bRunBlock]
 
 /-- A clean verdict means no finding anywhere. -/
 theorem safe_iff_no_finding (w : BWir) (fuel : Nat) :

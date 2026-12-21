@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.41.0 — 2026-12-21
+
+### Fixed
+**The last open row against the parent project is closed, and closing it
+found a fault.**
+
+0.40.0 left LKV's P0-2 partly covered, on the grounds that the member count
+sits in `m0` and this model did not track `m0`. That was a choice, not a
+fact. The packing was read off compiled output: three inits with counts 2,
+64 and 256 gave `m0` of `0x20000`, `0x400000` and `0x1000000`, so
+`m0 = (count << 16) | id`.
+
+The frontend now tracks an `m0` written by an immediate in the same block
+and refuses an init whose `m0` came from anywhere else. With the id
+readable, P0-11 decides all three clauses of LKV's P0-2's malformed-barrier
+case: a count of zero or less, an init of the same slot with another count,
+and a slot used without exactly one init.
+
+Tracking it found a real fault on unmodified gfx1200 output. This looks
+right and is not:
+
+    __builtin_amdgcn_s_barrier_init(&bar, 256);
+    __builtin_amdgcn_s_barrier_signal(1);
+    __builtin_amdgcn_s_barrier_wait(1);
+
+The backend gives the LDS barrier variable slot 0, so the init sets up
+barrier 0 while the signal and wait name barrier 1. Nothing sets up barrier
+1 and the wait does not return. The literal passed to the builtin is not the
+slot the init got. `examples/named-barrier` now has this kernel, the same
+kernel with `0` in both places, which passes, and one with no init at all.
+
+`s_barrier_leave` was being counted as a wait. It is not: a wave that leaves
+a barrier has not waited on it. It and `s_barrier_join` are refused by name,
+because either changes which waves the barrier waits for.
+
+### Added
+A `countZero` finding and its theorem: a barrier set up for no members can
+never be released, whatever else is true of the path.
+
+### Changed
+LKV's other two P0-2 clauses are about mbarrier phases, and they now have no
+counterpart rather than being unbuilt. Assembling every barrier mnemonic for
+gfx1200 gives seven that work and plain `s_barrier` rejected as "not
+supported on this GPU" — and not one of the seven takes a phase or a parity.
+The hardware keeps no phase, so there is no phase ledger to check.
+
 ## 0.40.0 — 2026-12-21
 
 Measured against the project this forked from, rather than against this

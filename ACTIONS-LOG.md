@@ -1681,3 +1681,25 @@ never give. Better to leave it precisely described than half proved.
 9. Recorded the one half-answered row, the member count, with its measured
    reason, in the comparison table. Not relabelled as done.
 10. Deleted all four jobs.
+
+## 0.41.0 — the last row, closed by tracking what I had called untrackable
+
+1. Re-read my own excuse. I had left LKV's P0-2 partly covered because the
+   member count sits in m0 and the model did not track m0. That is a choice,
+   not a fact about the hardware.
+2. Compiled three inits with counts 2, 64 and 256 and read the packing off:
+   m0 = (count << 16) | id. Measured, not guessed.
+3. Tracked an m0 written by an immediate in the same block, and refused an
+   init whose m0 came from anywhere else.
+4. That turned my own "correct" example into a FAIL, and it was right to.
+   The backend gives the LDS barrier variable slot 0, so an init of 0 does
+   not set up the barrier 1 that the signal and wait name. The literal you
+   pass the builtin is not the slot the init got.
+5. Compiled a kernel with the ids agreeing. It passes. Now three real
+   fixtures: pass, mismatch, no init at all.
+6. Found s_barrier_leave was being counted as a wait. A wave that leaves has
+   not waited. Refused it and s_barrier_join by name instead.
+7. Assembled every barrier mnemonic for gfx1200. Seven work; plain
+   s_barrier is rejected. None takes a phase or parity, so LKV's phase
+   clauses have no counterpart rather than being unbuilt.
+8. Deleted all three jobs.

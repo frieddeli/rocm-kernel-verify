@@ -1138,23 +1138,63 @@ The model is a forward dataflow over the control-flow graph, and a join
 takes the weaker of two states: a wait is safe only if it is safe on every
 path that reaches it. `bMerge_disagree` is the theorem that pins that down.
 
-### Why the correct kernel is undecided, not a pass
+### Recovering the barrier id from `m0`
 
-On real gfx1200 output the compiler does not put the barrier id in the
-instruction. It packs the id and the member count into `m0`:
+The barrier id is not in the init instruction. The compiler packs it with
+the member count into `m0`, and the packing was read off compiled output
+rather than guessed. Three inits with counts 2, 64 and 256 gave:
 
-    s_mov_b32 m0, 0x1000000
-    s_barrier_init m0
+| Count written | `m0` emitted |
+|---|---|
+| 2 | `0x20000` |
+| 64 | `0x400000` |
+| 256 | `0x1000000` |
 
-Matching that init to a later `s_barrier_signal 1` would need `m0` tracked
-through the kernel, and this model does not track it. So the frontend
-refuses the init, and `examples/named-barrier` shows the verdict. Guessing
-that `m0` holds barrier 1 with 256 members would turn a kernel this tool
-cannot check into one it reports as safe.
+So `m0 = (count << 16) | id`. The frontend tracks an `m0` written by an
+immediate **in the same block**, and refuses an init whose `m0` came from
+anywhere else. A value carried in from another block is not established
+here, and guessing one matches a barrier to the wrong init.
 
-The same measurement is why the member count is not checked against the
-number of signallers, which is the half of LKV's P0-2 this spec does not
-answer. See the comparison table in `README.md`.
+### The kernel that looks right and is not
+
+Tracking `m0` found a real fault on unmodified gfx1200 output:
+
+    __builtin_amdgcn_s_barrier_init(&bar, 256);
+    __builtin_amdgcn_s_barrier_signal(1);
+    __builtin_amdgcn_s_barrier_wait(1);
+
+The backend gives the LDS barrier variable **slot 0**, so the init sets up
+barrier 0 while the signal and wait name barrier 1. Nothing sets up barrier
+1, and the wait does not return. The literal passed to the builtin is not
+the slot the init got. `examples/named-barrier` has this kernel, the same
+kernel with `0` in both places, which passes, and one with no init at all.
+
+### The barrier instructions this hardware has
+
+Assembling every candidate mnemonic for gfx1200 gives the complete set:
+
+| Mnemonic | Accepted | Operands |
+|---|---|---|
+| `s_barrier_init` | yes | `m0`: id and count |
+| `s_barrier_join` | yes | `m0`: id |
+| `s_barrier_signal` | yes | an immediate or `m0` |
+| `s_barrier_signal_isfirst` | yes | an immediate or `m0` |
+| `s_barrier_wait` | yes | an immediate |
+| `s_barrier_leave` | yes | none |
+| `s_get_barrier_state` | yes | a register, and an immediate or `m0` |
+| `s_barrier` | **no** | "not supported on this GPU" |
+
+Two things follow. Named barriers are not an optional extra on gfx12: the
+plain barrier is gone. And **not one instruction takes a phase or a
+parity**. Each names a barrier, and the init also a count. So this spec has
+no phase ledger, because the hardware keeps no phase. That is what closes
+LKV's P0-2 for the clauses this hardware has, and leaves its phase clauses
+without a counterpart rather than unbuilt.
+
+`s_barrier_join` and `s_barrier_leave` are refused by name. Either changes
+which waves the barrier waits for, so the member count read from the init is
+no longer the count in force, and modelling that needs per-wave membership
+this model does not carry.
 
 ### Every target the toolchain names, measured
 

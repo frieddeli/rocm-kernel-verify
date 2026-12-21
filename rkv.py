@@ -85,6 +85,7 @@ CLASS_A = [
     "RKV.NamedBarrier.statusOf_setStatus",
     "RKV.NamedBarrier.wait_on_unknown",
     "RKV.NamedBarrier.signal_on_unknown",
+    "RKV.NamedBarrier.init_zero_is_a_finding",
     "RKV.NamedBarrier.safe_iff_no_finding",
     "RKV.NamedBarrier.no_fuel_is_not_safe",
     # P2-1, determinism. `applyOp_comm` is the one that carries the
@@ -295,7 +296,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.40.0"
+VERSION = "0.41.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
