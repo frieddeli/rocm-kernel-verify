@@ -276,12 +276,14 @@ def emit(kir: dict, case: dict, module: str = "Case",
     want6 = "p0_6" in asked
     want7 = "p0_7" in asked
     want8 = "p0_8" in asked
-    if (want4 or want6) and kir.get("lds_refusals"):
+    want13 = "p0_13" in asked
+    if (want4 or want6 or want13) and kir.get("lds_refusals"):
+        asked_lds = "p0_4" if want4 else ("p0_6" if want6 else "p0_13")
         raise EmitError(
-            f"cannot emit spec {'p0_4' if want4 else 'p0_6'}: the slicer "
+            f"cannot emit spec {asked_lds}: the slicer "
             "refused an LDS address")
     if not (want3 or want1 or want2 or want4 or want6
-            or want7 or want8):
+            or want7 or want8 or want13):
         raise EmitError("the case file requests no spec")
     if want1 and kir.get("load_refusals"):
         raise EmitError(
@@ -314,6 +316,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
         "import RKV.Spec.Bounds",
         "import RKV.Spec.Barrier",
         "import RKV.Spec.Race",
+        "import RKV.Spec.Init",
         "import RKV.Spec.Family",
         "import RKV.Spec.Range",
         "import RKV.Spec.Linear",
@@ -341,7 +344,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
     # P0-4 alone fail on an unknown identifier, which the tool then reported
     # as a FAIL against the kernel. Every example asks for P0-1 as well, so
     # nothing caught it until P0-6 arrived.
-    if want1 or want4 or want6:
+    if want1 or want4 or want6 or want13:
         lines += [
             "def bufSizes : BufSizes :=",
             f"  #[{_buf_sizes(kir, case)}]",
@@ -383,7 +386,7 @@ def emit(kir: dict, case: dict, module: str = "Case",
     members = family_mod.expand(case) if case.get("family") else []
     if members:
         lines += _family_lines(kir, case, members, want3,
-                               want1 or want4 or want6)
+                               want1 or want4 or want6 or want13)
 
     if want3:
         lines += [
@@ -421,8 +424,9 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "barriers kernel launch fuel",
             "",
         ]
-    if want4 or want6:
-        spec4 = case["spec"].get("p0_4") or case["spec"].get("p0_6") or {}
+    if want4 or want6 or want13:
+        spec4 = (case["spec"].get("p0_4") or case["spec"].get("p0_6")
+                 or case["spec"].get("p0_13") or {})
         wave = int(spec4.get("wave_size", _DEFAULT_WAVE))
         epochs = int(spec4.get("max_epochs", 16))
         if wave <= 0:
@@ -452,6 +456,18 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "/-- Spec P0-4: the first finding, or `none` when it holds. -/",
             "def verdict4 : Option RaceFinding :=",
             "  races kernel launch ldsMap waveSize maxEpochs fuel",
+            "",
+        ]
+    if want13:
+        if members:
+            raise EmitError(
+                "cannot emit spec p0_13 for a family: the spec reasons "
+                "about one launch at a time")
+        lines += [
+            "/-- Spec P0-13: the first LDS byte read with no write before "
+            "it. -/",
+            "def verdict13 : Option UFinding :=",
+            "  initFaults kernel launch ldsMap maxEpochs fuel",
             "",
         ]
     if want6:
@@ -488,6 +504,9 @@ def emit(kir: dict, case: dict, module: str = "Case",
             '#eval IO.println ("RKV p0_4 " ++ '
             + ('familyBriefOf raceBriefOf verdict4)' if members
                else 'raceBriefOf verdict4)'))
+    if want13:
+        lines.append(
+            '#eval IO.println ("RKV p0_13 " ++ uBriefOf verdict13)')
     if want6:
         lines.append(
             '#eval IO.println ("RKV p0_6 " ++ '
@@ -546,6 +565,16 @@ def emit(kir: dict, case: dict, module: str = "Case",
             "  native_decide",
             "",
         ]
+    if want13:
+        lines += [
+            "/-- Every LDS byte the launch reads was written before the "
+            "read. -/",
+            "theorem p0_13_lds_read_after_write :",
+            "    ldsInitSafe kernel launch ldsMap maxEpochs fuel = true "
+            ":= by",
+            "  native_decide",
+            "",
+        ]
     if want3:
         lines.append("#print axioms p0_3_coverage_exactly_once")
     if want1:
@@ -554,6 +583,8 @@ def emit(kir: dict, case: dict, module: str = "Case",
         lines.append("#print axioms p0_2_barriers_agree")
     if want4:
         lines.append("#print axioms p0_4_lds_race_free")
+    if want13:
+        lines.append("#print axioms p0_13_lds_read_after_write")
     if want6:
         lines.append("#print axioms p0_6_lane_write_safe")
     if want7:

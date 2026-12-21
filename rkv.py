@@ -68,6 +68,7 @@ MODULES = ["RKV/Ops.lean",
            "RKV/Spec/Determinism.lean",
            "RKV/Spec/Mfma.lean",
            "RKV/Spec/NamedBarrier.lean",
+           "RKV/Spec/Init.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Expcnt.lean",
            "RKV/Spec/Waitcnt.lean",
@@ -77,6 +78,25 @@ MODULES = ["RKV/Ops.lean",
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
 # audit` checks that, because the difference is the whole trust argument.
 CLASS_A = [
+    # P0-13, LDS initialisation. The two sound cases are a byte nothing
+    # writes and a byte written only later; a byte written in the read's
+    # own epoch is left to P0-4.
+    "RKV.noteWrite_size",
+    "RKV.readIsUninit_of_never",
+    "RKV.readIsUninit_false_of_first",
+    "RKV.readIsUninit_mono",
+    "RKV.readVerdict_ok_of_outside",
+    "RKV.fault_iff_uninit",
+    "RKV.fault_needs_uninit",
+    "RKV.readUninit_means_never",
+    "RKV.writtenLater_has_a_write",
+    "RKV.readVerdict_ok_of_one",
+    "RKV.written_then_read_ok",
+    "RKV.scanReads_empty",
+    "RKV.safe_iff_no_finding",
+    "RKV.empty_is_safe",
+    "RKV.ldsInitSafe_iff",
+    "RKV.ldsInitSafe_of_empty_grid",
     # P0-12, matrix accumulators. Every wait-state count was
     # measured from compiled output; an unmeasured pair is refused.
     "RKV.Mfma.hot_init",
@@ -308,7 +328,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.43.0"
+VERSION = "0.44.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -422,7 +442,7 @@ def cmd_emit(args) -> int:
 
 _AX = re.compile(
     r"'[^']*\.([A-Za-z0-9_]+)' depends on axioms: \[([^\]]*)\]", re.S)
-_BRIEF = re.compile(r"^RKV (p0_\d) (.*)$", re.M)
+_BRIEF = re.compile(r"^RKV (p0_\d+) (.*)$", re.M)
 
 # The three axioms of Lean's own logic. They are sound and carry no runtime.
 _STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -442,12 +462,14 @@ SPEC_THEOREM = {
     "p0_6": "p0_6_lane_write_safe",
     "p0_7": "p0_7_accesses_in_bounds_by_range",
     "p0_8": "p0_8_accesses_in_bounds_over_a_range",
+    "p0_13": "p0_13_lds_read_after_write",
 }
 SPEC_TITLE = {
     "p0_3": "P0-3 output coverage exactly once",
     "p0_1": "P0-1 global accesses in bounds",
     "p0_2": "P0-2 barriers agree across a workgroup",
     "p0_4": "P0-4 LDS accesses are ordered by a barrier",
+    "p0_13": "P0-13 an LDS byte is written before it is read",
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
     "p0_7": "P0-7 in bounds for every work item of each launch",
@@ -632,6 +654,12 @@ def _check_ir(case: dict, case_path: pathlib.Path, args,
     # A refused load address blocks the bounds spec only. The coverage spec
     # never looks at a load, so it still runs.
     blocked: dict[str, dict] = {}
+    if "p0_13" in wanted and kir.get("lds_refusals"):
+        blocked["p0_13"] = {
+            "verdict": UNDECIDED, "title": SPEC_TITLE["p0_13"],
+            "notes": ["the slicer refused an LDS address; nothing was "
+                      "proved"]}
+        wanted = [w for w in wanted if w != "p0_13"]
     if "p0_4" in wanted and kir.get("lds_refusals"):
         blocked["p0_4"] = {
             "verdict": UNDECIDED, "title": SPEC_TITLE["p0_4"],
@@ -780,7 +808,7 @@ def cmd_check(args) -> int:
     case_path = pathlib.Path(args.case)
     case = load_case(case_path)
     ir_wanted = [k for k in ("p0_3", "p0_1", "p0_2", "p0_4",
-                            "p0_6", "p0_7", "p0_8")
+                            "p0_6", "p0_7", "p0_8", "p0_13")
                  if k in case["spec"]]
     isa_wanted = "p0_5" in case["spec"]
     if not ir_wanted and not isa_wanted:
@@ -832,7 +860,8 @@ def cmd_audit(args) -> int:
              "import RKV.Spec.Linear", "import RKV.Spec.Copy",
              "import RKV.Spec.Expcnt", "import RKV.Spec.Determinism",
              "import RKV.Spec.NamedBarrier",
-             "import RKV.Spec.Mfma"]
+             "import RKV.Spec.Mfma",
+             "import RKV.Spec.Init"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"

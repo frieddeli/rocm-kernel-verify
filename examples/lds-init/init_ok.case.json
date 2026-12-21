@@ -1,0 +1,15 @@
+{
+  "case": "lds-init-ok",
+  "kernel": "reduce_kernel",
+  "target": "gfx906",
+  "source": "examples/lds-init/init_ok.hip",
+  "ir": "examples/lds-init/init_ok.gfx906.ll",
+  "args": ["out", "in", "n"],
+  "launch": { "grid": [1, 1, 1], "block": [64, 1, 1] },
+  "values": { "n": 32 },
+  "buffers": { "out": { "bytes": 4 }, "in": { "bytes": 128 } },
+  "spec": { "p0_13": { "max_epochs": 16 } },
+  "toolchain": {
+    "ir_flags": "hipcc --cuda-device-only -O2 -gline-tables-only --offload-arch=gfx906 -S -emit-llvm"
+  }
+}

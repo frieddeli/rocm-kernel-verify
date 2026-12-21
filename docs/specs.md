@@ -1146,6 +1146,51 @@ with `s_nop 1` in place of `s_nop 2`, eighteen, which fails; and gfx942
 output, which passes on its own smaller gap. The check is exact to a single
 wait state, and it names the register and the instruction that touched it.
 
+## P0-13: an LDS byte is written before it is read
+
+**Claim.** For the launch and the argument values of the case file, every
+LDS byte the launch reads was written before the read.
+
+**Why it exists.** The project this one forked from lists a defect it does
+not cover: a block-sparse forward kernel allocated its output accumulator in
+tensor memory, never wrote it when a tile had no live key block, and the
+epilogue zeroed the leftover by scaling it by 0.0. The result was zeros most
+of the time, and a NaN whenever an earlier kernel had left an infinity
+there.
+
+AMD has no tensor memory, and the storage does not carry across. The fault
+does. LDS is not zeroed between dispatches, so a workgroup that reads an LDS
+byte no work item wrote reads whatever the last kernel left, and scaling
+that by 0.0 gives a NaN just as readily.
+
+**How it is decided.** Two passes over every work item of a workgroup. The
+first records the earliest epoch at which some work item writes each byte.
+The second checks every read against that record. Two passes are needed
+because a write by a later work item still precedes a read across a barrier,
+and one pass in work-item order would call that uninitialised.
+
+**What is reported, and what is not.** Work items are walked in an order
+this model chooses, so "written" and "read" alone cannot say which came
+first. Only two cases need no order at all, and only those are reported:
+
+| Finding | Meaning |
+|---|---|
+| `readUninit site byte epoch` | no work item writes this byte, in any epoch |
+| `writtenLater site byte epoch firstWriteEpoch` | every write to it is at a later epoch than the read |
+| `unwalkable site` | a runtime error, an access outside the LDS map, or more barriers than the epoch budget allows |
+
+A byte written in the read's own epoch is left alone. A write earlier in
+that work item's own program order does precede the read, and a write by
+another work item in the same epoch is a race, which is P0-4's finding. The
+split keeps the two specs from reporting one defect twice, and keeps this
+one from failing a kernel that is correct.
+
+`unwalkable` is a finding and not silence on purpose: this spec does not
+report PASS over a kernel it could not read.
+
+**Example.** `examples/lds-init`.
+
+
 ## P2-1: the writes to one element land in an order that does not matter
 
 Opt-in, and it changes no P0 verdict. Many kernels add floating-point values

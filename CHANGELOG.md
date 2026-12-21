@@ -1,6 +1,57 @@
 # Changelog
 
+## 0.44.0
+
+### Added: P0-13, an LDS byte is written before it is read
+
+The last row of the parent project's evidence table (E14,
+flash-attention#2906) is marked **not covered** there. A block-sparse
+forward kernel never wrote its output accumulator when a tile had no live
+key block, and the epilogue zeroed the leftover by scaling it by 0.0: zeros
+most of the time, a NaN whenever an earlier kernel had left an infinity in
+that memory.
+
+AMD has no tensor memory, so the storage does not carry across. The fault
+does. LDS is not zeroed between dispatches, so a read of a byte no work
+item wrote returns whatever the last kernel left.
+
+P0-13 decides it, with sixteen theorems. A finding is reported only where
+no order between work items is needed:
+
+- no work item writes the byte, in any epoch; or
+- every write to the byte is at a strictly later epoch than the read.
+
+A byte written in the read's own epoch is left to P0-4, which is where a
+same-epoch conflict belongs. The split keeps the two specs from reporting
+one defect twice, and keeps this one from failing a correct kernel.
+
+`examples/lds-init` is a textbook block reduction compiled for gfx906. With
+`n = 32` and a block of 64, the guarded version fails, naming byte 128
+(`s[32]`, the first slot with no input) at epoch 1 (after the first
+`__syncthreads()`) and the load at IR line 37. The version that writes the
+identity for the tail passes. The two differ by where the first LDS store
+sits: a guarded block, or the merge block every work item runs.
+
+### Fixed
+
+- An LDS load was named `S` in a site name, the letter for a store, so a
+  P0-13 finding about a read pointed the reader at a store that is not
+  there. The letter now follows the instruction. `docs/kir.md` says what
+  the letters mean.
+- The brief parser matched `p0_\d`, a single digit, so a spec numbered
+  past 9 reported ERROR ("the proof passed but nothing was evaluated")
+  instead of its verdict. P0-13 was the first to reach that path.
+
+### Status
+
+Twelve of the fourteen cited defects in the evidence table are now decided
+or refused with a stated reason, and two of those, E12 and E14, are decided
+here and listed upstream as not covered. E13, ordering between launches, is
+covered by neither and stays named as a gap.
+
 ## 0.43.0
+
+Published as part of 0.44.0; this version has no tag of its own.
 
 Measured against the parent project's evidence table, not its spec names.
 

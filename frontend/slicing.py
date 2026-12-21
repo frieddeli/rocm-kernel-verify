@@ -586,7 +586,11 @@ class Slicer:
                 continue
             self.kept_lds.add(id(ins))
             site_of[id(ins)] = len(site_names)
-            site_names.append(name_of(ins, "S"))
+            # The letter says load or store, as it does for global
+            # accesses. Every LDS access used to be named `S`, so a P0-13
+            # finding about a read pointed the reader at a store that is
+            # not there.
+            site_names.append(name_of(ins, "S" if ins.op == "store" else "L"))
 
         # 1b. Mark the value each kept LDS store writes, where it can be
         #     translated. This has to run before the next step, which hands

@@ -153,7 +153,7 @@ A site name points at the instruction a finding is about.
 |---|---|
 | `splitk.hip:77#0` | source line 77; `#0` tells apart several sites on one line |
 | `splitk.hip:53~ir536#0` | at or after source line 53; the exact IR line is 536 |
-| `ir:536S` | no source line at all; IR line 536 |
+| `ir:536S` | no source line at all; IR line 536. `S` is a store, `L` a load, `B` a barrier |
 
 The `~` form exists because at -O2 the compiler drops the line table on about
 half the LDS accesses, and because a line inlined from a ROCm header belongs

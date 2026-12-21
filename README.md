@@ -572,9 +572,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.43. Thirteen specs, sixteen worked examples, three wait-counter
+Version 0.44. Fourteen specs, seventeen worked examples, three wait-counter
 families, forty-seven targets measured, a host capture through twenty-five
-entry points, and two hundred and two theorems in the Lean kernel.
+entry points, and two hundred and eighteen theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -584,20 +584,20 @@ software-pipelined loops and an LDS double buffer, with every access
 inside a buffer for every work item the launch admits.
 
 An empty roadmap is not a claim that nothing is missing, because the
-roadmap is written here. Two defects in the evidence table below are
-covered by neither this project nor the one it forked from, and they are
-the honest statement of what is left:
+roadmap is written here. One defect in the evidence table below is
+covered by neither this project nor the one it forked from, and it is the
+honest statement of what is left:
 
 - **Ordering between launches.** A kernel that reads what a previous
   launch wrote, without the wait that makes those writes visible (E13).
-  Everything here reasons inside one launch.
-- **Reading a location before anything wrote it.** No spec tracks whether
-  a location was initialised, so a kernel that reads an accumulator it
-  never wrote is not refused and not failed (E14).
+  Everything here reasons inside one launch, and a launch boundary is not
+  modelled at all.
 
-Both are gaps, not exclusions. Neither is hard to state; both need a
-model of a launch boundary and of initialisation that this tool does not
-have yet.
+That is a gap, not an exclusion.
+
+E14, reading a location before anything wrote it, was on this list until
+P0-13 closed it. It is the second row the parent marks as not covered and
+this project decides.
 
 ## What this covers, measured against the project it forked from
 
@@ -1303,7 +1303,7 @@ reported here, with the verdict this tool actually gives.
 | E11 | a mask-elided variant the host selects for a shape it does not fit ([flash-attention#3075][e11]) | **FAIL** | P0-8 over a declared range: [`examples/family`](examples/family). |
 | E12 | a shared-memory tile overwritten in a race ([1c41d2b][e12]) | **FAIL** | [`examples/splitk-race`](examples/splitk-race). **LKV lists this one as not covered.** |
 | E13 | a missing `wait_on_dependent_grids` under dependent launch ([cutlass#2760][e13]) | **not covered** | Not covered by LKV either. Ordering between launches, which neither models. |
-| E14 | an uninitialised accumulator read, zeroed by a scale by 0.0 ([flash-attention#2906][e14]) | **not covered** | Not covered by LKV either. Nothing here tracks whether a location was written before it was read. |
+| E14 | an uninitialised accumulator read, zeroed by a scale by 0.0 ([flash-attention#2906][e14]) | **FAIL** | [`examples/lds-init`](examples/lds-init) names the byte and the epoch. **LKV lists this one as not covered.** |
 
 [e1]: https://github.com/pytorch/pytorch/issues/190857
 [e2]: https://github.com/Dao-AILab/flash-attention/pull/2755
@@ -1319,10 +1319,10 @@ reported here, with the verdict this tool actually gives.
 [e13]: https://github.com/NVIDIA/cutlass/issues/2760
 [e14]: https://github.com/Dao-AILab/flash-attention/pull/2906
 
-Eleven of the fourteen are decided or refused with a stated reason. One,
-E12, is decided here and listed upstream as not covered. Two are covered by
-neither, and are named as gaps rather than retired: see
-[Status and roadmap](#status-and-roadmap).
+Twelve of the fourteen are decided or refused with a stated reason. Two of
+those, E12 and E14, are decided here and listed upstream as not covered.
+One, E13, is covered by neither, and is named as a gap rather than retired:
+see [Status and roadmap](#status-and-roadmap).
 
 ### What the taxonomy puts outside Lean's reach
 

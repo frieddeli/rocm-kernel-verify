@@ -40,6 +40,43 @@ neither, and are now named in the roadmap as gaps: ordering between
 launches, and reading a location before anything wrote it.
 
 
+## 0.44.0 — closing the last row either project could close
+
+Why: the evidence table left two rows covered by neither project. One, E13,
+needs a model of a launch boundary and is a real gap. The other, E14, does
+not: it is about reading a location before anything wrote it, and the only
+thing NVIDIA-specific about it is the storage.
+
+Read what E14 actually claims. A kernel allocated an accumulator, never
+wrote it on a path where a tile had no work, and the epilogue scaled the
+leftover by 0.0. Zeros most of the time; a NaN when an earlier kernel left
+an infinity there. Nothing in that depends on tensor memory. LDS is not
+zeroed between dispatches either.
+
+Built P0-13 with sixteen theorems. The design question was what can be
+reported without an order between work items, since the model chooses that
+order. Two cases need none: a byte nothing writes, and a byte whose every
+write is at a strictly later epoch than the read. A byte written in the
+read's own epoch is left to P0-4, where a same-epoch conflict belongs.
+
+Compiled a textbook block reduction for gfx906, with n = 32 and a block of
+64. The guarded version fails, naming byte 128 -- s[32], the first slot with
+no input -- at epoch 1, after the first barrier. The version that writes the
+identity for the tail passes. The two differ only in where the first LDS
+store sits: a guarded block, or the merge block every work item runs.
+
+Two tool faults surfaced while wiring it, both found by running the case:
+
+- An LDS load was named `S` in a site name, the letter for a store, so the
+  first finding pointed the reader at a store that is not at that line.
+- The brief parser matched `p0_\d`, one digit, so any spec past 9 reported
+  ERROR instead of its verdict. P0-13 was the first to reach that path.
+
+1005 checks pass. Twelve of the fourteen cited defects are decided or
+refused with a stated reason; E12 and E14 are decided here and listed
+upstream as not covered; E13 stays named as a gap.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

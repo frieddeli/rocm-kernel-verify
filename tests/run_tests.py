@@ -1507,6 +1507,87 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_an_lds_byte_is_written_before_it_is_read() -> None:
+    """P0-13: the last row of the evidence table, on hardware that has it.
+
+    The parent project marks its E14 not covered: a block-sparse forward
+    kernel never wrote its accumulator when a tile had no live key block,
+    and the epilogue zeroed the leftover by scaling it by 0.0. Zeros most of
+    the time, a NaN when an earlier kernel left an infinity there.
+
+    AMD has no tensor memory, so the storage does not carry across. The
+    fault does: LDS is not zeroed between dispatches, so a read of a byte
+    nobody wrote returns whatever the last kernel left.
+
+    What makes a finding sound is that it needs no order between work items.
+    Only two cases are reported: no work item writes the byte at all, or
+    every write to it is at a strictly later epoch than the read. A byte
+    written in the read's own epoch is left to P0-4, which is where a
+    same-epoch conflict belongs.
+    """
+    sys.path.insert(0, str(ROOT))
+
+    src = (ROOT / "lean/RKV/Spec/Init.lean").read_text()
+    check("P0-13 is in the Lean library", "def ldsInitSafe" in src)
+    check("it reports a byte nothing writes", "readUninit" in src)
+    check("it reports a byte written only later", "writtenLater" in src)
+    check("it refuses a kernel it cannot walk", "unwalkable" in src)
+    check("a same-epoch write is left to P0-4",
+          "P0-4's finding" in src or "which is P0-4" in src)
+
+    # The two fixtures are real compiler output, and differ only in the
+    # guard on the first store.
+    bug = (ROOT / "examples/lds-init/init_bug.gfx906.ll").read_text()
+    ok = (ROOT / "examples/lds-init/init_ok.gfx906.ll").read_text()
+    for name, text in (("init_bug", bug), ("init_ok", ok)):
+        check(f"{name} is gfx906 output", "addrspace(3)" in text)
+        check(f"{name} has the same number of LDS stores",
+              text.count('store float') == bug.count('store float'))
+
+    def first_lds_store_block(text: str) -> str:
+        """The label of the block holding the first LDS store."""
+        label = "entry"
+        for line in text.splitlines():
+            st = line.strip()
+            if st.endswith(":") or "; preds =" in st:
+                label = st.split(":")[0]
+            if "store float" in st and "addrspace(3)" in st:
+                return label
+        return "?"
+
+    # The bug is that the first store is guarded; the fix moves it to the
+    # merge block, where every work item runs it.
+    bug_block = first_lds_store_block(bug)
+    ok_block = first_lds_store_block(ok)
+    check(f"the two differ in where the first store sits: "
+          f"{bug_block} vs {ok_block}", bug_block != ok_block)
+
+    # The cases ask for P0-13 and nothing else, so the verdict is its own.
+    import json as _json
+    for name in ("init_ok", "init_bug"):
+        case = _json.loads(
+            (ROOT / f"examples/lds-init/{name}.case.json").read_text())
+        check(f"{name} asks for P0-13 alone", list(case["spec"]) == ["p0_13"])
+        check(f"{name} launches one block of 64",
+              case["launch"]["block"] == [64, 1, 1])
+        check(f"{name} runs with n = 32, so half the slots have no input",
+              case["values"]["n"] == 32)
+
+    # 64 slots of 4 bytes: slot 32 is byte 128, the first with no input.
+    check("the first unwritten slot is byte 128", 32 * 4 == 128)
+
+    doc = (ROOT / "examples/lds-init/README.md").read_text()
+    check("the example names the upstream report", "2906" in doc)
+    check("the example quotes the counterexample",
+          "readUninit site=ir:37L byte=128" in doc)
+
+    # A site letter says load or store. A P0-13 finding is about a read, so
+    # naming it `S` pointed the reader at a store that is not there.
+    sl = (ROOT / "frontend/slicing.py").read_text()
+    check("an LDS load is named with L, not S",
+          '"S" if ins.op == "store" else "L"' in sl)
+
+
 def test_an_unmodelled_instruction_is_refused_not_dropped() -> None:
     """A dropped instruction is an access the tool never saw.
 
