@@ -1076,6 +1076,52 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+### The library was compiled for a long time, and never run
+
+`make -C host check` compiles the capture library against a stub of the HIP
+declarations and says so in its own comment: "it cannot be run". For
+twenty-five interposed entry points that was the whole test.
+
+It hid four real defects, and running it on a GPU found all four.
+
+| Defect | Why the stub missed it |
+|---|---|
+| `hipStreamBeginCapture` declared with `unsigned` where HIP takes `hipStreamCaptureMode` | The stub agreed with the hook. Against the real header it does not compile. |
+| `hipStreamIsCapturing` likewise, and `status != 0` counted an **invalidated** capture as active | An invalidated capture produces no graph, so a launch during it belongs to none. |
+| `hipGraphExecMemcpyNodeSetParams` declared with a `const` pointer where HIP takes a plain one | Same. |
+| Two `censusOf` calls outside the `if` meant to guard them | The compiler warned, under `-Wmisleading-indentation`. Nothing made that stop the build. |
+
+The last was a real bug, not a style complaint: a failed instantiate still
+emitted a node census. `check` now passes `-Werror`, and the stub declares
+what the real header declares rather than what is convenient.
+
+`host/test/graph/graph_exercise.hip` is the program that found them. It
+adds every node kind to one graph, instantiates it, replaces two extents,
+updates the exec, and captures a second graph from a stream. On ROCm 7.14
+and gfx906 every call returned `hipSuccess`, `hipGraphGetNodes` said **ten
+nodes**, and the library recorded **exactly ten** for that graph. The child
+graph's own node was recorded under the child's handle, and the child
+census said one.
+
+`tests/fixtures/real_graph.jsonl` is that run's trace. It is the only
+fixture here a real runtime wrote, and P0-9 decides six copy nodes in it
+with none refused.
+
+The run also found three faults in the **reporting** that hand-written
+fixtures had not. A memory-free node fell through to a fallback label. A
+freed pointer was announced as a callback. And an executable graph updated
+from the graph it was instantiated from was refused as though its
+parameters had changed, when they were the ones already decided. That last
+is the one that mattered: a report whose refusals are mostly false is one
+whose refusals stop being read.
+
+One caveat, and it is not this tool's: on ROCm 7.14 the exercise hangs in
+`hipStreamSynchronize` after launching a graph that holds a memory-free
+node, spinning at full CPU. It hangs identically without the library
+preloaded, so it is a runtime behaviour rather than an interposition fault.
+The trace is complete up to that point because every record is flushed as
+it is written.
+
 ### A graph that allocates its own buffers
 
 `hipPointerGetAttribute` answers for memory that exists. A graph allocation

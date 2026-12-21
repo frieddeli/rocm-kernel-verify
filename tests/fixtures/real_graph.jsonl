@@ -1,0 +1,18 @@
+{"record":"launch","n":0,"entry":"hipGraphAddKernelNode","stub":99162137314520,"symbol":null,"grid":[1,1,1],"block":[256,1,1],"shared":0,"graph":99162361068272,"node":99162361094256,"refused":"RKV_SIG is not set, so no argument was read; run `rkv.py signature` and set it"}
+{"record":"copy","entry":"hipGraphAddMemcpyNode1D","bytes":1024,"kind":3,"graph":99162361068272,"node":99162361114176,"dst":{"base":125560644702208,"size":1024,"off":0},"src":{"base":125560644698112,"size":1024,"off":0}}
+{"record":"copy","entry":"hipGraphAddMemsetNode","bytes":1024,"kind":0,"graph":99162361068272,"node":99162361114672,"dst":{"base":125560644702208,"size":1024,"off":0},"src":{"base":125560644702208,"size":1024,"off":0}}
+{"record":"opaque","entry":"hipGraphAddEmptyNode","kind":"empty","graph":99162361068272,"node":99162361099040}
+{"record":"opaque","entry":"hipGraphAddEventRecordNode","kind":"event","graph":99162361068272,"node":99162361086176}
+{"record":"opaque","entry":"hipGraphAddHostNode","kind":"host","graph":99162361068272,"node":99162361115376,"fn":99162137309456}
+{"record":"copy","entry":"hipGraphAddMemcpyNode1D","bytes":1024,"kind":3,"graph":99162361069216,"node":99162361115632,"dst":{"base":125560644698112,"size":1024,"off":0},"src":{"base":125560644702208,"size":1024,"off":0}}
+{"record":"opaque","entry":"hipGraphAddChildGraphNode","kind":"child","graph":99162361068272,"node":99162361123776,"fn":99162361069216}
+{"record":"census","entry":"hipGraphAddChildGraphNode","graph":99162361069216,"nodes":1}
+{"record":"copy","entry":"hipGraphAddMemcpyNode","bytes":1024,"kind":3,"graph":99162361068272,"node":99162361096272,"dst":{"base":125560644702208,"size":1024,"off":0},"src":{"base":125560644698112,"size":1024,"off":0}}
+{"record":"alloc","entry":"hipGraphAddMemAllocNode","graph":99162361068272,"node":99162361125136,"ptr":125560546131968,"bytes":1024}
+{"record":"opaque","entry":"hipGraphAddMemFreeNode","kind":"memfree","graph":99162361068272,"node":99162361085936,"fn":125560546131968}
+{"record":"graph","entry":"hipGraphInstantiate","exec":99162361126256,"graph":99162361068272}
+{"record":"census","entry":"hipGraphInstantiate","graph":99162361068272,"nodes":10}
+{"record":"copy","entry":"hipGraphExecMemsetNodeSetParams","bytes":512,"kind":0,"exec":99162361126256,"node":99162361114672,"dst":{"base":125560644702208,"size":1024,"off":0},"src":{"base":125560644702208,"size":1024,"off":0}}
+{"record":"copy","entry":"hipGraphExecMemcpyNodeSetParams1D","bytes":512,"kind":3,"exec":99162361126256,"node":99162361114176,"dst":{"base":125560644702208,"size":1024,"off":0},"src":{"base":125560644698112,"size":1024,"off":0}}
+{"record":"update","entry":"hipGraphExecUpdate","exec":99162361126256,"graph":99162361068272,"result":0,"took":true}
+{"record":"graph","entry":"hipGraphLaunch","exec":99162361126256}

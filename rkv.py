@@ -265,7 +265,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.37.0"
+VERSION = "0.38.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1295,13 +1295,18 @@ def cmd_copies(args: argparse.Namespace) -> int:
                      "and the position, which this library does not model. "
                      "A\n  reading that understated them would be a wrong "
                      "PASS."),
+        "memfree": ("After this node the pointer is not valid. Whether a "
+                    "copy is ordered\n  before or after the free is a "
+                    "question about the graph's edges, and\n  this "
+                    "library records nodes. Saying otherwise would claim an "
+                    "ordering\n  nothing here established."),
         "child": ("A child graph node is one node of this graph, and what "
                   "it holds is\n  another graph entirely. That graph's own "
                   "nodes are a separate\n  question, and this trace "
                   "answers it only if it holds a census for it."),
     }
     label = {"host": "host callback", "memcpy3d": "3D memory-copy",
-             "child": "child graph"}
+             "child": "child graph", "memfree": "memory-free"}
     for (g, kind), rs in sorted(kinds.items(), key=lambda kv: str(kv[0])):
         # A child graph whose own nodes all add up needs no refusal here:
         # the child is counted when it is added as a child node, and its
@@ -1324,8 +1329,10 @@ def cmd_copies(args: argparse.Namespace) -> int:
             fn = r.get("fn")
             extra = ""
             if fn is not None:
-                extra = (f", child graph {fn}" if kind == "child"
-                         else f", callback at {fn}")
+                extra = {"child": f", child graph {fn}",
+                         "host": f", callback at {fn}",
+                         "memfree": f", frees {fn}"}.get(
+                             kind, f", handle {fn}")
             print(f"  - node {r.get('node', '?')}{extra}")
         print("  " + why.get(kind, "This node kind has no verdict here."))
 
@@ -1333,8 +1340,26 @@ def cmd_copies(args: argparse.Namespace) -> int:
     # verdict about that exec was about the graph it was instantiated from,
     # and it now runs another graph's parameters. A verdict nobody
     # retracted is worse than no verdict.
+    # Which graph each exec was instantiated from. An update that names
+    # that same graph replaces the parameters with the ones they already
+    # were, so the verdict is still about the right graph. Refusing it
+    # would be a false refusal, and a report whose refusals are mostly
+    # false is one whose refusals stop being read.
+    came_from = {r["exec"]: r["graph"] for r in records
+                 if r.get("record") == "graph" and "exec" in r
+                 and "graph" in r
+                 and str(r.get("entry", "")).startswith(
+                     "hipGraphInstantiate")}
     took = [r for r in records
-            if r.get("record") == "update" and r.get("took")]
+            if r.get("record") == "update" and r.get("took")
+            and came_from.get(r.get("exec")) != r.get("graph")]
+    same = [r for r in records
+            if r.get("record") == "update" and r.get("took")
+            and came_from.get(r.get("exec")) == r.get("graph")]
+    for r in same:
+        print(f"note     : executable graph {r.get('exec', '?')} was "
+              f"updated from the graph it was instantiated from, so its "
+              f"parameters are the ones already decided")
     for r in took:
         incomplete = True
         print(f"{UNDECIDED}: executable graph {r.get('exec', '?')}: its "

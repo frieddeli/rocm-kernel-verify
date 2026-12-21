@@ -572,7 +572,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.37. Ten specs, eleven worked examples, three wait-counter
+Version 0.38. Ten specs, eleven worked examples, three wait-counter
 families, a host capture through twenty-five entry points, and
 one hundred and sixty-eight theorems in the Lean kernel.
 

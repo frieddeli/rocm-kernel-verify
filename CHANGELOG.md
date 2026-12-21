@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.38.0 — 2026-12-21
+
+### Fixed
+**The capture library had never been run.** `make -C host check` compiles
+it against a stub and says so: "it cannot be run". For twenty-five
+interposed entry points that was the whole test, and it hid four real
+defects. Running it on a GPU found all four.
+
+- `hipStreamBeginCapture` was declared with `unsigned` where HIP takes
+  `hipStreamCaptureMode`, and `hipStreamIsCapturing` likewise. Neither
+  compiles against the real header.
+- `hipStreamIsCapturing`'s result was read as `status != 0`, which counts
+  an **invalidated** capture as active. An invalidated capture produces no
+  graph, so a launch made during it belongs to none. Only
+  `hipStreamCaptureStatusActive` counts now.
+- `hipGraphExecMemcpyNodeSetParams` was declared with a `const` pointer
+  where HIP takes a plain one.
+- Two `censusOf` calls sat outside the `if` meant to guard them, so a
+  **failed** instantiate still emitted a node census. The compiler warned,
+  under `-Wmisleading-indentation`, and nothing made that stop the build.
+
+`make check` now passes `-Werror`, and the stub declares what the real
+header declares rather than what is convenient.
+
+Running it also found three faults in the reporting that hand-written
+fixtures had not: a memory-free node fell through to a fallback label, a
+freed pointer was announced as a callback, and an executable graph updated
+from the graph it was instantiated from was refused as though its
+parameters had changed, when they were the ones already decided. A report
+whose refusals are mostly false is one whose refusals stop being read.
+
+### Added
+`host/test/graph/graph_exercise.hip`, the program that found them. It adds
+every node kind to one graph, instantiates it, replaces two extents,
+updates the exec, and captures a second graph from a stream.
+
+On ROCm 7.14 and gfx906 every call returned `hipSuccess`,
+`hipGraphGetNodes` said ten nodes, and the library recorded exactly ten for
+that graph.
+
+`tests/fixtures/real_graph.jsonl`, that run's trace. It is the only fixture
+here a real runtime wrote, and P0-9 decides six copy nodes in it with none
+refused.
+
 ## 0.37.0 — 2026-12-21
 
 ### Added

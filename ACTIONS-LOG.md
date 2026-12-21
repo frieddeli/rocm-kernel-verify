@@ -1602,3 +1602,32 @@ never give. Better to leave it precisely described than half proved.
 7. Recorded a free node and answered nothing for it. Whether a copy is
    ordered before or after the free is a question about the graph's edges,
    and this library records nodes.
+
+## 0.38.0 — twenty-five hooks that had never run
+
+1. Counted what the host library's test actually proved. `make check`
+   compiles it against a stub and says so in its own comment: it cannot be
+   run. Twenty-five interposed entry points, none ever executed.
+2. Ran it, on a 16 GB slice of one MI50. The library would not even
+   compile against the real ROCm header: three hooks had the wrong
+   parameter types, and the stub had agreed with all three.
+3. Found a real bug among the warnings I had skimmed past: two census
+   calls sat outside the `if` meant to guard them, so a failed instantiate
+   still emitted a node census.
+4. Made `make check` pass -Werror, so a missed warning cannot recur, and
+   made the stub declare what the real header declares.
+5. Read the real header rather than guessing again. It showed that an
+   invalidated capture counts as a status, and my `status != 0` would have
+   credited a launch to a graph that never came to be.
+6. Re-ran. Every node kind returned hipSuccess, hipGraphGetNodes said ten,
+   and the library recorded exactly ten for that graph. The child graph's
+   node was recorded under the child's handle and its census said one.
+7. Ran the verdict on the real trace. Six copy nodes decided, none refused.
+8. The real trace found three reporting faults the fixtures had not: a
+   fallback label, a freed pointer called a callback, and an exec updated
+   from its own graph refused as though something had changed. Fixed all
+   three; the last was the one that mattered.
+9. The exercise hangs in hipStreamSynchronize after a graph with a
+   memory-free node, identically with and without the library preloaded.
+   Recorded as a runtime behaviour, not claimed as ours.
+10. Deleted the job and the claim template. Both cards free again.

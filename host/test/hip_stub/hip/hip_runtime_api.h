@@ -70,12 +70,49 @@ typedef enum hipMemcpyKind {
  * reads this struct through a pointer the application owns, so the order
  * has to agree exactly or every field would be read from the wrong place.
  */
+/* Stream capture. The mode and the status are enums in HIP, not plain
+   integers: a hook declared with `unsigned` conflicts with the real
+   declaration and will not compile against the real header. */
+typedef enum hipStreamCaptureMode {
+  hipStreamCaptureModeGlobal = 0,
+  hipStreamCaptureModeThreadLocal,
+  hipStreamCaptureModeRelaxed
+} hipStreamCaptureMode;
+
+typedef enum hipStreamCaptureStatus {
+  hipStreamCaptureStatusNone = 0,
+  hipStreamCaptureStatusActive,
+  hipStreamCaptureStatusInvalidated
+} hipStreamCaptureStatus;
+
+/* Enough of the pool properties for the allocation node's layout to match
+   the real one. The library reads `bytesize` and `dptr`, so every field
+   before them has to be the right size. */
+typedef struct hipMemLocation {
+  int type;
+  int id;
+} hipMemLocation;
+
+typedef struct hipMemPoolProps {
+  int allocType;
+  int handleTypes;
+  hipMemLocation location;
+  void *win32SecurityAttributes;
+  size_t maxSize;
+  unsigned short reserved[56];
+} hipMemPoolProps;
+
+typedef struct hipMemAccessDesc {
+  hipMemLocation location;
+  int flags;
+} hipMemAccessDesc;
+
 /* A graph allocation node. `dptr` is filled in by the call: the device
    pointer the node will produce when the graph runs. `bytesize` is how big
    it will be, which is an extent the runtime cannot be asked for yet. */
 typedef struct hipMemAllocNodeParams {
-  void *poolProps;
-  const void *accessDescs;
+  hipMemPoolProps poolProps;
+  const hipMemAccessDesc *accessDescs;
   size_t accessDescCount;
   size_t bytesize;
   void *dptr;

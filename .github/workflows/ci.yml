@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: The library must have been run, not only compiled
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_the_library_was_run_against_a_real_runtime
+
       - name: A graph must bound its own allocations
         run: |
           set -e

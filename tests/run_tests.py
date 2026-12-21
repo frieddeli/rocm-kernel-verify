@@ -1415,6 +1415,102 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_the_library_was_run_against_a_real_runtime() -> None:
+    """The capture library must have been run, not only compiled.
+
+    `make -C host check` compiles the library against a stub and says so:
+    "it cannot be run". For twenty-five interposed entry points that was
+    the whole test, and it hid four real defects. Running it on a GPU found
+    them:
+
+      - `hipStreamBeginCapture` was declared with `unsigned` where HIP
+        takes `hipStreamCaptureMode`, and `hipStreamIsCapturing` likewise.
+        Neither would compile against the real header.
+      - `hipGraphExecMemcpyNodeSetParams` was declared with a `const`
+        pointer where HIP takes a plain one. Nor would that.
+      - Two `censusOf` calls sat outside the `if` meant to guard them, so a
+        failed instantiate still emitted a node census. The compiler warned
+        under `-Wmisleading-indentation`, and nothing made that stop the
+        build. `-Werror` does now.
+
+    `host/test/graph/graph_exercise.hip` is the program that found them. It
+    adds every node kind to a graph, instantiates it, replaces two extents
+    and updates the exec. On ROCm 7.14 and gfx906 every call returned
+    `hipSuccess`, `hipGraphGetNodes` said ten, and the library recorded
+    exactly ten nodes for that graph.
+
+    `tests/fixtures/real_graph.jsonl` is that run's trace. It is the only
+    fixture here that a real runtime wrote.
+
+    Running it also found three faults in the reporting, which hand-written
+    fixtures had not: a memory-free node fell through to a fallback label,
+    a freed pointer was announced as a callback, and an exec updated from
+    the graph it was instantiated from was refused as though its
+    parameters had changed. The last is the one that mattered: a report
+    whose refusals are mostly false is one whose refusals stop being read.
+    """
+    mk = (ROOT / "host/Makefile").read_text()
+    check("the stub build treats a warning as an error",
+          "-Werror" in mk, "")
+    check("and says why", "misleading-indentation" in mk, "")
+    ex = ROOT / "host/test/graph/graph_exercise.hip"
+    check("the exercise program is kept", ex.exists(), str(ex))
+    if ex.exists():
+        src = ex.read_text()
+        for call in ("hipGraphAddKernelNode", "hipGraphAddMemcpyNode1D",
+                     "hipGraphAddMemsetNode", "hipGraphAddEmptyNode",
+                     "hipGraphAddEventRecordNode", "hipGraphAddHostNode",
+                     "hipGraphAddChildGraphNode", "hipGraphAddMemcpyNode(",
+                     "hipGraphAddMemAllocNode", "hipGraphAddMemFreeNode",
+                     "hipGraphGetNodes", "hipGraphExecUpdate",
+                     "hipGraphExecMemsetNodeSetParams",
+                     "hipGraphExecMemcpyNodeSetParams1D",
+                     "hipStreamBeginCapture", "hipStreamEndCapture"):
+            check(f"it exercises {call.rstrip('(')}", call in src, call)
+
+    trace = FIX / "real_graph.jsonl"
+    check("the real run's trace is kept", trace.exists(), str(trace))
+    if not trace.exists():
+        return
+    import json as _j
+    recs = [_j.loads(l) for l in trace.read_text().splitlines() if l.strip()]
+    check("it holds eighteen records", len(recs) == 18, str(len(recs)))
+    # The decisive number: the runtime said ten nodes, and ten were
+    # recorded. That is the census doing its job on real output.
+    cen = [r for r in recs if r.get("record") == "census"
+           and r.get("entry") == "hipGraphInstantiate"]
+    check("the runtime counted ten nodes", cen and cen[0]["nodes"] == 10,
+          str(cen))
+    g = cen[0]["graph"] if cen else None
+    got = sum(1 for r in recs
+              if r.get("record") in ("copy", "launch", "opaque", "alloc")
+              and r.get("graph") == g)
+    check("and exactly ten were recorded", got == 10, str(got))
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the real-trace verdict was skipped, no Lean build", True, "")
+        return
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/real_graph.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("every copy node in it is decided and in bounds",
+          "6 copy node(s) decided and in bounds" in out.stdout,
+          out.stdout[-300:])
+    check("the child graph adds up, and is a note not a refusal",
+          "every child's own nodes add up" in out.stdout, out.stdout[-300:])
+    check("an update from the same graph is a note, not a refusal",
+          "updated from the graph it was instantiated from" in out.stdout,
+          out.stdout[-300:])
+    check("a memory-free node is named, not left to a fallback",
+          "memory-free node(s)" in out.stdout
+          and "no verdict here" not in out.stdout, out.stdout[-300:])
+    check("and a freed pointer is not called a callback",
+          "frees 125560546131968" in out.stdout, out.stdout[-300:])
+    check("while the host callback is still refused",
+          "host callback node(s)" in out.stdout, out.stdout[-300:])
+
+
 def test_a_graph_can_bound_its_own_allocations() -> None:
     """A graph that allocates its own buffers must still be decided.
 
@@ -4237,6 +4333,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_the_library_was_run_against_a_real_runtime()
     test_a_graph_can_bound_its_own_allocations()
     test_every_extent_setter_is_seen()
     test_every_node_kind_gets_its_own_treatment()

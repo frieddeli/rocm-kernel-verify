@@ -356,7 +356,8 @@ void recordHandle(FILE *f, const char *key, const void *h) {
   fprintf(f, ",\"%s\":%llu", key, (unsigned long long)(uintptr_t)h);
 }
 
-typedef hipError_t (*StreamIsCapturingFn)(hipStream_t, unsigned *);
+typedef hipError_t (*StreamIsCapturingFn)(hipStream_t,
+                                          hipStreamCaptureStatus *);
 
 // Is this stream capturing into a graph right now? Asked of the runtime,
 // never tracked here: capture begins on one stream and spreads to another
@@ -370,9 +371,12 @@ bool streamCapturing(const void *stream) {
   static StreamIsCapturingFn fn =
       real<StreamIsCapturingFn>("hipStreamIsCapturing");
   if (!fn) return false;
-  unsigned status = 0;
+  hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
   if (fn((hipStream_t)stream, &status) != hipSuccess) return false;
-  return status != 0;      // hipStreamCaptureStatusNone == 0
+  // Only an active capture becomes a graph. An invalidated one produces
+  // none, so a launch made during it belongs to no graph and must not be
+  // credited to one.
+  return status == hipStreamCaptureStatusActive;
 }
 
 void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
@@ -1196,13 +1200,15 @@ hipError_t hipGraphAddMemFreeNode(hipGraphNode_t *pGraphNode,
   return rc;
 }
 
-typedef hipError_t (*StreamBeginCaptureFn)(hipStream_t, unsigned);
+typedef hipError_t (*StreamBeginCaptureFn)(hipStream_t,
+                                           hipStreamCaptureMode);
 typedef hipError_t (*StreamEndCaptureFn)(hipStream_t, hipGraph_t *);
 
 // A stream capture begins. Nothing is tied to a graph yet -- there is no
 // graph handle until the capture ends -- so this is recorded for the
 // reader, and the tie is made at the end.
-hipError_t hipStreamBeginCapture(hipStream_t stream, unsigned mode) {
+hipError_t hipStreamBeginCapture(hipStream_t stream,
+                                 hipStreamCaptureMode mode) {
   mark("hipStreamBeginCapture: entered");
   static StreamBeginCaptureFn fn =
       real<StreamBeginCaptureFn>("hipStreamBeginCapture");
@@ -1260,14 +1266,14 @@ hipError_t hipGraphExecMemsetNodeSetParams(
 }
 
 typedef hipError_t (*ExecMemcpyFn)(hipGraphExec_t, hipGraphNode_t,
-                                   const hipMemcpy3DParms *);
+                                   hipMemcpy3DParms *);
 
 // Replace one copy node's 3D parameters in an executable graph. Decided
 // when the new extent is one row of one slice, refused otherwise, for the
 // same reason the node-adding form is.
 hipError_t hipGraphExecMemcpyNodeSetParams(
     hipGraphExec_t hGraphExec, hipGraphNode_t node,
-    const hipMemcpy3DParms *pNodeParams) {
+    hipMemcpy3DParms *pNodeParams) {
   mark("hipGraphExecMemcpyNodeSetParams: entered");
   static ExecMemcpyFn fn =
       real<ExecMemcpyFn>("hipGraphExecMemcpyNodeSetParams");
@@ -1359,9 +1365,10 @@ hipError_t hipGraphInstantiate(hipGraphExec_t *pGraphExec, hipGraph_t graph,
   // The exec handle is an out-parameter, so the real call runs first.
   const hipError_t rc =
       fn(pGraphExec, graph, pErrorNode, pLogBuffer, bufferSize);
-  if (rc == hipSuccess && pGraphExec)
+  if (rc == hipSuccess && pGraphExec) {
     recordLink("hipGraphInstantiate", (const void *)*pGraphExec, graph);
     censusOf("hipGraphInstantiate", graph);
+  }
   return rc;
 }
 
@@ -1373,10 +1380,11 @@ hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t *pGraphExec,
       real<InstantiateFlagsFn>("hipGraphInstantiateWithFlags");
   if (!fn) return hipErrorNotSupported;
   const hipError_t rc = fn(pGraphExec, graph, flags);
-  if (rc == hipSuccess && pGraphExec)
+  if (rc == hipSuccess && pGraphExec) {
     recordLink("hipGraphInstantiateWithFlags", (const void *)*pGraphExec,
                graph);
     censusOf("hipGraphInstantiateWithFlags", graph);
+  }
   return rc;
 }
 
