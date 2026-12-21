@@ -1,5 +1,45 @@
 # Actions log
 
+## 0.43.0 — the evidence table, and a wrong PASS
+
+Why: the spec-to-spec comparison with the parent project was written here,
+so it could be answered by relabelling a row. The parent also publishes an
+evidence table: fourteen real, public, cited defects with the spec that
+should catch each. That list was written by someone else about kernels
+nobody here wrote, so it is the harder standard, and the one now reported.
+
+Built E1, the first row: an offset computed in `int32`
+(`examples/int32-offset`). P0-1 fails the 32-bit kernel and names work item
+2048, exactly the first index whose product leaves `int32`, with the offset
+reported as 2^64 - 2^31. The 64-bit kernel passes. In the IR the two differ
+by one `sext` moved across one `shl`.
+
+Built E2, the second row: a row index read from a table with no validity
+check (`examples/index-table`). Expected a refusal, because the address
+comes from a load.
+
+Got PASS.
+
+`atomicrmw` is not modelled, so the parser made it opaque, which the slicer
+refuses. But that refusal only ran on instructions the backward slice
+reached, and the atomic's result is unused. Nothing depended on it, the
+slice never reached it, the access left the model, and P0-1 bounded the two
+remaining loads. A kernel whose only out-of-bounds access was the atomic
+passed.
+
+Fixed with a forward sweep over every instruction of every live block, dead
+or not, refusing any opaque head not known to leave memory alone.
+Refuse-by-default, not a list of known-bad opcodes. Scanned every example's
+IR first: the only memory-touching opaque instruction in the repo was the
+new one, so nothing regressed. 1004 checks pass.
+
+Reported the whole table. Eleven of fourteen are decided or refused with a
+stated reason. E12, a shared-memory tile overwritten in a race, is decided
+here and listed upstream as not covered. E13 and E14 are covered by
+neither, and are now named in the roadmap as gaps: ordering between
+launches, and reading a location before anything wrote it.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

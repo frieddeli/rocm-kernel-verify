@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.43.0
+
+Measured against the parent project's evidence table, not its spec names.
+
+### Fixed: a wrong PASS
+
+`atomicrmw` is not modelled, so the parser made it an opaque instruction,
+which the slicer refuses. That refusal only ran on instructions the
+backward slice reached. An atomic whose result is unused was never
+reached, so the access left the model, and P0-1 reported PASS over a
+kernel whose only out-of-bounds access was that atomic.
+
+An unmodelled instruction is now refused by a forward sweep over every
+instruction of every live block, whether or not anything depends on it.
+The refusal names the opcode and quotes the instruction. The sweep is
+refuse-by-default: it allows a list of opaque heads that cannot touch
+memory, and refuses everything else. No existing example trips it, which
+the tests check by scanning every example's IR.
+
+### Added
+
+- `examples/int32-offset`: the first defect in the parent's evidence
+  table (pytorch#190857), an offset computed in `int32`. P0-1 fails the
+  32-bit kernel and names work item 2048, the first index whose product
+  leaves `int32`; the 64-bit kernel passes. The two differ in the IR by
+  one `sext` moved across one `shl`. `nsw` is ignored, because it encodes
+  C's rule about signed overflow rather than a promise the hardware makes.
+- `examples/index-table`: the second defect (flash-attention#2755), a row
+  index read from a table with no validity check. Refused, because the
+  address comes from a load. This is the case that found the wrong PASS.
+- `README.md`: the evidence table, fourteen cited public defects with the
+  verdict this tool gives. Eleven are decided or refused with a stated
+  reason. E12, a shared-memory tile overwritten in a race, is decided here
+  and listed upstream as not covered. Two are covered by neither and are
+  now named as gaps in the roadmap: ordering between launches, and reading
+  a location before anything wrote it.
+- `tests/run_tests.py`: a test that pins the sweep, including that it is
+  refuse-by-default rather than a list of known-bad opcodes.
+
 ## 0.42.0 — 2026-12-22
 
 **Every row of the comparison with the parent project is now answered.**

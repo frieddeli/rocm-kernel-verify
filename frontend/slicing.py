@@ -425,9 +425,51 @@ class Slicer:
 
     # ----------------------------------------------------------------- run
 
+    # Opaque heads that cannot touch memory. Anything else found in a live
+    # block is refused by `_sweep_memory`, which is the only safe default:
+    # an instruction this model drops is an access it never saw, and an
+    # access it never saw cannot be bounded.
+    _NO_MEMORY_OPAQUE = (
+        # Floating-point arithmetic.
+        "fadd", "fsub", "fmul", "fdiv", "frem", "fneg", "fcmp",
+        # Conversions.
+        "uitofp", "sitofp", "fptoui", "fptosi", "fpext", "fptrunc",
+        "bitcast", "inttoptr", "ptrtoint", "addrspacecast",
+        # Vectors and aggregates, which move values and not memory.
+        "extractelement", "insertelement", "shufflevector",
+        "extractvalue", "insertvalue",
+        "freeze",
+    )
+
+    def _sweep_memory(self) -> None:
+        """Refuse any unmodelled instruction in a live block.
+
+        `_check_supported` only sees instructions the backward slice
+        reaches, so an instruction whose result nothing uses is never
+        checked. A dead `atomicrmw` was dropped in exactly that way, and
+        P0-1 then reported PASS over a kernel whose only out-of-bounds
+        access was that atomic. A wrong PASS is the one answer this tool
+        must never give, so the sweep runs over every instruction whether
+        or not anything depends on it.
+        """
+        for label in self.order:
+            for ins in self.fn.blocks[label].instrs:
+                if ins.op != "opaque":
+                    continue
+                head = ins.attrs.get("head")
+                if head not in self._NO_MEMORY_OPAQUE:
+                    raise Refusal(
+                        f"`{head}` is not modelled, and an instruction this "
+                        "model drops is an access it never saw; an access "
+                        "it never saw cannot be bounded",
+                        ins.raw)
+
     def build(self, addrspace: int = 1) -> dict:
         fn = self.fn
         src = fn.source_file.split("/")[-1] if fn.source_file else None
+
+        # 0. Nothing unmodelled may be dropped, dead or not.
+        self._sweep_memory()
 
         # 1. Collect the stores we care about, plus every branch condition.
         stores: list[tuple[str, Instr]] = []

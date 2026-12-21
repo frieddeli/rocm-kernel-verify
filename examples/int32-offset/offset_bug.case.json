@@ -1,0 +1,18 @@
+{
+  "case": "int32-offset-bug",
+  "kernel": "offset_kernel",
+  "target": "gfx906",
+  "source": "examples/int32-offset/offset_bug.hip",
+  "ir": "examples/int32-offset/offset_bug.gfx906.ll",
+  "args": ["out", "n"],
+  "launch": { "grid": [64, 1, 1], "block": [64, 1, 1] },
+  "values": { "n": 4096 },
+  "buffers": { "out": { "bytes": 17179869184 } },
+  "spec": {
+    "p0_1": {},
+    "p0_7": {}
+  },
+  "toolchain": {
+    "ir_flags": "hipcc --cuda-device-only -O2 -gline-tables-only --offload-arch=gfx906 -S -emit-llvm"
+  }
+}

@@ -572,7 +572,7 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.42. Thirteen specs, fourteen worked examples, three wait-counter
+Version 0.43. Thirteen specs, sixteen worked examples, three wait-counter
 families, forty-seven targets measured, a host capture through twenty-five
 entry points, and two hundred and two theorems in the Lean kernel.
 
@@ -582,6 +582,22 @@ conflict for every stored value the frontend can translate. And P0-7
 proves the split-K kernel in bounds: 40 blocks, 558 registers, two
 software-pipelined loops and an LDS double buffer, with every access
 inside a buffer for every work item the launch admits.
+
+An empty roadmap is not a claim that nothing is missing, because the
+roadmap is written here. Two defects in the evidence table below are
+covered by neither this project nor the one it forked from, and they are
+the honest statement of what is left:
+
+- **Ordering between launches.** A kernel that reads what a previous
+  launch wrote, without the wait that makes those writes visible (E13).
+  Everything here reasons inside one launch.
+- **Reading a location before anything wrote it.** No spec tracks whether
+  a location was initialised, so a kernel that reads an accumulator it
+  never wrote is not refused and not failed (E14).
+
+Both are gaps, not exclusions. Neither is hard to state; both need a
+model of a launch boundary and of initialisation that this tool does not
+have yet.
 
 ## What this covers, measured against the project it forked from
 
@@ -1261,6 +1277,91 @@ Not done:
 
 Nothing. Every entry above was closed by
 building or by measuring.
+
+
+## The same question, asked with real bugs
+
+The comparison above maps spec to spec, and the mapping is this project's
+own. A spec name can be answered on paper by relabelling it. A bug cannot.
+
+LKV's [`references/bug_taxonomy.md`][tax] carries an evidence table: fourteen
+real, public, cited defects in PyTorch, FlashAttention and CUTLASS, each
+with the spec that should catch it. That list was written by someone else,
+about kernels nobody here wrote. It is the harder test, so it is the one
+reported here, with the verdict this tool actually gives.
+
+[tax]: https://github.com/facebookresearch/lean_kernel_verify/blob/main/references/bug_taxonomy.md
+
+| # | The defect | Here | Evidence |
+|---|---|---|---|
+| E1 | int32 pointer offsets, illegal access past `INT32_MAX` ([pytorch#190857][e1]) | **FAIL** | [`examples/int32-offset`](examples/int32-offset) names work item 2048, the first index whose product leaves `int32`. |
+| E2 | atomic add at row -1, from an unchecked index table ([flash-attention#2755][e2]) | **refused** | [`examples/index-table`](examples/index-table). The address comes from a load, so neither tool can bound it; LKV refuses the same shape for the same reason. |
+| E3 | a tile-rounded tail lands on the next sequence's rows ([2865a89][e3]) | **FAIL** | Bounds and coverage over a shape family: [`examples/family`](examples/family). |
+| E4 | an early exit never writes its own slot and writes another's ([flash-attention#2842][e4]) | **FAIL** | Coverage exactly once: [`examples/splitk-bug`](examples/splitk-bug) reports `doubleWrite` with the element. |
+| E5-E9 | warps disagree on counts or trip counts, and the kernel hangs ([#2760][e5], [#2705][e6], [cutlass#3782][e7], [cutlass#3783][e8], 4.3.0) | **FAIL** | [`examples/barrier-bug`](examples/barrier-bug) and [`examples/named-barrier`](examples/named-barrier), which names the barrier id signalled but never set up. |
+| E10 | a lane election inside a copy ([cutlass#2879][e10]) | **FAIL** | [`examples/lane-conflict`](examples/lane-conflict): a stored value that reads a lane id. |
+| E11 | a mask-elided variant the host selects for a shape it does not fit ([flash-attention#3075][e11]) | **FAIL** | P0-8 over a declared range: [`examples/family`](examples/family). |
+| E12 | a shared-memory tile overwritten in a race ([1c41d2b][e12]) | **FAIL** | [`examples/splitk-race`](examples/splitk-race). **LKV lists this one as not covered.** |
+| E13 | a missing `wait_on_dependent_grids` under dependent launch ([cutlass#2760][e13]) | **not covered** | Not covered by LKV either. Ordering between launches, which neither models. |
+| E14 | an uninitialised accumulator read, zeroed by a scale by 0.0 ([flash-attention#2906][e14]) | **not covered** | Not covered by LKV either. Nothing here tracks whether a location was written before it was read. |
+
+[e1]: https://github.com/pytorch/pytorch/issues/190857
+[e2]: https://github.com/Dao-AILab/flash-attention/pull/2755
+[e3]: https://github.com/Dao-AILab/flash-attention/commit/2865a891a90c01f21d9d1390c063b4fbf2331fd1
+[e4]: https://github.com/Dao-AILab/flash-attention/issues/2842
+[e5]: https://github.com/Dao-AILab/flash-attention/issues/2760
+[e6]: https://github.com/Dao-AILab/flash-attention/pull/2705
+[e7]: https://github.com/NVIDIA/cutlass/issues/3782
+[e8]: https://github.com/NVIDIA/cutlass/issues/3783
+[e10]: https://github.com/NVIDIA/cutlass/issues/2879
+[e11]: https://github.com/Dao-AILab/flash-attention/issues/3075
+[e12]: https://github.com/Dao-AILab/flash-attention/commit/1c41d2b0e5021907374e9509250ad7a22e5693bd
+[e13]: https://github.com/NVIDIA/cutlass/issues/2760
+[e14]: https://github.com/Dao-AILab/flash-attention/pull/2906
+
+Eleven of the fourteen are decided or refused with a stated reason. One,
+E12, is decided here and listed upstream as not covered. Two are covered by
+neither, and are named as gaps rather than retired: see
+[Status and roadmap](#status-and-roadmap).
+
+### What the taxonomy puts outside Lean's reach
+
+Its first section divides the work by tool, and three of its six rows are
+not proof work at all:
+
+| Dimension | The taxonomy's tool |
+|---|---|
+| Numerical accuracy, rounding | tests against an FP64 reference |
+| Performance, bank conflicts, occupancy | a profiler |
+| Loud config failures, compile errors | a CI compile sweep |
+
+Those stay out of scope here for the reason given there, not because this
+project chose it. The exception is the determinism of a reduction, which is
+not accuracy but order: P2-1 decides it, and
+[`examples/splitk-determinism`](examples/splitk-determinism) shows a float
+`atomicAdd` on gfx906 compiling to a compare-and-swap loop rather than a
+float add.
+
+### E2 found a wrong PASS
+
+The index-table case was written to be refused, and at first it was not. It
+returned **PASS**.
+
+`atomicrmw` is not modelled, so the parser made it an opaque instruction,
+which the slicer refuses. But that refusal only ran on instructions the
+backward slice reached, and the atomic's result is unused. Nothing depended
+on it, the slice never reached it, and the access left the model. P0-1 then
+bounded the two remaining loads and passed a kernel whose only
+out-of-bounds access was the atomic.
+
+A wrong PASS is the one answer this tool must never give. An unmodelled
+instruction is now refused by a forward sweep over every instruction of
+every live block, dead or not, and the sweep names what it refused. No
+other example trips it, which the tests check by scanning every example's
+IR for opaque opcodes.
+
+That is what the exercise was for. Reading a taxonomy row and agreeing with
+it proves nothing; running the case is what found the bug.
 
 
 ## Licence

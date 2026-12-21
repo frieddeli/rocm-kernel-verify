@@ -66,6 +66,20 @@ silently returns the wrong data. Those are the expensive bugs.
 block P0-3, which never looks at a load. It blocks P0-1 only, and P0-1 then
 reports UNDECIDED while P0-3 still reports its own verdict.
 
+**An unmodelled instruction is refused, never dropped.** Before a slice is
+taken, a forward sweep reads every instruction of every live block and
+refuses any opaque head not on the list of heads that cannot touch memory.
+The sweep runs whether or not anything depends on the instruction.
+
+This is not a precaution. P0-1 once reported PASS over a kernel whose only
+out-of-bounds access was an `atomicrmw`: the instruction was opaque, which
+the slicer refuses, but the refusal ran only on instructions the backward
+slice reached, and the atomic's result was unused. The access left the
+model and the remaining two loads were in bounds. A wrong PASS is the one
+answer this tool must never give, and the direction of the default is what
+prevents it: an opcode this model has never seen is refused, not assumed
+harmless. See `examples/index-table`.
+
 ## P0-2: barriers agree across a workgroup
 
 **Claim.** For the launch and the argument values of the case file, every

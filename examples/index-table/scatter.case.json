@@ -1,0 +1,19 @@
+{
+  "case": "index-table",
+  "kernel": "scatter_kernel",
+  "target": "gfx906",
+  "source": "examples/index-table/scatter.hip",
+  "ir": "examples/index-table/scatter.gfx906.ll",
+  "args": ["out", "idx", "val", "n"],
+  "launch": { "grid": [1, 1, 1], "block": [64, 1, 1] },
+  "values": { "n": 64 },
+  "buffers": {
+    "out": { "bytes": 256 },
+    "idx": { "bytes": 256 },
+    "val": { "bytes": 256 }
+  },
+  "spec": { "p0_1": {}, "p0_7": {} },
+  "toolchain": {
+    "ir_flags": "hipcc --cuda-device-only -O2 -gline-tables-only --offload-arch=gfx906 -S -emit-llvm"
+  }
+}

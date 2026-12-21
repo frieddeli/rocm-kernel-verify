@@ -1507,6 +1507,92 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_an_unmodelled_instruction_is_refused_not_dropped() -> None:
+    """A dropped instruction is an access the tool never saw.
+
+    This test exists because the tool gave a wrong PASS.
+
+    `examples/index-table` is the shape of FlashAttention PR 2755: a row
+    index read from a table where -1 marks an invalid slot, used with no
+    validity check, so the atomic add lands at row -1. The access compiles
+    to `atomicrmw fadd`, which this model does not describe, so the parser
+    made it an opaque instruction. That much was by design.
+
+    The fault was what happened next. `_check_supported` refuses an opaque
+    instruction, but it only ever ran on instructions the backward slice
+    reached, and the atomic's result is unused. Nothing depended on it, the
+    slice never reached it, the refusal never fired, and the access left the
+    model entirely. P0-1 then bounded the two remaining loads and reported
+    PASS over a kernel whose only out-of-bounds access was the atomic.
+
+    A wrong PASS is the one answer this tool must never give, so the sweep
+    now runs over every instruction of every live block whether or not
+    anything depends on it.
+    """
+    sys.path.insert(0, str(ROOT))
+    from frontend import llir
+    from frontend.slicing import Refusal
+
+    ir = ROOT / "examples/index-table/scatter.gfx906.ll"
+    check("the index-table IR is on disk", ir.exists())
+    text = ir.read_text()
+    check("it holds the atomic the model does not describe",
+          "atomicrmw fadd" in text)
+    check("the atomic's result is unused, which is what hid it",
+          not any(line.strip().startswith("%19") or " %18" in line
+                  for line in text.splitlines()
+                  if "atomicrmw" not in line and "=" in line))
+
+    mod = llir.parse_module(text)
+    fn = mod["scatter_kernel"]
+    opaque = [ins for b in fn.blocks.values() for ins in b.instrs
+              if ins.op == "opaque"]
+    heads = {ins.attrs.get("head") for ins in opaque}
+    check("the parser left it opaque rather than guessing", "atomicrmw" in heads)
+
+    # The case must refuse, and the refusal must name the instruction.
+    import json as _json
+    case = _json.loads(
+        (ROOT / "examples/index-table/scatter.case.json").read_text())
+    check("the case asks for the bounds specs", "p0_1" in case["spec"])
+
+    from frontend.slicing import Slicer
+    arg_names = {i: n for i, n in enumerate(case["args"])}
+    refused = None
+    try:
+        Slicer(fn, arg_names).build(1)
+    except Refusal as exc:
+        refused = str(exc)
+    check("the slicer refuses the kernel", refused is not None)
+    check("the refusal names the instruction",
+          refused is not None and "atomicrmw" in refused)
+    check("the refusal says why a drop is unsafe",
+          refused is not None and "never saw" in refused)
+
+    # Refuse-by-default is the whole point: the sweep must not be a list of
+    # known-bad opcodes, which the next unknown one would walk straight past.
+    safe = Slicer._NO_MEMORY_OPAQUE
+    check("the sweep allows float arithmetic", "fadd" in safe)
+    check("the sweep allows value conversions", "bitcast" in safe)
+    for bad in ("atomicrmw", "cmpxchg", "store", "load", "call", "invoke",
+                "va_arg", "landingpad", "alloca"):
+        check(f"the sweep does not allow `{bad}`", bad not in safe)
+
+    # Every example that passes today must still pass: a sweep that refused
+    # real kernels would be sound and useless.
+    seen = set()
+    for f in sorted((ROOT / "examples").rglob("*.ll")):
+        m = llir.parse_module(f.read_text())
+        for fname, g in m.items():
+            for b in g.blocks.values():
+                for ins in b.instrs:
+                    if ins.op == "opaque":
+                        seen.add(ins.attrs.get("head"))
+    unexpected = seen - set(safe) - {"atomicrmw"}
+    check(f"no other example trips the sweep: {sorted(unexpected)}",
+          not unexpected)
+
+
 def test_a_matrix_accumulator_waits() -> None:
     """P0-12: a matrix destination is not touched before its wait states.
 
