@@ -299,8 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes seventeen entry points",
-          len(hooks) == 17,
+    check("the library interposes twenty-one entry points",
+          len(hooks) == 21,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -312,7 +312,9 @@ def test_docs() -> None:
              8: "eight", 9: "nine", 10: "ten", 11: "eleven",
              12: "twelve", 13: "thirteen", 14: "fourteen",
              15: "fifteen", 16: "sixteen", 17: "seventeen",
-             18: "eighteen", 19: "nineteen", 20: "twenty"}
+             18: "eighteen", 19: "nineteen", 20: "twenty",
+             21: "twenty-one", 22: "twenty-two",
+             23: "twenty-three", 24: "twenty-four"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
         said = re.findall(r"(\w+) entry points", text)
@@ -1408,6 +1410,93 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_every_node_kind_gets_its_own_treatment() -> None:
+    """Each graph node kind must get the answer it deserves, not one answer.
+
+    The node census refuses a graph whose nodes it did not see. That is
+    right, and it leaves a question: how many node kinds does this library
+    still not see? Four more are interposed, and they do not all deserve
+    the same treatment.
+
+      hipGraphAddMemcpyNode           decided when its extent is flat,
+                                      refused otherwise
+      hipGraphAddEventRecordNode      no verdict needed: no memory
+      hipGraphAddEventWaitNode        no verdict needed: no memory
+      hipGraphAddChildGraphNode       decided when the child's own nodes
+                                      add up, refused otherwise
+
+    A 3D copy is bounded exactly only when its extent is one row of one
+    slice. Past that the bytes it touches depend on the pitch, the xsize
+    and the position, and a reading that understated them would be a wrong
+    PASS. So it is refused -- but recorded, which earns its place: the node
+    counts in the census and is named in the report, instead of leaving the
+    whole graph refused for holding something nobody saw.
+
+    A child graph is never instantiated, so it would never be counted. It
+    is counted when it is added as a child node instead, which is what lets
+    a child whose own nodes add up be decided rather than refused.
+    """
+    lib = (ROOT / "host/rkv_capture.cpp").read_text()
+    for hook in ("hipGraphAddMemcpyNode", "hipGraphAddEventRecordNode",
+                 "hipGraphAddEventWaitNode", "hipGraphAddChildGraphNode"):
+        check(f"the library interposes {hook}", f'"{hook}"' in lib, "")
+    check("a 3D copy is decided only when it is flat",
+          "const bool flat =" in lib and "e.height <= 1" in lib, "")
+    check("and an array source is not treated as a pointer",
+          "!pCopyParams->srcArray" in lib, "")
+    check("a child graph is counted where it is added",
+          'censusOf("hipGraphAddChildGraphNode"' in lib, "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the node-kind verdicts were skipped, no Lean build",
+              True, "")
+        return
+
+    for name, want, why in (
+            ("copies_quiet_nodes", "PASS",
+             "event and empty nodes touch no memory"),
+            ("copies_node_kinds", "UNDECIDED",
+             "a 3D copy's extent is not bounded here"),
+            ("copies_child_graph", "UNDECIDED",
+             "the child graph's own nodes are unaccounted for"),
+            ("copies_child_ok", "PASS",
+             "the child graph's own nodes add up")):
+        out = subprocess.run(
+            ["python3", "-I", "rkv.py", "copies",
+             "--trace", f"tests/fixtures/{name}.jsonl"],
+            cwd=ROOT, capture_output=True, text=True)
+        check(f"{name} reads as {want}, because {why}",
+              want in out.stdout, out.stdout[-300:])
+
+    # An event node must not be reported as a refusal: it needs no verdict,
+    # and naming it would be noise a reader has to learn to ignore.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_quiet_nodes.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("an event node raises nothing",
+          "event" not in out.stdout.lower(), out.stdout[-200:])
+
+    # The 3D refusal must give the reason, not just the kind.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_node_kinds.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("the 3D refusal gives its reason",
+          "row of one slice" in out.stdout, out.stdout[-300:])
+    check("and says what a looser reading would cost",
+          "wrong PASS" in out.stdout, out.stdout[-300:])
+
+    # And the child graph's own copy node must actually be decided, not
+    # merely counted.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_child_ok.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("the child's own copy node is decided too",
+          "2 copy node(s) decided" in out.stdout, out.stdout[-300:])
 
 
 def test_a_stream_captured_graph_counts_as_a_graph() -> None:
@@ -4029,6 +4118,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_every_node_kind_gets_its_own_treatment()
     test_a_stream_captured_graph_counts_as_a_graph()
     test_a_verdict_is_retracted_when_the_parameters_change()
     test_a_graph_knows_what_it_did_not_see()

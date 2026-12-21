@@ -70,6 +70,38 @@ typedef enum hipMemcpyKind {
  * reads this struct through a pointer the application owns, so the order
  * has to agree exactly or every field would be read from the wrong place.
  */
+/* The 3D copy parameters. A copy stated this way is only sometimes a flat
+   one, and only the flat case can be bounded exactly from these fields. */
+typedef struct hipPitchedPtr {
+  void *ptr;
+  size_t pitch;
+  size_t xsize;
+  size_t ysize;
+} hipPitchedPtr;
+
+typedef struct hipPos {
+  size_t x;
+  size_t y;
+  size_t z;
+} hipPos;
+
+typedef struct hipExtent {
+  size_t width;
+  size_t height;
+  size_t depth;
+} hipExtent;
+
+typedef struct hipMemcpy3DParms {
+  void *srcArray;
+  hipPos srcPos;
+  hipPitchedPtr srcPtr;
+  void *dstArray;
+  hipPos dstPos;
+  hipPitchedPtr dstPtr;
+  hipExtent extent;
+  hipMemcpyKind kind;
+} hipMemcpy3DParms;
+
 /* A host callback node. The callback is arbitrary host code, so nothing
    here says what it reads or writes. */
 /* What hipGraphExecUpdate reports. Only "success" means the exec took the

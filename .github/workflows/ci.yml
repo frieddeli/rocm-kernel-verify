@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: Every node kind must get its own treatment
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_every_node_kind_gets_its_own_treatment
+
       - name: A stream-captured graph must count as a graph
         run: |
           set -e

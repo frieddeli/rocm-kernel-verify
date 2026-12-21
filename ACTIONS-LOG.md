@@ -1541,3 +1541,22 @@ never give. Better to leave it precisely described than half proved.
    untied.
 8. Checked the arithmetic does real work: one more node in the census and
    the same trace is refused.
+
+## 0.35.0 — one answer per node kind
+
+1. Asked how many graph node kinds the library still did not see, rather
+   than stopping at the ones already fixed. Four.
+2. Resisted giving them one answer. A node that touches no memory needs no
+   verdict; a node whose extent cannot be bounded needs a refusal; a child
+   graph needs its own accounting.
+3. Decided a 3D copy only when its extent is one row of one slice, which
+   is a flat copy stated in 3D. Past that the bytes depend on the pitch,
+   the xsize and the position, and understating them would be a wrong PASS.
+4. Recorded the refused 3D copy anyway. That earns its place: the node
+   counts in the census and is named, instead of leaving the whole graph
+   refused for holding something nobody saw.
+5. Counted a child graph where it is added, because a child graph is never
+   instantiated and so would never be counted. A child whose own nodes add
+   up is now decided, and its own copy nodes are decided too.
+6. Made event and empty nodes raise nothing. A report whose refusals are
+   mostly noise is one whose refusals stop being read.

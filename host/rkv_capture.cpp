@@ -983,6 +983,128 @@ hipError_t hipGraphExecKernelNodeSetParams(
   return fn(hGraphExec, node, pNodeParams);
 }
 
+// Defined below, beside the instantiate hooks it also serves.
+static void censusOf(const char *entry, hipGraph_t graph);
+
+typedef hipError_t (*AddMemcpyNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                      const hipGraphNode_t *, size_t,
+                                      const hipMemcpy3DParms *);
+
+// A copy node stated in 3D. Only the flat case can be bounded exactly from
+// these fields: when the extent is one row of one slice, the copy touches
+// `width` bytes from each pointer and nothing else.
+//
+// Anything with more than one row or slice is recorded and refused. Its
+// extent depends on the pitch, the xsize and the position in a way this
+// library does not model, and a reading that understates it would be a
+// wrong PASS. Recording it still earns its place: the node is then counted
+// in the graph's census and named in the report, instead of leaving the
+// whole graph refused for holding something nobody saw.
+hipError_t hipGraphAddMemcpyNode(hipGraphNode_t *pGraphNode,
+                                 hipGraph_t graph,
+                                 const hipGraphNode_t *pDependencies,
+                                 size_t numDependencies,
+                                 const hipMemcpy3DParms *pCopyParams) {
+  mark("hipGraphAddMemcpyNode: entered");
+  static AddMemcpyNodeFn fn = real<AddMemcpyNodeFn>("hipGraphAddMemcpyNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, pCopyParams);
+  bool expected = false;
+  if (!g_closed.load() && pCopyParams &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    const void *node = (rc == hipSuccess && pGraphNode)
+                           ? (const void *)*pGraphNode : nullptr;
+    const hipExtent e = pCopyParams->extent;
+    const bool flat = (e.height <= 1) && (e.depth <= 1) &&
+                      pCopyParams->srcPos.x == 0 &&
+                      pCopyParams->srcPos.y == 0 &&
+                      pCopyParams->srcPos.z == 0 &&
+                      pCopyParams->dstPos.x == 0 &&
+                      pCopyParams->dstPos.y == 0 &&
+                      pCopyParams->dstPos.z == 0 &&
+                      !pCopyParams->srcArray && !pCopyParams->dstArray;
+    if (flat)
+      recordCopy("hipGraphAddMemcpyNode", graph, node,
+                 pCopyParams->dstPtr.ptr, pCopyParams->srcPtr.ptr, e.width,
+                 (unsigned)pCopyParams->kind);
+    else
+      recordOpaque("hipGraphAddMemcpyNode", "memcpy3d", graph, node,
+                   nullptr);
+    g_inside.store(false);
+  }
+  return rc;
+}
+
+typedef hipError_t (*AddEventNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                     const hipGraphNode_t *, size_t,
+                                     hipEvent_t);
+
+// An event node records or waits for an event. It touches no memory, so it
+// needs no verdict; it is recorded so the node census adds up.
+hipError_t hipGraphAddEventRecordNode(hipGraphNode_t *pGraphNode,
+                                      hipGraph_t graph,
+                                      const hipGraphNode_t *pDependencies,
+                                      size_t numDependencies,
+                                      hipEvent_t event) {
+  mark("hipGraphAddEventRecordNode: entered");
+  static AddEventNodeFn fn =
+      real<AddEventNodeFn>("hipGraphAddEventRecordNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, event);
+  const void *node = (rc == hipSuccess && pGraphNode)
+                         ? (const void *)*pGraphNode : nullptr;
+  recordOpaque("hipGraphAddEventRecordNode", "event", graph, node, nullptr);
+  return rc;
+}
+
+hipError_t hipGraphAddEventWaitNode(hipGraphNode_t *pGraphNode,
+                                    hipGraph_t graph,
+                                    const hipGraphNode_t *pDependencies,
+                                    size_t numDependencies,
+                                    hipEvent_t event) {
+  mark("hipGraphAddEventWaitNode: entered");
+  static AddEventNodeFn fn =
+      real<AddEventNodeFn>("hipGraphAddEventWaitNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, event);
+  const void *node = (rc == hipSuccess && pGraphNode)
+                         ? (const void *)*pGraphNode : nullptr;
+  recordOpaque("hipGraphAddEventWaitNode", "event", graph, node, nullptr);
+  return rc;
+}
+
+typedef hipError_t (*AddChildGraphNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                          const hipGraphNode_t *, size_t,
+                                          hipGraph_t);
+
+// A child graph node. The parent counts it as one node, and what it holds
+// is another graph entirely. Recording the pair is what lets a reader see
+// that the child's own nodes are a separate question.
+hipError_t hipGraphAddChildGraphNode(hipGraphNode_t *pGraphNode,
+                                     hipGraph_t graph,
+                                     const hipGraphNode_t *pDependencies,
+                                     size_t numDependencies,
+                                     hipGraph_t childGraph) {
+  mark("hipGraphAddChildGraphNode: entered");
+  static AddChildGraphNodeFn fn =
+      real<AddChildGraphNodeFn>("hipGraphAddChildGraphNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc = fn(pGraphNode, graph, pDependencies,
+                           numDependencies, childGraph);
+  const void *node = (rc == hipSuccess && pGraphNode)
+                         ? (const void *)*pGraphNode : nullptr;
+  recordOpaque("hipGraphAddChildGraphNode", "child", graph, node,
+               (const void *)childGraph);
+  // A child graph is never instantiated, so it would never be counted. It
+  // is counted here instead, which is what lets a child whose own nodes
+  // all add up be decided rather than refused.
+  censusOf("hipGraphAddChildGraphNode", childGraph);
+  return rc;
+}
+
 typedef hipError_t (*StreamBeginCaptureFn)(hipStream_t, unsigned);
 typedef hipError_t (*StreamEndCaptureFn)(hipStream_t, hipGraph_t *);
 

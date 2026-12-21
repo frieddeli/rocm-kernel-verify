@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Seventeen entry points
+## Twenty-one entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,7 +145,7 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes seventeen entry points. Six carry kernel parameters:
+It interposes twenty-one entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
@@ -170,6 +170,16 @@ after any verdict about it:
 
 The node census cannot catch either: neither adds a node, so the counts
 still add up. A verdict nobody retracted is worse than no verdict.
+
+Four more are graph nodes that are not kernels either, and they do not all
+get the same answer:
+
+| Entry point | What it gets |
+|---|---|
+| `hipGraphAddMemcpyNode` | A verdict when its extent is one row of one slice, which is a flat copy stated in 3D. Past that the bytes it touches depend on the pitch, the xsize and the position, which this library does not model, so it is refused. It is still recorded, so the node counts in the census and is named. |
+| `hipGraphAddEventRecordNode` | Recorded. It touches no memory, so it needs no verdict and raises nothing. |
+| `hipGraphAddEventWaitNode` | The same. |
+| `hipGraphAddChildGraphNode` | The parent's node and the child's handle. A child graph is never instantiated, so it is counted here instead; a child whose own nodes add up is decided rather than refused. |
 
 Two cover stream capture, which is how most frameworks build a graph:
 

@@ -265,7 +265,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.34.0"
+VERSION = "0.35.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1219,15 +1219,12 @@ def cmd_copies(args: argparse.Namespace) -> int:
             captured[r["stream"]] = r["graph"]
 
     seen: dict[object, int] = {}
-    hosts: dict[object, list] = {}
     for r in records:
         g = r.get("graph")
         if g is None and "capturing" in r:
             g = captured.get(r["capturing"])
         if r.get("record") in ("copy", "launch", "opaque") and g is not None:
             seen[g] = seen.get(g, 0) + 1
-        if r.get("record") == "opaque" and r.get("kind") == "host":
-            hosts.setdefault(r.get("graph"), []).append(r)
 
     incomplete = False
     began = {r["stream"] for r in records
@@ -1278,23 +1275,58 @@ def cmd_copies(args: argparse.Namespace) -> int:
             print("  remaining kinds, or accept that this graph has no "
                   "verdict.")
 
-    # A host callback node runs arbitrary host code. No spec here can read
-    # it: there are no instructions to read, and the callback is a function
-    # pointer into the program. It is named rather than passed over.
-    for g, rs in sorted(hosts.items(), key=lambda kv: str(kv[0])):
+    # Each node kind that was seen but cannot be decided, named rather than
+    # passed over. An `event` or `empty` node touches no memory, so it
+    # needs no verdict and raises nothing here.
+    kinds: dict[tuple, list] = {}
+    for r in records:
+        if r.get("record") == "opaque" and r.get("kind") not in (
+                None, "empty", "event"):
+            kinds.setdefault((r.get("graph"), r["kind"]), []).append(r)
+    why = {
+        "host": ("A host callback runs arbitrary host code. There are no "
+                 "instructions\n  to read and no buffer extents to bound, "
+                 "so it cannot have a verdict\n  from this tool at all. "
+                 "That is a fact about the node, not the trace."),
+        "memcpy3d": ("A copy stated in 3D is bounded exactly only when its "
+                     "extent is one\n  row of one slice. Past that the "
+                     "bytes it touches depend on the pitch,\n  the xsize "
+                     "and the position, which this library does not model. "
+                     "A\n  reading that understated them would be a wrong "
+                     "PASS."),
+        "child": ("A child graph node is one node of this graph, and what "
+                  "it holds is\n  another graph entirely. That graph's own "
+                  "nodes are a separate\n  question, and this trace "
+                  "answers it only if it holds a census for it."),
+    }
+    label = {"host": "host callback", "memcpy3d": "3D memory-copy",
+             "child": "child graph"}
+    for (g, kind), rs in sorted(kinds.items(), key=lambda kv: str(kv[0])):
+        # A child graph whose own nodes all add up needs no refusal here:
+        # the child is counted when it is added as a child node, and its
+        # own accounting is checked above like any other graph's.
+        if kind == "child":
+            unaccounted = [r for r in rs
+                           if r.get("fn") is None
+                           or r["fn"] not in census
+                           or census[r["fn"]] is None
+                           or seen.get(r["fn"], 0) < census[r["fn"]]]
+            if not unaccounted:
+                print(f"note     : graph {g} holds {len(rs)} child graph "
+                      f"node(s), and every child's own nodes add up")
+                continue
+            rs = unaccounted
         incomplete = True
-        print(f"{UNDECIDED}: graph {g}: it holds {len(rs)} host callback "
-              f"node(s)")
+        print(f"{UNDECIDED}: graph {g}: it holds {len(rs)} "
+              f"{label.get(kind, kind)} node(s)")
         for r in rs:
             fn = r.get("fn")
-            print(f"  - node {r.get('node', '?')}"
-                  + (f", callback at {fn}" if fn is not None else ""))
-        print("  A host callback runs arbitrary host code. There are no "
-              "instructions")
-        print("  to read and no buffer extents to bound, so it cannot have "
-              "a verdict")
-        print("  from this tool at all. That is a fact about the node, not "
-              "the trace.")
+            extra = ""
+            if fn is not None:
+                extra = (f", child graph {fn}" if kind == "child"
+                         else f", callback at {fn}")
+            print(f"  - node {r.get('node', '?')}{extra}")
+        print("  " + why.get(kind, "This node kind has no verdict here."))
 
     # An executable graph whose parameters were replaced wholesale. Every
     # verdict about that exec was about the graph it was instantiated from,

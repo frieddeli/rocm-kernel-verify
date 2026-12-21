@@ -355,7 +355,7 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks seventeen entry points. Three are launches: `hipLaunchKernel`,
+It hooks twenty-one entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
@@ -372,6 +372,17 @@ extent, as a copy with one side, so P0-9 decides it too.
 `hipGraphAddHostNode` records a host callback, which gets no verdict and is
 refused by name. `hipGraphAddEmptyNode` records a node that touches no
 memory, so that a graph's node count adds up.
+
+Four more are graph nodes that are not kernels either, and they do not all
+get the same answer. `hipGraphAddMemcpyNode` is decided when its extent is
+one row of one slice, which is a flat copy stated in 3D; past that the bytes
+it touches depend on the pitch, the xsize and the position, so it is
+refused, and recorded, so the node still counts in the census and is named.
+`hipGraphAddEventRecordNode` and `hipGraphAddEventWaitNode` touch no memory
+and raise nothing. `hipGraphAddChildGraphNode` records the parent's node and
+the child's handle, and counts the child graph, which is never instantiated
+and so would never be counted; a child whose own nodes add up is decided
+rather than refused.
 
 Two more cover stream capture, which is how most frameworks build a graph.
 A capture makes nodes without any `hipGraphAdd*` call: HIP turns ordinary
@@ -542,8 +553,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.34. Ten specs, eleven worked examples, three wait-counter
-families, a host capture through seventeen entry points, and
+Version 0.35. Ten specs, eleven worked examples, three wait-counter
+families, a host capture through twenty-one entry points, and
 one hundred and sixty-eight theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared

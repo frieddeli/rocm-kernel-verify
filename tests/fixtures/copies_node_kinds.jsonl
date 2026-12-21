@@ -1,0 +1,5 @@
+{"record": "copy", "entry": "hipGraphAddMemcpyNode1D", "bytes": 1024, "kind": 3, "graph": 777, "node": 901, "dst": {"base": 4096, "size": 2048, "off": 0}, "src": {"base": 8192, "size": 1024, "off": 0}}
+{"record": "opaque", "entry": "hipGraphAddMemcpyNode", "kind": "memcpy3d", "graph": 777, "node": 902}
+{"record": "opaque", "entry": "hipGraphAddEventRecordNode", "kind": "event", "graph": 777, "node": 903}
+{"record": "opaque", "entry": "hipGraphAddEmptyNode", "kind": "empty", "graph": 777, "node": 904}
+{"record": "census", "entry": "hipGraphInstantiate", "graph": 777, "nodes": 4}

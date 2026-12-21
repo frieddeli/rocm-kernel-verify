@@ -1076,6 +1076,35 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+### Each node kind gets the answer it deserves
+
+| Node kind | What it gets |
+|---|---|
+| Kernel | Every spec that reads a kernel. |
+| 1D memory copy | P0-9. |
+| Memset | P0-9, with a 2D memset's pitch allowed for. |
+| 3D memory copy | P0-9 when its extent is one row of one slice. Refused otherwise. |
+| Child graph | Decided when the child's own nodes add up. |
+| Event record, event wait, empty | Nothing to decide: they touch no memory. Recorded, so the census adds up. |
+| Host callback | No verdict is possible. Refused by name. |
+
+A 3D copy is bounded exactly only when its extent is one row of one slice.
+Past that the bytes it touches depend on the pitch, the xsize and the
+position in a way this library does not model, and a reading that
+understated them would be a wrong PASS. It is refused -- and recorded,
+which earns its place: the node then counts in the graph's census and is
+named in the report, instead of leaving the whole graph refused for holding
+something nobody saw.
+
+A child graph is never instantiated, so `hipGraphInstantiate` would never
+count it. It is counted when it is added as a child node instead. That is
+what lets a child whose own nodes add up be decided rather than refused,
+and the child's own copy nodes are decided too, not merely counted.
+
+An event node raises nothing. Naming a node that needs no verdict would be
+noise a reader has to learn to ignore, and a report whose refusals are
+mostly noise is one whose refusals stop being read.
+
 ### A stream-captured graph is still a graph
 
 Most frameworks build a HIP graph by capture, not by `hipGraphAdd*`:

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.35.0 — 2026-12-21
+
+### Added
+Four more graph node kinds, twenty-one entry points in all. They do not all
+get the same answer:
+
+| Entry point | What it gets |
+|---|---|
+| `hipGraphAddMemcpyNode` | A verdict when its extent is one row of one slice, which is a flat copy stated in 3D. Refused otherwise, and still recorded. |
+| `hipGraphAddEventRecordNode` | Recorded. It touches no memory, so it raises nothing. |
+| `hipGraphAddEventWaitNode` | The same. |
+| `hipGraphAddChildGraphNode` | The parent's node and the child's handle, and a census of the child graph. |
+
+A 3D copy is bounded exactly only when its extent is one row of one slice.
+Past that the bytes it touches depend on the pitch, the xsize and the
+position in a way this library does not model, and a reading that
+understated them would be a wrong PASS. Recording the refusal still earns
+its place: the node counts in the graph's census and is named in the
+report, instead of leaving the whole graph refused for holding something
+nobody saw.
+
+A child graph is never instantiated, so it would never be counted. It is
+counted where it is added instead, which lets a child whose own nodes add
+up be decided rather than refused -- and the child's own copy nodes are
+decided too, not merely counted.
+
+An event node raises nothing at all. A report whose refusals are mostly
+noise is one whose refusals stop being read.
+
 ## 0.34.0 — 2026-12-21
 
 ### Added
