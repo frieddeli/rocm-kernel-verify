@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.37.0 — 2026-12-21
+
+### Added
+**A graph that allocates its own buffers can be decided now.**
+
+`hipPointerGetAttribute` answers for memory that exists. A graph allocation
+does not exist until the graph runs, so such a pointer had no extent to
+give, and every copy node using one was refused for want of one. A graph
+that allocates and copies within itself could not be decided at all.
+
+`hipGraphAddMemAllocNode` records the device pointer the node will produce
+and how big it will be. That is where the extent comes from, and it is not
+a guess: it is the size the node will allocate, and the pointer is the one
+it will produce. For the join to work a refused extent now carries its
+pointer, which it did not before.
+
+The bound is a real one: a fixture copies 1024 bytes from offset 512 of a
+1024-byte graph allocation, and it reads FAIL.
+
+`hipGraphAddMemFreeNode` records the node and the pointer, and answers
+nothing. Whether a copy is ordered before or after the free is a question
+about the graph's edges rather than its nodes, and this library records
+nodes.
+
+Twenty-five entry points, up from twenty-three.
+
 ## 0.36.0 — 2026-12-21
 
 ### Fixed

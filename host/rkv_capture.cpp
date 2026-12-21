@@ -501,15 +501,21 @@ void recordCopyOn(const char *entry, const void *graph, const void *exec,
             (unsigned long long)dbase, (unsigned long long)dsize,
             (unsigned long long)((uint64_t)(uintptr_t)dst - dbase));
   else
+    // The pointer is given even when its extent is not. A graph allocation
+    // node states the size of the pointer it will produce, and that is
+    // where such an extent comes from; without the pointer the two could
+    // not be joined.
     fprintf(f, ",\"dst\":{\"refused\":\"the runtime would not give this "
-               "pointer's extent\"}");
+               "pointer's extent\",\"ptr\":%llu}",
+            (unsigned long long)(uintptr_t)dst);
   if (sok)
     fprintf(f, ",\"src\":{\"base\":%llu,\"size\":%llu,\"off\":%llu}",
             (unsigned long long)sbase, (unsigned long long)ssize,
             (unsigned long long)((uint64_t)(uintptr_t)src - sbase));
   else
     fprintf(f, ",\"src\":{\"refused\":\"the runtime would not give this "
-               "pointer's extent\"}");
+               "pointer's extent\",\"ptr\":%llu}",
+            (unsigned long long)(uintptr_t)src);
   fprintf(f, "}\n");
   fflush(f);
 }
@@ -569,6 +575,39 @@ void recordUpdate(const char *entry, const void *exec, const void *graph,
     recordHandle(f, "graph", graph);
     fprintf(f, ",\"result\":%u,\"took\":%s}\n", result,
             took ? "true" : "false");
+    fflush(f);
+  }
+  g_inside.store(false);
+}
+
+// A buffer a graph allocates for itself, and how big it will be.
+//
+// This is an extent the runtime cannot be asked for. `hipPointerGetAttribute`
+// answers for memory that exists; a graph allocation does not exist until
+// the graph runs. So before this, every copy node using such a pointer was
+// refused for want of an extent, and a graph that allocates and copies
+// within itself could not be decided at all.
+//
+// The node states the size, so the extent comes from the node.
+void recordAlloc(const char *entry, const void *graph, const void *node,
+                 const void *ptr, size_t bytes) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"alloc\",\"entry\":");
+    emitJsonString(f, entry);
+    recordHandle(f, "graph", graph);
+    recordHandle(f, "node", node);
+    if (ptr)
+      fprintf(f, ",\"ptr\":%llu,\"bytes\":%zu",
+              (unsigned long long)(uintptr_t)ptr, bytes);
+    else
+      fprintf(f, ",\"refused\":\"the call gave no device pointer\"");
+    fprintf(f, "}\n");
     fflush(f);
   }
   g_inside.store(false);
@@ -1102,6 +1141,58 @@ hipError_t hipGraphAddChildGraphNode(hipGraphNode_t *pGraphNode,
   // is counted here instead, which is what lets a child whose own nodes
   // all add up be decided rather than refused.
   censusOf("hipGraphAddChildGraphNode", childGraph);
+  return rc;
+}
+
+typedef hipError_t (*AddMemAllocNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                        const hipGraphNode_t *, size_t,
+                                        hipMemAllocNodeParams *);
+typedef hipError_t (*AddMemFreeNodeFn)(hipGraphNode_t *, hipGraph_t,
+                                       const hipGraphNode_t *, size_t,
+                                       void *);
+
+// A graph that allocates its own buffer. The node states the size, which is
+// an extent the runtime cannot be asked for: a graph allocation does not
+// exist until the graph runs.
+hipError_t hipGraphAddMemAllocNode(hipGraphNode_t *pGraphNode,
+                                   hipGraph_t graph,
+                                   const hipGraphNode_t *pDependencies,
+                                   size_t numDependencies,
+                                   hipMemAllocNodeParams *pNodeParams) {
+  mark("hipGraphAddMemAllocNode: entered");
+  static AddMemAllocNodeFn fn =
+      real<AddMemAllocNodeFn>("hipGraphAddMemAllocNode");
+  if (!fn) return hipErrorNotSupported;
+  // `dptr` is written by the real call, so it is read after.
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, pNodeParams);
+  const void *node = (rc == hipSuccess && pGraphNode)
+                         ? (const void *)*pGraphNode : nullptr;
+  if (rc == hipSuccess && pNodeParams)
+    recordAlloc("hipGraphAddMemAllocNode", graph, node, pNodeParams->dptr,
+                pNodeParams->bytesize);
+  else
+    recordAlloc("hipGraphAddMemAllocNode", graph, node, nullptr, 0);
+  return rc;
+}
+
+// A graph that frees its own buffer. After this node the pointer is not
+// valid, and whether a copy node is ordered before or after it is a
+// question about the graph's edges rather than its nodes. This library
+// records the node and does not answer that question.
+hipError_t hipGraphAddMemFreeNode(hipGraphNode_t *pGraphNode,
+                                  hipGraph_t graph,
+                                  const hipGraphNode_t *pDependencies,
+                                  size_t numDependencies, void *dev_ptr) {
+  mark("hipGraphAddMemFreeNode: entered");
+  static AddMemFreeNodeFn fn =
+      real<AddMemFreeNodeFn>("hipGraphAddMemFreeNode");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc =
+      fn(pGraphNode, graph, pDependencies, numDependencies, dev_ptr);
+  const void *node = (rc == hipSuccess && pGraphNode)
+                         ? (const void *)*pGraphNode : nullptr;
+  recordOpaque("hipGraphAddMemFreeNode", "memfree", graph, node, dev_ptr);
   return rc;
 }
 

@@ -70,6 +70,17 @@ typedef enum hipMemcpyKind {
  * reads this struct through a pointer the application owns, so the order
  * has to agree exactly or every field would be read from the wrong place.
  */
+/* A graph allocation node. `dptr` is filled in by the call: the device
+   pointer the node will produce when the graph runs. `bytesize` is how big
+   it will be, which is an extent the runtime cannot be asked for yet. */
+typedef struct hipMemAllocNodeParams {
+  void *poolProps;
+  const void *accessDescs;
+  size_t accessDescCount;
+  size_t bytesize;
+  void *dptr;
+} hipMemAllocNodeParams;
+
 /* The 3D copy parameters. A copy stated this way is only sometimes a flat
    one, and only the flat case can be bounded exactly from these fields. */
 typedef struct hipPitchedPtr {

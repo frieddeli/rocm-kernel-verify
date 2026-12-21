@@ -1,0 +1,3 @@
+{"record": "alloc", "entry": "hipGraphAddMemAllocNode", "graph": 777, "node": 900, "ptr": 65536, "bytes": 1024}
+{"record": "copy", "entry": "hipGraphAddMemcpyNode1D", "bytes": 1024, "kind": 3, "graph": 777, "node": 901, "dst": {"refused": "the runtime would not give this pointer's extent", "ptr": 66048}, "src": {"base": 8192, "size": 1024, "off": 0}}
+{"record": "census", "entry": "hipGraphInstantiate", "graph": 777, "nodes": 2}

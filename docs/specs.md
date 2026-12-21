@@ -1076,6 +1076,26 @@ And three more kinds are interposed:
 A fault is still a fault whatever the census says: a copy out of bounds
 fails whether or not the rest of the graph was seen.
 
+### A graph that allocates its own buffers
+
+`hipPointerGetAttribute` answers for memory that exists. A graph allocation
+does not exist until the graph runs, so such a pointer has no extent to
+give, and every copy node using one was refused for want of one. A graph
+that allocates and copies within itself could not be decided at all.
+
+The allocation node states the size. So the extent comes from the node, and
+that is not a guess: it is the size the node will allocate, and the pointer
+is the one the node will produce. For the join to work a refused extent
+carries its pointer, which it did not before.
+
+The bound is a real one, not a formality: a copy that runs off the end of
+what the node allocates reads `FAIL`, naming the extent it ran past.
+
+A free node is recorded and not answered for. Whether a copy is ordered
+before or after the free is a question about the graph's **edges** rather
+than its nodes, and this library records nodes. Saying otherwise would be
+claiming an ordering nothing here established.
+
 ### Every entry point that can replace an extent
 
 A verdict about an extent is only as good as the extent still being the one

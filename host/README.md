@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Twenty-three entry points
+## Twenty-five entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,7 +145,7 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes twenty-three entry points. Six carry kernel parameters:
+It interposes twenty-five entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
@@ -159,6 +159,16 @@ Three more are graph nodes that are not kernels:
 | `hipGraphAddHostNode` | The node and its callback address. A host callback runs arbitrary host code, so it is refused by name rather than passed over. |
 | `hipGraphAddMemsetNode` | The destination's extent, as a copy with one side, so P0-9 decides it. A 2D memset's extent allows for its pitch. |
 | `hipGraphAddEmptyNode` | The node. It touches no memory, and it makes the node census add up. |
+
+Two more are a graph's own allocations:
+
+| Entry point | What it records |
+|---|---|
+| `hipGraphAddMemAllocNode` | The device pointer the node will produce and how big it will be. `hipPointerGetAttribute` answers for memory that exists, and a graph allocation does not exist until the graph runs, so this is the only place that extent can come from. |
+| `hipGraphAddMemFreeNode` | The node and the pointer. Whether a copy is ordered before or after the free is a question about the graph's edges rather than its nodes, and this library does not answer it. |
+
+A refused extent carries its pointer for this reason: without it the
+allocation node and the copy node could not be joined.
 
 Two more replace an extent in an executable graph, after any verdict about
 it:

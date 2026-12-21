@@ -355,7 +355,7 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks twenty-three entry points. Three are launches: `hipLaunchKernel`,
+It hooks twenty-five entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
@@ -393,6 +393,16 @@ that a capture began; each launch hook asks the runtime, through
 joins the two. Capture spreads from one stream to another through an
 event, so asking the runtime is exact where our own bookkeeping would be a
 guess. A capture with no end in the trace is refused.
+
+Two more are a graph's own allocations. `hipGraphAddMemAllocNode` records
+the device pointer the node will produce and how big it will be:
+`hipPointerGetAttribute` answers for memory that exists, and a graph
+allocation does not exist until the graph runs, so this is the only place
+that extent can come from. A copy into such a buffer is decided from it, and
+a refused extent carries its pointer so the two can be joined.
+`hipGraphAddMemFreeNode` records the node and the pointer; whether a copy is
+ordered before or after the free is a question about the graph's edges
+rather than its nodes, and this library does not answer it.
 
 Two more replace an extent in an executable graph after any verdict about
 it. `hipGraphExecMemsetNodeSetParams` replaces a memset node's extent, and
@@ -562,8 +572,8 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.36. Ten specs, eleven worked examples, three wait-counter
-families, a host capture through twenty-three entry points, and
+Version 0.37. Ten specs, eleven worked examples, three wait-counter
+families, a host capture through twenty-five entry points, and
 one hundred and sixty-eight theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared

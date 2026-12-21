@@ -265,7 +265,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.36.0"
+VERSION = "0.37.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -1223,7 +1223,8 @@ def cmd_copies(args: argparse.Namespace) -> int:
         g = r.get("graph")
         if g is None and "capturing" in r:
             g = captured.get(r["capturing"])
-        if r.get("record") in ("copy", "launch", "opaque") and g is not None:
+        if (r.get("record") in ("copy", "launch", "opaque", "alloc")
+                and g is not None):
             seen[g] = seen.get(g, 0) + 1
 
     incomplete = False
@@ -1381,17 +1382,49 @@ def cmd_copies(args: argparse.Namespace) -> int:
             print("  enough to record one.")
         return 0
 
+    # A graph can allocate its own buffers. `hipPointerGetAttribute` answers
+    # for memory that exists, and a graph allocation does not exist until
+    # the graph runs, so such a pointer has no extent to give. The
+    # allocation node states the size, so the extent comes from there.
+    #
+    # This is not a guess: the size is the one the node will allocate, and
+    # the pointer is the one it will produce.
+    alloc: dict[int, int] = {}
+    for r in records:
+        if (r.get("record") == "alloc" and "ptr" in r and "bytes" in r):
+            alloc[r["ptr"]] = r["bytes"]
+
+    def from_alloc(side: dict) -> dict | None:
+        """Resolve a refused side from a graph allocation, if one covers it."""
+        p = side.get("ptr")
+        if p is None:
+            return None
+        for base, size in alloc.items():
+            if base <= p < base + size:
+                return {"base": base, "size": size, "off": p - base}
+        return None
+
     # A pointer the runtime would not answer for is refused, never guessed
     # at. A host pointer in a host-to-device copy is the ordinary case: its
     # extent is not the runtime's to give, so the copy gets no verdict.
-    nodes, refused = [], []
+    nodes, refused, resolved = [], [], 0
     for i, c in enumerate(copies):
+        for side in ("dst", "src"):
+            v = c.get(side)
+            if isinstance(v, dict) and "refused" in v:
+                got = from_alloc(v)
+                if got is not None:
+                    c[side] = got
+                    resolved += 1
         bad = [side for side in ("dst", "src")
                if "refused" in c.get(side, {"refused": "absent"})]
         if bad:
             refused.append((i, c, bad))
             continue
         nodes.append((i, c))
+    if resolved:
+        print(f"note     : {resolved} pointer(s) had no runtime extent and "
+              f"took one from the graph allocation node that produces them")
 
     for i, c, bad in refused:
         print(f"{UNDECIDED}: copy {i} ({c.get('entry', '?')}): "

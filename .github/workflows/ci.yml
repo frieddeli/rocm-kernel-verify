@@ -616,6 +616,13 @@ jobs:
           print("no document repeats a paragraph")
           PY
 
+      - name: A graph must bound its own allocations
+        run: |
+          set -e
+          python3 rkv.py build
+          python3 tests/run_tests.py \
+            --only test_a_graph_can_bound_its_own_allocations
+
       - name: Every extent setter must be seen
         run: |
           set -e

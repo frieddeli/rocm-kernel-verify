@@ -1582,3 +1582,23 @@ never give. Better to leave it precisely described than half proved.
    "twenty-three" at the hyphen, and a refusal test matched the word PASS
    inside the refusal's own explanation. Fixed both to read the verdict
    line.
+
+## 0.37.0 — the buffer that does not exist yet
+
+1. Asked which copies P0-9 still refused for want of an extent, rather
+   than assuming the refusals were all host pointers.
+2. A graph's own allocation is one. hipPointerGetAttribute answers for
+   memory that exists, and a graph allocation does not exist until the
+   graph runs, so such a pointer had no extent at all.
+3. The allocation node states the size. Took the extent from the node,
+   which is not a guess: that is the size it will allocate and the pointer
+   it will produce.
+4. Found the join was impossible as things stood: a refused extent carried
+   no pointer. Added it.
+5. Checked the bound is real, not a formality: a copy of 1024 bytes from
+   offset 512 of a 1024-byte allocation reads FAIL.
+6. Counted the allocation node in the graph's census. Without that the
+   good case read UNDECIDED for a node that was plainly there.
+7. Recorded a free node and answered nothing for it. Whether a copy is
+   ordered before or after the free is a question about the graph's edges,
+   and this library records nodes.

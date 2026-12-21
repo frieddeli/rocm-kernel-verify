@@ -299,8 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes twenty-three entry points",
-          len(hooks) == 23,
+    check("the library interposes twenty-five entry points",
+          len(hooks) == 25,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -314,7 +314,8 @@ def test_docs() -> None:
              15: "fifteen", 16: "sixteen", 17: "seventeen",
              18: "eighteen", 19: "nineteen", 20: "twenty",
              21: "twenty-one", 22: "twenty-two",
-             23: "twenty-three", 24: "twenty-four"}
+             23: "twenty-three", 24: "twenty-four",
+             25: "twenty-five", 26: "twenty-six"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
         # The count may be hyphenated ("twenty-three"), which `\w+` would
@@ -1412,6 +1413,61 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_a_graph_can_bound_its_own_allocations() -> None:
+    """A graph that allocates its own buffers must still be decided.
+
+    `hipPointerGetAttribute` answers for memory that exists. A graph
+    allocation does not exist until the graph runs, so such a pointer has
+    no extent to give, and before this every copy node using one was
+    refused for want of one. A graph that allocates and copies within
+    itself could not be decided at all.
+
+    The allocation node states the size. So the extent comes from the node,
+    which is not a guess: that is the size the node will allocate and that
+    is the pointer it will produce. For the join to work the refused side
+    carries its pointer, which it did not before.
+
+    A free node is recorded and not answered for. Whether a copy is ordered
+    before or after the free is a question about the graph's edges rather
+    than its nodes, and this library does not answer it.
+    """
+    lib = (ROOT / "host/rkv_capture.cpp").read_text()
+    for hook in ("hipGraphAddMemAllocNode", "hipGraphAddMemFreeNode"):
+        check(f"the library interposes {hook}", f'"{hook}"' in lib, "")
+    check("an allocation records the pointer and the size",
+          "pNodeParams->bytesize" in lib and "pNodeParams->dptr" in lib, "")
+    check("and a refused extent carries its pointer",
+          lib.count('\\"ptr\\":%llu') >= 2,
+          str(lib.count('\\"ptr\\":%llu')))
+    check("a free node is recorded, not answered for",
+          '"memfree"' in lib and "graph's edges" in lib, "")
+
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the allocation verdicts were skipped, no Lean build",
+              True, "")
+        return
+
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_graph_alloc.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("a copy into a graph's own allocation is decided",
+          "PASS" in out.stdout, out.stdout[-260:])
+    check("and the report says where the extent came from",
+          "graph allocation node" in out.stdout, out.stdout[-260:])
+
+    # And it must be a real bound, not a formality: a copy off the end of
+    # what the node allocates has to fail.
+    out = subprocess.run(
+        ["python3", "-I", "rkv.py", "copies", "--trace",
+         "tests/fixtures/copies_graph_alloc_bug.jsonl"],
+        cwd=ROOT, capture_output=True, text=True)
+    check("a copy off the end of one is a fault",
+          "FAIL" in out.stdout, out.stdout[-260:])
+    check("and names the extent it ran past",
+          "offset 512 of 1024" in out.stdout, out.stdout[-260:])
 
 
 def test_every_extent_setter_is_seen() -> None:
@@ -4181,6 +4237,7 @@ def main() -> int:
     test_range_real_kernel()
     test_range_spec_divides_from_p0_1()
     test_p0_7_is_wired_into_check()
+    test_a_graph_can_bound_its_own_allocations()
     test_every_extent_setter_is_seen()
     test_every_node_kind_gets_its_own_treatment()
     test_a_stream_captured_graph_counts_as_a_graph()
