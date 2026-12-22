@@ -51,6 +51,7 @@ MODULES = ["RKV/Ops.lean",
            "RKV/Kir.lean",
            "RKV/Spec/Coverage.lean",
            "RKV/Spec/Bounds.lean",
+           "RKV/Spec/Footprint.lean",
            "RKV/Spec/Barrier.lean",
            "RKV/Spec/Race.lean",
            "RKV/Spec/Family.lean",
@@ -81,6 +82,30 @@ MODULES = ["RKV/Ops.lean",
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
 # audit` checks that, because the difference is the whole trust argument.
 CLASS_A = [
+    # P0-17, a kernel's footprint. P0-1 already walks every work item and
+    # sees every global access; the bounds check throws them away and this
+    # keeps them. `covers_insertIv` is the one that matters: the merge
+    # neither grows a footprint nor shrinks it, so it can neither invent a
+    # conflict nor hide one.
+    "RKV.Footprint.insertIv_nil_empty",
+    "RKV.Footprint.insertIv_nil",
+    "RKV.Footprint.insertIv_of_empty",
+    "RKV.Footprint.covers_nil",
+    "RKV.Footprint.coversIv_of_empty",
+    "RKV.Footprint.covers_merge",
+    "RKV.Footprint.covers_insertIv",
+    "RKV.Footprint.covers_insertIv_old",
+    "RKV.Footprint.covers_insertIv_new",
+    "RKV.Footprint.noteEvent_size",
+    "RKV.Footprint.barrier_adds_nothing",
+    "RKV.Footprint.lds_adds_nothing",
+    "RKV.Footprint.oneRange_nil",
+    "RKV.Footprint.oneRange_single",
+    "RKV.Footprint.oneRange_refuses",
+    "RKV.Footprint.pieces_nil",
+    "RKV.Footprint.dirStr_nil",
+    "RKV.Footprint.dirStr_refuses",
+    "RKV.Footprint.footBrief_of_error",
     # P0-16, stream and event ordering. The decision procedure is
     # P0-14's; these theorems are about the construction that turns a
     # stream trace into the graph P0-14 decides. `null_waits_for_blocking`
@@ -382,7 +407,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.47.0"
+VERSION = "0.48.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -922,7 +947,8 @@ def cmd_audit(args) -> int:
              "import RKV.Spec.Init",
              "import RKV.Spec.Order",
              "import RKV.Spec.Landing",
-             "import RKV.Spec.Stream"]
+             "import RKV.Spec.Stream",
+             "import RKV.Spec.Footprint"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1740,6 +1766,158 @@ def cmd_landing(args: argparse.Namespace) -> int:
     return 0
 
 
+class FootRefusal(Exception):
+    """A launch whose footprint cannot be stated, with the reason."""
+
+
+def _foot_case(rec: dict, ir: str, kernel: str, target: str) -> dict:
+    """A case file for one launch, built from its own trace record.
+
+    The names are positional. A case file's `args` is an ordered list and
+    `buffers`/`values` key off it, so what the parameters are called in
+    the source does not matter here; only their order does.
+    """
+    grid = rec.get("grid")
+    block = rec.get("block")
+    if not grid or not block:
+        raise FootRefusal("a launch whose grid or block the trace does "
+                          "not carry")
+    args, buffers, values = [], {}, {}
+    for i, a in enumerate(rec.get("args") or []):
+        name = f"a{i}"
+        args.append(name)
+        if "ptr" in a:
+            if "bytes" not in a:
+                raise FootRefusal(
+                    f"a pointer argument (#{i}) whose allocation size the "
+                    f"runtime would not state, so what it may touch is "
+                    f"not bounded")
+            buffers[name] = {"bytes": int(a["bytes"])}
+        elif "value" in a:
+            values[name] = int(a["value"])
+        else:
+            raise FootRefusal(
+                f"an argument (#{i}) that is neither a pointer nor a "
+                f"value this capture could read")
+    if not args:
+        raise FootRefusal("a launch with no arguments recorded")
+    return {"case": "p0-17", "kernel": kernel, "target": target, "ir": ir,
+            "args": args, "launch": {"grid": grid, "block": block},
+            "values": values, "buffers": buffers, "spec": {"p0_1": {}}}
+
+
+def _parse_foot(brief: str) -> list[tuple[str, str]]:
+    """`r=lo-hi,w=none;...` into one pair per buffer."""
+    if brief == "unrunnable":
+        raise FootRefusal(
+            "a work item this model could not run, and an access it never "
+            "saw is not the same as no access")
+    out = []
+    for part in brief.split(";"):
+        if not part:
+            continue
+        fields = dict(f.split("=", 1) for f in part.split(",") if "=" in f)
+        out.append((fields.get("r", "none"), fields.get("w", "none")))
+    return out
+
+
+def _one_range(text: str, what: str, buf: int) -> tuple[int, int] | None:
+    if text == "none":
+        return None
+    if text.startswith("pieces:"):
+        raise FootRefusal(
+            f"buffer {buf} is {what} in {text.split(':')[1]} separate "
+            f"ranges, and this model carries them, but widening them to "
+            f"the range that spans them would cover bytes the kernel "
+            f"never touches")
+    lo, _, hi = text.partition("-")
+    return int(lo), int(hi) - int(lo)
+
+
+def launch_footprint(rec: dict, ir: str, kernel: str, target: str,
+                     root, fuel: int, timeout: int):
+    """What one launch touches, as absolute device ranges.
+
+    P0-1 already walks every work item and sees every global access; the
+    bounds check throws them away. This keeps them, and turns each
+    buffer-relative range into the device address the trace's other
+    operations are written in.
+    """
+    sys.path.insert(0, str(root))
+    from frontend import emit_lean
+
+    case = _foot_case(rec, ir, kernel, target)
+    kir = do_extract(case, root)
+    if kir["refusals"]:
+        raise FootRefusal("the slicer refused this kernel: "
+                          + kir["refusals"][0]["reason"])
+    text = emit_lean.emit_footprint(kir, case, fuel=fuel)
+    with tempfile.TemporaryDirectory() as td:
+        gen = pathlib.Path(td) / "Foot.lean"
+        gen.write_text(text)
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(BUILD_DIR)
+        out = subprocess.run(["lean", str(gen)], cwd=root / "lean",
+                             capture_output=True, text=True, env=env,
+                             timeout=timeout)
+    blob = out.stdout + out.stderr
+    line = next((l for l in blob.splitlines()
+                 if l.strip().startswith("RKV p0_17")), None)
+    if line is None:
+        raise FootRefusal("the footprint could not be computed: "
+                          + blob.strip()[-200:])
+    pairs = _parse_foot(line.strip()[len("RKV p0_17 "):])
+
+    # A buffer's ranges are relative to the pointer the launch was given,
+    # and every other operation in the trace is written in device
+    # addresses, so they are moved into the same frame here.
+    base_of: dict[int, int] = {}
+    for i, a in enumerate(rec.get("args") or []):
+        if "ptr" not in a:
+            continue
+        idx = emit_lean._buffer_index(kir, f"a{i}")
+        base_of[idx] = int(a["ptr"])
+
+    reads, writes = [], []
+    for buf, (r, w) in enumerate(pairs):
+        rr = _one_range(r, "read", buf)
+        ww = _one_range(w, "written", buf)
+        if rr is None and ww is None:
+            continue
+        if buf not in base_of:
+            raise FootRefusal(
+                f"buffer {buf} is touched but no pointer argument maps to "
+                f"it, so its bytes have no device address")
+        p = base_of[buf]
+        if rr:
+            reads.append((p + rr[0], rr[1]))
+        if ww:
+            writes.append((p + ww[0], ww[1]))
+    return reads, writes
+
+
+def _span_lit(base: int, length: int) -> str:
+    """One range, or nothing when it holds no byte.
+
+    A node carries a list of ranges, so "touches nothing" is the empty
+    list. A zero-length range in the list would say the same thing, but
+    only because `overlaps` happens to reject it; the empty list says it
+    outright.
+    """
+    if length <= 0:
+        return ""
+    return "{ base := %d, len := %d }" % (base, length)
+
+
+def _spans_lit(spans) -> str:
+    """A list of ranges. Accepts one `(base, len)` pair or a list."""
+    if spans and isinstance(spans[0], (list, tuple)):
+        items = [_span_lit(int(b), int(l)) for b, l in spans]
+    else:
+        items = [_span_lit(int(spans[0]), int(spans[1]))] if spans else []
+    return ", ".join(x for x in items if x)
+
+
 def cmd_streams(args: argparse.Namespace) -> int:
     """P0-16: operations ordered by streams and events.
 
@@ -1756,8 +1934,36 @@ def cmd_streams(args: argparse.Namespace) -> int:
     sys.path.insert(0, str(root))
     from frontend import streams as sf
 
+    # P0-17: when the kernel's IR is given, a launch gets a real
+    # footprint instead of being refused. The trace carries the launch's
+    # grid, block and arguments, and P0-1 turns those into the accesses.
+    foot_refusals: list[str] = []
+    foot_of = None
+    if args.ir:
+        if not args.kernel:
+            print(f"{ERROR}: --ir needs --kernel")
+            return 1
+        seen: set[int] = set()
+
+        def foot_of(rec):          # noqa: F811
+            stub = rec.get("stub")
+            if stub is not None:
+                seen.add(stub)
+            if len(seen) > 1:
+                foot_refusals.append(
+                    "the trace launches more than one kernel, and only "
+                    "one IR file was given, so they cannot be told apart")
+                return None
+            try:
+                return launch_footprint(rec, args.ir, args.kernel,
+                                        args.target, root, args.fuel_ir,
+                                        args.timeout)
+            except FootRefusal as exc:
+                foot_refusals.append(str(exc))
+                return None
+
     try:
-        w = sf.from_trace(args.trace)
+        w = sf.from_trace(args.trace, foot_of)
     except sf.StreamRefusal as r:
         print(f"{UNDECIDED}: {SPEC_TITLE['p0_16']}")
         print(f"  refused : {r.reason}")
@@ -1770,6 +1976,9 @@ def cmd_streams(args: argparse.Namespace) -> int:
             if r.get("where"):
                 print(f"      {r['where']}")
         return 0
+
+    for r in foot_refusals:
+        print(f"  note    : a launch was left without a footprint: {r}")
 
     ops = w["ops"]
     if not ops:
@@ -1785,11 +1994,11 @@ def cmd_streams(args: argparse.Namespace) -> int:
         sids.setdefault(o["stream"], 0 if o["stream"] == 0 else len(sids) + 1)
 
     def lit(o: dict) -> str:
-        return ("{ stream := %d, reads := ⟨%d, %d⟩, writes := ⟨%d, %d⟩, "
+        return ("{ stream := %d, reads := #[%s], writes := #[%s], "
                 "known := %s, blocking := %s, records := #[%s], "
                 "waits := #[%s] }"
-                % (sids[o["stream"]], o["reads"][0], o["reads"][1],
-                   o["writes"][0], o["writes"][1],
+                % (sids[o["stream"]], _spans_lit(o["reads"]),
+                   _spans_lit(o["writes"]),
                    "true" if o["known"] else "false",
                    "true" if o["blocking"] else "false",
                    ", ".join(str(x) for x in o["records"]),
@@ -1832,6 +2041,23 @@ def cmd_streams(args: argparse.Namespace) -> int:
         print(f"  {len(ops)} operations on {nstreams} stream(s), "
               f"{w['nevents']} event(s): every conflicting pair is "
               f"ordered.")
+        return 0
+
+    if tail.startswith("footprintUnknown"):
+        # Not a fault. The spec could not say what one operation touches,
+        # so the pair it belongs to was never judged.
+        m = re.search(r"node=(\d+)", tail)
+        idx = int(m.group(1)) if m else -1
+        print(f"{UNDECIDED}: {SPEC_TITLE['p0_16']}")
+        if 0 <= idx < len(ops):
+            print(f"  refused : {ops[idx]['entry']} on stream "
+                  f"{sids[ops[idx]['stream']]}: the trace does not say "
+                  f"what it touches.")
+        else:
+            print(f"  refused : {tail}")
+        print("  Give the kernel's IR with --ir and --kernel, and P0-17 "
+              "states it")
+        print("  from the kernel's own accesses.")
         return 0
 
     print(f"{FAIL}: {SPEC_TITLE['p0_16']}")
@@ -1912,9 +2138,9 @@ def cmd_order(args: argparse.Namespace) -> int:
             deps = ", ".join(str(d) for d in n["deps"])
             known = "true" if n["known"] else "false"
             lits.append(
-                "{ reads := { base := " + str(rb) + ", len := " + str(rl)
-                + " }" + ", writes := { base := " + str(wb) + ", len := "
-                + str(wl) + " }" + ", deps := #[" + deps + "]"
+                "{ reads := #[" + _span_lit(rb, rl) + "]"
+                + ", writes := #[" + _span_lit(wb, wl) + "]"
+                + ", deps := #[" + deps + "]"
                 + ", known := " + known + " }")
         fuel = max(1, len(g["nodes"]) + 1)
         # Every line of the literal is indented: a continuation at
@@ -2518,6 +2744,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="P0-16: operations are ordered by streams "
                              "and events")
     st.add_argument("--trace", required=True, help="a capture trace")
+    st.add_argument("--ir", help="the launched kernel's LLVM IR, so P0-17 "
+                                 "can state what it touches")
+    st.add_argument("--kernel", help="the kernel's name, with --ir")
+    st.add_argument("--target", default="", help="the target, with --ir")
+    st.add_argument("--fuel-ir", type=int, default=100000,
+                    help="fuel for walking the kernel, with --ir")
     st.add_argument("--fuel", type=int, default=64)
     st.add_argument("--timeout", type=int, default=600)
     st.set_defaults(func=cmd_streams)

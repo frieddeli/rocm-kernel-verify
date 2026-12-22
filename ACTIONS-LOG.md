@@ -243,6 +243,58 @@ here and upstream alike.
 1229 checks pass, 259 theorems.
 
 
+## 0.48.0 — the last limit of the ordering pair
+
+Why: the README named three limits. P0-16 closed one. This closes the
+second, and the third is refused upstream as well.
+
+The limit was that a kernel has no footprint in a trace. The useful
+observation is that it does not need one: P0-1 already runs every work
+item and looks at every global access, because that is how it checks
+bounds. The bounds check throws the accesses away. P0-17 keeps them.
+
+The merge is the part that has to be right. Too large and the spec invents
+a conflict and calls a correct program broken; too small and it hides a
+real one. So `covers_insertIv` is stated both ways at once: a byte is
+covered after the merge exactly when it was covered before or lies in the
+range just added.
+
+That forced a structural change. `ONode` carried one read range and one
+write range, which is enough for a copy or a memset but not for a kernel
+with two pointer arguments. Folding two buffers into one range would cover
+bytes the kernel never touches. Both fields are now lists. P0-14 and P0-16
+give the same verdicts on the same traces afterwards, with the same byte
+numbers, which is the check that mattered.
+
+Three faults found by running it, each real.
+
+A launch recorded no stream. `recordLaunch` wrote it only for a capturing
+stream, which is the graph path, so every ordinary launch reached P0-16
+with nothing to order it by. One line.
+
+An unknown footprint was reported as FAIL. It is not a fault; it is a
+refusal, and it now reads UNDECIDED and says which operation and what to
+pass to decide it.
+
+The example kernel used `blockDim.x`, which lowers to a load from the
+implicit-argument block. The slicer refused it, correctly: the model does
+not know that block's layout, and guessing the offsets would put a wrong
+value into an address. Every other example here uses a compile-time block
+size, so the kernel now does too, and the limit is written down rather
+than worked around silently.
+
+Two Lean notes. `tauto` is Mathlib, not core, so the merge proof is
+explicit Bool reasoning instead. And `omega` reads `min` and `max` as
+opaque atoms, so the merge uses an explicit `if` and the proof splits on
+it.
+
+Three GPU runs, one card each, every job deleted. Both traces are real.
+
+1265 checks pass, 278 theorems. Of the three limits the README named, two
+are closed and the third -- an address read from a loaded value -- is
+refused here and upstream alike.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

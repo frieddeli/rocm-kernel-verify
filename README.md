@@ -582,9 +582,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.47. Seventeen specs, twenty worked examples, three wait-counter
+Version 0.48. Eighteen specs, twenty-one worked examples, three wait-counter
 families, forty-seven targets measured, a host capture through thirty-four
-entry points, and two hundred and fifty-nine theorems in the Lean kernel.
+entry points, and two hundred and seventy-eight theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -604,13 +604,13 @@ ordering between launches, and reading a location before anything wrote it
 An empty roadmap is not a claim that nothing is missing, because the
 roadmap is written here. These are the limits worth stating:
 
-- **A kernel's footprint in a trace.** P0-14 and P0-16 order the
-  operations whose footprint the capture can state: copies, memsets,
-  events, and the operations that touch no memory. A kernel is refused,
-  because bounding what it touches needs the kernel's own accesses, which
-  the trace does not carry. Joining P0-1's footprints to either spec's
-  ordering would close it, and it is the one limit of the pair that
-  remains.
+- **A kernel whose footprint is in pieces, or whose block dimension comes
+  from the implicit-argument block.** P0-17 states what a kernel touches
+  from its own accesses, so a launch can be ordered against the copies
+  around it. Two kinds are still refused by name: a footprint in more
+  separate ranges than the ordering specs carry, which is refused rather
+  than widened to the range that spans them, and a kernel that reads
+  `blockDim` from a block whose layout this model does not know.
 - **An address that comes from a loaded value.** This model holds no data,
   so an index read from a table is refused rather than guessed (E2). The
   parent refuses the same shape.

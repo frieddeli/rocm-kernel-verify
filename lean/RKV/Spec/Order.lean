@@ -47,10 +47,16 @@ def overlaps (a b : Span) : Bool :=
     a.base < b.base + b.len && b.base < a.base + a.len
 
 /-- A node of one graph: what it reads, what it writes, and the nodes it
-    waits for, by index. -/
+    waits for, by index.
+
+    A node touches a list of ranges, not one. A copy touches one, and so
+    does a memset, but a kernel reads as many buffers as it has pointer
+    arguments, and folding those into a single range would cover bytes it
+    never touches. A conflict with a byte a node never touched is a
+    correct program reported as broken. -/
 structure ONode where
-  reads  : Span
-  writes : Span
+  reads  : Array Span
+  writes : Array Span
   deps   : Array Nat
   /-- False when the capture could not say what this node touches. A
       kernel node with no footprint is the usual case. -/
@@ -105,9 +111,19 @@ def dependsOn (g : OGraph) : Nat → Nat → Nat → Bool
       ds.any (fun d => d == a || dependsOn g fuel d a)
     else false
 
+/-- One range meets any of a list of ranges. -/
+def touches (ss : Array Span) (s : Span) : Bool :=
+  ss.any (fun t => overlaps s t)
+
 /-- The two nodes conflict: one writes a byte the other touches. -/
 def conflict (x y : ONode) : Bool :=
-  overlaps x.writes y.reads || overlaps x.writes y.writes
+  x.writes.any (fun w => touches y.reads w || touches y.writes w)
+
+/-- A byte the writer writes, for the finding to name. -/
+def firstWriteBase (x : ONode) : Nat :=
+  match x.writes[0]? with
+  | some s => s.base
+  | none   => 0
 
 /-! ## Theorems -/
 
@@ -124,10 +140,20 @@ theorem overlaps_of_empty_right {a b : Span} (h : b.len = 0) :
     overlaps a b = false := by
   simp [overlaps, h]
 
+/-- An empty list of ranges meets nothing. -/
+theorem touches_empty (s : Span) : touches #[] s = false := by
+  simp [touches]
+
+/-- A range that holds no byte meets nothing. -/
+theorem touches_of_empty {ss : Array Span} {s : Span} (h : s.len = 0) :
+    touches ss s = false := by
+  unfold touches
+  simp [overlaps_of_empty_left h]
+
 /-- A node that writes nothing conflicts with nothing. -/
-theorem conflict_of_no_write {x y : ONode} (h : x.writes.len = 0) :
+theorem conflict_of_no_write {x y : ONode} (h : x.writes = #[]) :
     conflict x y = false := by
-  simp [conflict, overlaps_of_empty_left h]
+  simp [conflict, h]
 
 /-- No fuel, no path. -/
 theorem dependsOn_zero (g : OGraph) (b a : Nat) :
@@ -160,7 +186,7 @@ def pairVerdict (g : OGraph) (fuel : Nat) (w r : Nat) : Option OFinding :=
       else if conflict g.nodes[w] g.nodes[r]
              && !dependsOn g fuel r w
              && !dependsOn g fuel w r then
-        some (.unordered w r g.nodes[w].writes.base)
+        some (.unordered w r (firstWriteBase g.nodes[w]))
       else none
     else none
   else none

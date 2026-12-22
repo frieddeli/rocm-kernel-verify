@@ -34,8 +34,8 @@ open RKV.Order
 structure SOp where
   /-- The stream it was issued on. 0 is the null stream. -/
   stream   : Nat
-  reads    : Span
-  writes   : Span
+  reads    : Array Span
+  writes   : Array Span
   /-- False when the capture could not say what it touches. -/
   known    : Bool
   /-- False only for a stream the capture saw made non-blocking. -/
@@ -105,7 +105,7 @@ def depsOf (t : Array SOp) (i : Nat) : List Nat :=
 /-- One node of the graph P0-14 decides. -/
 def nodeOf (t : Array SOp) (i : Nat) : ONode :=
   match opAt t i with
-  | none   => { reads := ⟨0, 0⟩, writes := ⟨0, 0⟩, deps := #[], known := false }
+  | none   => { reads := #[], writes := #[], deps := #[], known := false }
   | some o => { reads := o.reads, writes := o.writes,
                 deps := (depsOf t i).toArray, known := o.known }
 

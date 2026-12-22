@@ -1344,6 +1344,53 @@ outside any allocation the capture saw is refused for the same reason.
 **Example.** `examples/stream-order`.
 
 
+## P0-17: a kernel's footprint, so its ordering can be decided
+
+**Claim.** The ranges P0-17 reports for a launch hold exactly the global
+bytes that launch reads and writes.
+
+**Why it exists.** P0-14 and P0-16 order the operations whose footprint
+the capture can state. A kernel was refused, because a trace does not
+carry what a kernel touches, and that was the last limit the README named
+for the pair.
+
+Nothing new has to be computed. P0-1 already runs every work item and
+looks at every global access, because that is how it checks bounds. The
+bounds check throws them away; P0-17 keeps them, merged per buffer.
+
+**The merge.** A footprint that is too large invents a conflict and
+reports a correct program as broken. One that is too small hides a real
+conflict and passes a wrong one. `covers_insertIv` states that the merge
+does neither: a byte is covered afterwards exactly when it was covered
+before or lies in the range just added.
+
+Ranges that only meet end to end are merged, because `[0,4)` and `[4,8)`
+cover the same bytes as `[0,8)`. Ranges that do not meet are kept apart,
+and a node carries a list of them. Folding them into the range that spans
+them would cover bytes the kernel never touches.
+
+**What does not count.** A barrier touches no global memory, and an LDS
+access is private to a work group, so no other operation in a trace can
+see it. `barrier_adds_nothing` and `lds_adds_nothing` say so.
+
+**Frames.** A buffer's ranges are relative to the pointer the launch was
+given, and every other operation in a trace is written in device
+addresses. The driver moves them into the same frame using the pointer
+the capture recorded for that argument.
+
+**What is refused.**
+
+| Refusal | Why |
+|---|---|
+| a footprint in more pieces than the ordering specs carry | widening it would cover bytes the kernel never touches |
+| a kernel that reads `blockDim` | it lowers to a load from the implicit-argument block, whose layout this model does not know, and a guessed offset would put a wrong value into an address |
+| a work item the model cannot run | an access it never saw is not the same as no access |
+| a pointer argument whose allocation size the runtime will not state | what it may touch is not bounded |
+| a trace that launches more than one kernel, with one IR file | they cannot be told apart |
+
+**Example.** `examples/kernel-footprint`.
+
+
 ## P2-1: the writes to one element land in an order that does not matter
 
 Opt-in, and it changes no P0 verdict. Many kernels add floating-point values

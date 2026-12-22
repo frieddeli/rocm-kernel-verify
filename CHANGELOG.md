@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.48.0
+
+### Added: P0-17, a kernel's footprint
+
+This was the last limit the README named for the ordering pair:
+
+> **A kernel's footprint in a trace.** P0-14 and P0-16 order the
+> operations whose footprint the capture can state. A kernel is refused,
+> because bounding what it touches needs the kernel's own accesses, which
+> the trace does not carry.
+
+Nothing new has to be computed to close it. P0-1 already runs every work
+item and looks at every global access, because that is how it checks
+bounds. The bounds check throws them away. P0-17 keeps them.
+
+Nineteen theorems. `covers_insertIv` is the one the module rests on: a
+byte is covered after the merge exactly when it was covered before or lies
+in the range just added. A footprint that grew would report a correct
+program as broken; one that shrank would pass a wrong one.
+
+`python3 rkv.py streams --trace T --ir K.ll --kernel NAME` gives a launch
+a footprint. Without it the launch is refused, and the refusal now reads
+as UNDECIDED rather than FAIL, which it should have all along: an unknown
+footprint is not a fault.
+
+### Changed: a node carries a list of ranges
+
+`ONode.reads` and `ONode.writes` were one range each. A copy touches one
+and so does a memset, but a kernel reads as many buffers as it has pointer
+arguments, and folding those into a single range would cover bytes it
+never touches -- a conflict with a byte a node never touched is a correct
+program reported as broken. Both are now lists, and `conflict` asks
+whether any written range meets any range the other operation touches.
+
+P0-14 and P0-16 give the same verdicts on the same traces as before,
+including the same byte numbers.
+
+### Fixed: a launch recorded no stream
+
+`recordLaunch` wrote the stream only when the stream was capturing, for
+the graph path. Every ordinary launch therefore reached P0-16 with nothing
+to order it by. It is now recorded on every launch that has one.
+
+### Added: `examples/kernel-footprint`
+
+Two traces from a real gfx906 run under ROCm 7.14, and the kernel's IR. A
+kernel writes a buffer on one stream and a copy reads it on another. With
+an event between them it passes; without one it fails, naming
+`hipLaunchKernel` as the writer. Without the IR both are UNDECIDED.
+
 ## 0.47.0
 
 ### Added: P0-16, operations are ordered by streams and events

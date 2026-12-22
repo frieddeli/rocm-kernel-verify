@@ -46,8 +46,15 @@ def _span(rec: dict, base: str, size: str) -> tuple[int, int]:
     return 0, 0
 
 
-def build(records: list[dict]) -> dict:
-    """One trace as P0-16 reads it, in issue order."""
+def build(records: list[dict], foot_of=None) -> dict:
+    """One trace as P0-16 reads it, in issue order.
+
+    `foot_of`, when given, is called with a launch record and returns
+    `(reads, writes)` as lists of absolute `(base, len)` ranges, or
+    `None` to leave the launch refused. P0-17 supplies it from the
+    kernel's own accesses; without it a launch has no footprint and the
+    pair it belongs to cannot be judged.
+    """
     ops: list[dict] = []
     refusals: list[dict] = []
     # Stream handle -> whether it is a blocking stream.
@@ -77,12 +84,18 @@ def build(records: list[dict]) -> dict:
             return False
         return blocking.get(stream, True)
 
-    def add(stream: int, reads: tuple[int, int], writes: tuple[int, int],
+    def add(stream: int, reads, writes,
             known: bool, records_ev: list[int], waits: list[int],
             entry: str) -> None:
+        # A range of no bytes is no range at all, so it is dropped rather
+        # than kept as a zero-length one.
+        def spans(x) -> list[tuple[int, int]]:
+            if x and isinstance(x[0], (list, tuple)):
+                return [(int(b), int(l)) for b, l in x if int(l) > 0]
+            return [(int(x[0]), int(x[1]))] if x and int(x[1]) > 0 else []
         ops.append({
             "stream": NULL_STREAM if stream == LEGACY_STREAM else stream,
-            "reads": reads, "writes": writes,
+            "reads": spans(reads), "writes": spans(writes),
             "known": known, "blocking": is_blocking(stream),
             "records": records_ev,
             "waits": sorted(set(waits + pending)),
@@ -109,8 +122,14 @@ def build(records: list[dict]) -> dict:
                               "orders it",
                     "where": rec.get("entry", "")})
                 continue
-            add(int(rec["stream"]), (0, 0), (0, 0), False, [], [],
-                rec.get("entry", "launch"))
+            foot = foot_of(rec) if foot_of is not None else None
+            if foot is None:
+                add(int(rec["stream"]), [], [], False, [], [],
+                    rec.get("entry", "launch"))
+            else:
+                reads, writes = foot
+                add(int(rec["stream"]), reads, writes, True, [], [],
+                    rec.get("entry", "launch"))
             continue
 
         if kind == "streamop":
@@ -185,7 +204,7 @@ def build(records: list[dict]) -> dict:
             "nevents": len(events)}
 
 
-def from_trace(path: str) -> dict:
+def from_trace(path: str, foot_of=None) -> dict:
     """Read a JSONL trace, keeping the records in order."""
     records: list[dict] = []
     with open(path) as fh:
@@ -199,4 +218,4 @@ def from_trace(path: str) -> dict:
                 raise StreamRefusal(
                     "a trace line that is not JSON, so the order of what "
                     "follows it cannot be trusted", str(exc)) from exc
-    return build(records)
+    return build(records, foot_of)

@@ -9,6 +9,8 @@ Derived from the design of facebookresearch/lean_kernel_verify (MIT).
 
 from __future__ import annotations
 
+import re
+
 import range_cert
 import range_family
 
@@ -662,6 +664,49 @@ def _wstep(s: dict) -> str:
         return (f".mem {c} {cls} {_nat_array(s['defs'])} "
                 f"{_nat_array(s['uses'])} {int(s['site'])}")
     raise EmitError(f"unknown WIR step {k!r}")
+
+
+
+def emit_footprint(kir: dict, case: dict, fuel: int | None = None) -> str:
+    """A module that prints what one launch touches, per buffer.
+
+    P0-17 does not need a new kernel literal: P0-1's is the same one, and
+    writing a second emitter for it would be two things to keep in step.
+    So this reuses `emit` and keeps everything down to the kernel, then
+    replaces the verdict section with the footprint.
+
+    The split is by `def verdict`, which is the first definition after the
+    kernel in every module `emit` writes. A module without one would be a
+    module that asked for no spec, and `emit` refuses that already.
+    """
+    text = emit(kir, case, module="Foot", specs=["p0_1"])
+    cut = text.find("\ndef verdict")
+    if cut < 0:
+        raise EmitError("emit wrote no verdict, so P0-17 cannot find the "
+                        "end of the kernel")
+    head = text[:cut]
+    # A doc comment belongs to the declaration after it, so cutting at the
+    # declaration leaves the comment behind with nothing to document, and
+    # Lean then reads the next command as part of it.
+    head = re.sub(r"\n/--(?:[^-]|-(?!/))*-/\s*$", "\n", head)
+    head = head.replace("import RKV.Spec.Coverage",
+                        "import RKV.Spec.Coverage\nimport RKV.Spec.Footprint",
+                        1)
+    if fuel is not None:
+        head = re.sub(r"^def fuel : Nat := \d+$", f"def fuel : Nat := {fuel}",
+                      head, count=1, flags=re.M)
+    return head + "\n".join([
+        "",
+        "-- P0-17: what this launch touches, per buffer. The bounds check",
+        "-- throws these accesses away; this keeps them.",
+        "open RKV.Footprint",
+        "",
+        "def foot : Except Err (Array BufFoot) :=",
+        "  footprintOf kernel launch bufSizes.size fuel",
+        "",
+        '#eval IO.println ("RKV p0_17 " ++ footBrief foot)',
+        "",
+    ])
 
 
 def emit_wir(wir: dict, module: str = "Wait", fuel: int = 200) -> str:

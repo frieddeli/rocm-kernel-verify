@@ -1512,6 +1512,100 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_a_kernel_has_a_footprint() -> None:
+    """P0-17: the last limit the README named for the ordering pair.
+
+    P0-1 already runs every work item and looks at every global access,
+    because that is how it checks bounds. The bounds check then throws
+    them away; P0-17 keeps them, so a launch can be ordered against the
+    copies around it.
+
+    Both traces are from a real gfx906 run under ROCm 7.14.
+    """
+    import json
+    sys.path.insert(0, str(ROOT))
+    from frontend import streams as sf
+
+    d = ROOT / "examples/kernel-footprint"
+    ok = [json.loads(l) for l in (d / "k_ok.jsonl").read_text().splitlines()
+          if l.strip()]
+    bug = [json.loads(l) for l in (d / "k_bug.jsonl").read_text().splitlines()
+           if l.strip()]
+
+    for name, recs in (("ok", ok), ("bug", bug)):
+        launches = [r for r in recs if r.get("record") == "launch"]
+        check(f"the {name} trace holds one launch", len(launches) == 1)
+        if not launches:
+            continue
+        rec = launches[0]
+        # Without the stream a launch has nothing to order it by. The
+        # capture recorded it only for a capturing stream until 0.48.
+        check(f"the {name} launch carries its stream", "stream" in rec)
+        check(f"the {name} launch carries its grid and block",
+              rec.get("grid") == [4, 1, 1] and rec.get("block") == [64, 1, 1])
+        args = rec.get("args") or []
+        check(f"the {name} launch carries three arguments", len(args) == 3)
+        check(f"the {name} launch carries both pointers with their sizes",
+              sum(1 for a in args
+                  if "ptr" in a and a.get("bytes") == 1024) == 2)
+        check(f"the {name} launch carries the scalar",
+              any(a.get("value") == 256 for a in args))
+
+    # Without a footprint the launch is refused, and the refusal must not
+    # read as a pass.
+    w = sf.build(bug)
+    launch_ops = [o for o in w["ops"] if o["entry"] == "hipLaunchKernel"]
+    check("without a footprint the launch is read", len(launch_ops) == 1)
+    check("and it is marked unknown", not launch_ops[0]["known"])
+    check("with no ranges at all",
+          launch_ops[0]["reads"] == [] and launch_ops[0]["writes"] == [])
+
+    # With one supplied, the launch is a node like any other.
+    def fake(rec):
+        return [(1000, 1024)], [(5000, 1024)]
+    w2 = sf.build(bug, fake)
+    lo = [o for o in w2["ops"] if o["entry"] == "hipLaunchKernel"][0]
+    check("with a footprint the launch is known", lo["known"])
+    check("and carries the ranges it was given",
+          lo["reads"] == [(1000, 1024)] and lo["writes"] == [(5000, 1024)])
+
+    # The merge must neither grow a footprint nor shrink it.
+    lean = (ROOT / "lean/RKV/Spec/Footprint.lean").read_text()
+    check("the merge is proved to lose nothing and invent nothing",
+          "covers_insertIv" in lean)
+    check("an LDS access is proved to add no global footprint",
+          "lds_adds_nothing" in lean)
+    check("a barrier is proved to add no global footprint",
+          "barrier_adds_nothing" in lean)
+    check("a footprint in pieces is refused, not widened",
+          "oneRange_refuses" in lean)
+    check("an unrunnable work item is never read as an empty footprint",
+          "footBrief_of_error" in lean)
+
+    # A node carries a list of ranges, because a kernel touches one buffer
+    # per pointer argument and folding them together would cover bytes it
+    # never touches.
+    order = (ROOT / "lean/RKV/Spec/Order.lean").read_text()
+    check("a node's reads are a list of ranges",
+          "reads  : Array Span" in order)
+    check("a node's writes are a list of ranges",
+          "writes : Array Span" in order)
+
+    ir = (d / "scale.gfx906.ll").read_text()
+    check("the kernel's IR is here", "_Z5scalePfPKfi" in ir)
+    # blockDim would be read from the implicit-argument block, whose
+    # layout this model does not know.
+    body = ir.split("define protected amdgpu_kernel", 1)[-1].split("\n}", 1)[0]
+    check("the kernel reads no implicit argument",
+          "implicitarg" not in body)
+
+    doc = (d / "README.md").read_text()
+    check("the example quotes the limit it closes",
+          "A kernel's footprint in a trace" in doc)
+    check("the example says the refusal is not a pass",
+          "That is the honest answer, not a pass" in doc)
+
+
 def test_streams_and_events_order_work() -> None:
     """P0-16: ordering outside a graph, which the README named as a limit.
 
@@ -1543,6 +1637,9 @@ def test_streams_and_events_order_work() -> None:
         # a cycle and the decision would mean nothing.
         check(f"the {name} trace carries a footprint for every operation",
               all(o["known"] for o in w["ops"]))
+        check(f"every {name} range holds at least one byte",
+              all(ln > 0 for o in w["ops"]
+                  for _, ln in o["reads"] + o["writes"]))
 
     # The correct trace must exercise all three mechanisms it claims to.
     entries = [o["entry"] for o in ok["ops"]]
@@ -1557,8 +1654,11 @@ def test_streams_and_events_order_work() -> None:
     # In the faulty trace the writer and the reader are on different
     # streams with nothing between them.
     check("the faulty trace holds four operations", len(bug["ops"]) == 4)
+    # Every operation carries a list of ranges, because a kernel touches
+    # one buffer per pointer argument.
     w0, r0 = bug["ops"][0], bug["ops"][1]
-    check("its first operation writes", w0["writes"][1] > 0)
+    check("its first operation writes one range", len(w0["writes"]) == 1)
+    check("and that range holds bytes", w0["writes"][0][1] > 0)
     check("its second reads what the first wrote",
           w0["writes"] == r0["reads"])
     check("they are on different streams", w0["stream"] != r0["stream"])
@@ -5195,6 +5295,7 @@ def main() -> int:
     test_docs()
     test_modules_are_in_import_order()
     test_streams_and_events_order_work()
+    test_a_kernel_has_a_footprint()
     test_an_unmodelled_instruction_is_refused_not_dropped()
     test_an_lds_byte_is_written_before_it_is_read()
     test_a_graph_is_ordered_by_its_edges()

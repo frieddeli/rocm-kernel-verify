@@ -1,0 +1,88 @@
+# What a kernel touches, so its ordering can be decided
+
+Until this spec, the README named one last limit for the ordering pair:
+
+> **A kernel's footprint in a trace.** P0-14 and P0-16 order the
+> operations whose footprint the capture can state: copies, memsets,
+> events, and the operations that touch no memory. A kernel is refused,
+> because bounding what it touches needs the kernel's own accesses, which
+> the trace does not carry.
+
+P0-17 closes it, and the closing move is that **nothing new has to be
+computed**. P0-1 already runs every work item and looks at every global
+access, because that is how it checks bounds. The bounds check then throws
+the accesses away. P0-17 keeps them.
+
+## Without the IR, the launch is refused
+
+    $ python3 rkv.py streams --trace examples/kernel-footprint/k_bug.jsonl
+    UNDECIDED: P0-16 operations are ordered by streams and events
+      refused : hipLaunchKernel on stream 1: the trace does not say what it
+                touches.
+      Give the kernel's IR with --ir and --kernel, and P0-17 states it
+      from the kernel's own accesses.
+
+That is the honest answer, not a pass. A pair cannot be judged without
+both footprints.
+
+## With the IR, the pair is decided
+
+    $ python3 rkv.py streams --trace examples/kernel-footprint/k_bug.jsonl \
+          --ir examples/kernel-footprint/scale.gfx906.ll \
+          --kernel _Z5scalePfPKfi --target gfx906
+    FAIL: P0-16 operations are ordered by streams and events
+      counterexample: unordered writer=0 reader=1 byte=129332473233408
+        (neither waits for the other)
+      writer: hipLaunchKernel on stream 1
+      reader: hipMemcpyAsync on stream 2
+
+`k_ok.jsonl` is the same run with an event between the two, and it passes.
+Both traces are from a real gfx906 card under ROCm 7.14. The kernel is
+
+    __global__ void scale(float *out, const float *in, int n) {
+      int i = blockIdx.x * NT + threadIdx.x;
+      if (i < n) out[i] = in[i] * 2.0f;
+    }
+
+launched over a grid of 4 blocks of 64, with `n = 256` and two 1024-byte
+buffers. P0-17 reads its footprint as bytes 0 to 1024 written in `out` and
+bytes 0 to 1024 read in `in`, and moves both into the device addresses the
+trace's other operations are written in.
+
+## The merge is where the care is
+
+A footprint that is too large invents a conflict and reports a correct
+program as broken. One that is too small hides a real conflict and passes
+a wrong one. `covers_insertIv` in `lean/RKV/Spec/Footprint.lean` states
+that the merge does neither:
+
+> a byte is covered after the merge exactly when it was covered before or
+> lies in the range just added.
+
+Ranges that only meet end to end are merged, because `[0,4)` and `[4,8)`
+cover the same bytes as `[0,8)`. Ranges that do not meet are **kept
+apart**, and a node carries a list of them, because folding them into the
+range that spans them would cover bytes the kernel never touches.
+
+## What is still refused
+
+- **A footprint in pieces, past what the ordering specs carry.** The
+  refusal says how many pieces it found.
+- **A kernel that reads its block dimension from the implicit-argument
+  block.** `blockDim` lowers to a load from a block whose layout this
+  model does not know, and guessing those offsets would put a wrong value
+  into an address. Every example here uses a compile-time block size for
+  the same reason.
+- **A trace that launches more than one kernel**, when only one IR file
+  was given: they cannot be told apart.
+- **An argument the capture could not read**, including a pointer whose
+  allocation size the runtime would not state.
+
+## Reproduce
+
+    python3 rkv.py streams --trace examples/kernel-footprint/k_ok.jsonl \
+        --ir examples/kernel-footprint/scale.gfx906.ll \
+        --kernel _Z5scalePfPKfi --target gfx906
+    python3 rkv.py streams --trace examples/kernel-footprint/k_bug.jsonl \
+        --ir examples/kernel-footprint/scale.gfx906.ll \
+        --kernel _Z5scalePfPKfi --target gfx906

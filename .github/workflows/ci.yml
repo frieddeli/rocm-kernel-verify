@@ -878,5 +878,13 @@ jobs:
           python3 rkv.py build
           python3 tests/run_tests.py --only test_streams_and_events_order_work
 
+      - name: A kernel must have a footprint, or be refused by name
+        # P0-1 already sees every global access; the bounds check throws
+        # them away. An unknown footprint is a refusal, not a fault, and
+        # a launch that recorded no stream had nothing to order it by.
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_a_kernel_has_a_footprint
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

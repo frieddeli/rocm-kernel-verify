@@ -1,0 +1,8 @@
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":111183975826432,"flags":0}
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":111183981365056,"flags":0}
+{"record":"launch","n":0,"entry":"hipLaunchKernel","stub":111183268873736,"symbol":null,"grid":[4,1,1],"block":[64,1,1],"shared":0,"stream":111183975826432,"args":[{"ptr":134844981968896,"bytes":1024,"alloc_offset":0},{"ptr":134844981977088,"bytes":1024,"alloc_offset":0},{"value":256,"width":4}]}
+{"record":"eventop","entry":"hipEventRecord","kind":"record","event":111183976053920,"stream":111183975826432}
+{"record":"eventop","entry":"hipStreamWaitEvent","kind":"wait","event":111183976053920,"stream":111183981365056}
+{"record":"streamop","entry":"hipMemcpyAsync","kind":"copy","stream":111183981365056,"bytes":1024,"known":true,"dst":134844981972992,"dstsize":1024,"src":134844981968896,"srcsize":1024}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":111183981365056,"bytes":0,"known":true}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":111183975826432,"bytes":0,"known":true}

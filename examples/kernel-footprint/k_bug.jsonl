@@ -1,0 +1,6 @@
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":107535204721664,"flags":0}
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":107535204953984,"flags":0}
+{"record":"launch","n":0,"entry":"hipLaunchKernel","stub":107534900688392,"symbol":null,"grid":[4,1,1],"block":[64,1,1],"shared":0,"stream":107535204721664,"args":[{"ptr":129332473233408,"bytes":1024,"alloc_offset":0},{"ptr":129332473241600,"bytes":1024,"alloc_offset":0},{"value":256,"width":4}]}
+{"record":"streamop","entry":"hipMemcpyAsync","kind":"copy","stream":107535204953984,"bytes":1024,"known":true,"dst":129332473237504,"dstsize":1024,"src":129332473233408,"srcsize":1024}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":107535204953984,"bytes":0,"known":true}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":107535204721664,"bytes":0,"known":true}

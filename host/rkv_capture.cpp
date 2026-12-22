@@ -408,9 +408,15 @@ void recordLaunch(const void *func, dim3 grid, dim3 block, void **args,
   recordHandle(f, "graph", graph);
   recordHandle(f, "node", node);
   recordHandle(f, "exec", exec);
+  // The stream a launch was issued on. P0-16 needs it to know what orders
+  // the launch, and it was recorded only for a capturing stream before,
+  // which left every ordinary launch with nothing to order it by.
+  if (haveStream)
+    fprintf(f, ",\"stream\":%llu", (unsigned long long)(uintptr_t)stream);
   // A launch on a capturing stream becomes a node of the graph that stream
   // is building. Which graph is not known until hipStreamEndCapture, so
-  // the stream is recorded and the two are joined afterwards.
+  // the stream is recorded again under its own key and the two are joined
+  // afterwards.
   if (haveStream && streamCapturing(stream))
     fprintf(f, ",\"capturing\":%llu",
             (unsigned long long)(uintptr_t)stream);
