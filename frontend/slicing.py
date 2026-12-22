@@ -458,8 +458,11 @@ class Slicer:
                     continue
                 head = ins.attrs.get("head")
                 if head not in self._NO_MEMORY_OPAQUE:
+                    # A call carries its callee, not a head. Saying
+                    # "`None` is not modelled" named nothing.
+                    what = head or ins.attrs.get("callee") or "this call"
                     raise Refusal(
-                        f"`{head}` is not modelled, and an instruction this "
+                        f"`{what}` is not modelled, and an instruction this "
                         "model drops is an access it never saw; an access "
                         "it never saw cannot be bounded",
                         ins.raw)

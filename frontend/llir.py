@@ -155,6 +155,135 @@ def _operand(tok: str) -> str:
     return tok
 
 
+
+# ------------------------------------------------- implicit kernel arguments
+
+# A kernel that reads `blockDim` or `gridDim` does not get them in a
+# register. The compiler calls `llvm.amdgcn.implicitarg.ptr` and loads them
+# out of a block the runtime fills in. The layout below was measured, not
+# recalled: the same kernel was compiled for gfx906, gfx90a, gfx942,
+# gfx1030, gfx1100 and gfx1200, and every one emitted the same offsets and
+# widths, with no arithmetic between the load and the use.
+#
+#   offset 0, 4, 8   i32   the block counts, which HIP calls gridDim.x/y/z
+#   offset 12, 14, 16 i16  the group sizes, which HIP calls blockDim.x/y/z
+#
+# Every one of those compiles declared code object version 600. The layout
+# differs in earlier versions, so a module that does not declare 600 is
+# refused rather than read with these offsets.
+IMPLICIT_ARG_PTR = "llvm.amdgcn.implicitarg.ptr"
+
+# (byte offset, load width in bytes) -> which dimension.
+_IMPLICIT_FIELD = {
+    (0, 4): "grid_x", (4, 4): "grid_y", (8, 4): "grid_z",
+    (12, 2): "block_x", (14, 2): "block_y", (16, 2): "block_z",
+}
+
+CODE_OBJECT_VERSION = re.compile(
+    r'!"amdhsa_code_object_version",\s*i32\s*(\d+)')
+
+SUPPORTED_CODE_OBJECT = 600
+
+
+def code_object_version(text: str) -> int | None:
+    """What the module says its code object version is."""
+    m = CODE_OBJECT_VERSION.search(text)
+    return int(m.group(1)) if m else None
+
+
+class ImplicitArgRefusal(Exception):
+    def __init__(self, reason: str, where: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.where = where
+
+
+def fold_implicit_args(fn: "Function", dims: dict | None) -> list[dict]:
+    """Replace a read of a launch dimension with the value it has.
+
+    `dims` holds the six values for this launch, or is `None` when they
+    are not to be trusted -- an unsupported code object version, or a case
+    that declares a family, whose members have different launches while
+    the KIR is shared.
+
+    Returns the refusals. Nothing is guessed: a use of the implicit
+    argument pointer this pass does not understand is refused by name, so
+    the slicer's own sweep does not silently drop it.
+    """
+    refusals: list[dict] = []
+    # Register -> byte offset into the implicit argument block.
+    off: dict[str, int] = {}
+    consumed: set[str] = set()
+
+    for label in fn.order:
+        for ins in fn.blocks[label].instrs:
+            if ins.op == "opaque" and \
+                    ins.attrs.get("callee") == IMPLICIT_ARG_PTR:
+                if ins.dst is None:
+                    continue
+                if dims is None:
+                    refusals.append({
+                        "reason": "this kernel reads an implicit argument, "
+                                  "and the launch's dimensions are not "
+                                  "available to fold in",
+                        "where": ins.raw})
+                    continue
+                off[ins.dst] = 0
+                consumed.add(ins.dst)
+                ins.op = "nop"
+                continue
+
+            base = ins.args[0] if ins.args else None
+
+            if ins.op == "gep" and base in off:
+                idx = ins.args[1] if len(ins.args) > 1 else None
+                elem = ins.attrs.get("elem_bytes")
+                try:
+                    step = int(idx)
+                except (TypeError, ValueError):
+                    step = None
+                if step is None or elem is None or ins.dst is None:
+                    refusals.append({
+                        "reason": "an implicit argument address this pass "
+                                  "cannot read; only a constant byte "
+                                  "offset is understood",
+                        "where": ins.raw})
+                    continue
+                off[ins.dst] = off[base] + step * int(elem)
+                consumed.add(ins.dst)
+                ins.op = "nop"
+                continue
+
+            if ins.op == "load" and base in off:
+                width = int_width(ins.attrs.get("value_ty") or "")
+                bytes_ = (width // 8) if width else None
+                key = (off[base], bytes_)
+                field = _IMPLICIT_FIELD.get(key)
+                if field is None:
+                    refusals.append({
+                        "reason": f"a read of the implicit argument block "
+                                  f"at byte {off[base]} of width "
+                                  f"{bytes_}, which is not one of the six "
+                                  f"fields this model knows",
+                        "where": ins.raw})
+                    continue
+                ins.op = "copy"
+                ins.args = [str(int(dims[field]))]
+                ins.attrs["implicit_field"] = field
+                continue
+
+            # Any other use of the pointer leaves the model, and an
+            # address built from a value it never saw cannot be bounded.
+            for a in ins.args:
+                if a in off:
+                    refusals.append({
+                        "reason": "the implicit argument pointer is used "
+                                  "in a way this pass does not model",
+                        "where": ins.raw})
+                    break
+
+    return refusals
+
 # ------------------------------------------------------------------- parsing
 
 _DEFINE = re.compile(r"^define\s.*?@([A-Za-z0-9_.$]+)\s*\((.*)\)\s*[^)]*\{\s*$")

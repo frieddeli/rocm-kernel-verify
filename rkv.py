@@ -99,11 +99,10 @@ CLASS_A = [
     "RKV.Footprint.noteEvent_size",
     "RKV.Footprint.barrier_adds_nothing",
     "RKV.Footprint.lds_adds_nothing",
-    "RKV.Footprint.oneRange_nil",
-    "RKV.Footprint.oneRange_single",
-    "RKV.Footprint.oneRange_refuses",
     "RKV.Footprint.pieces_nil",
     "RKV.Footprint.dirStr_nil",
+    "RKV.Footprint.dirStr_single",
+    "RKV.Footprint.dirStr_lists_them",
     "RKV.Footprint.dirStr_refuses",
     "RKV.Footprint.footBrief_of_error",
     # P0-16, stream and event ordering. The decision procedure is
@@ -407,7 +406,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.48.0"
+VERSION = "0.49.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -476,7 +475,8 @@ def do_extract(case: dict, base: pathlib.Path) -> dict:
         else pathlib.Path(case["ir"])
     if not ir_path.exists():
         raise SystemExit(f"{ERROR}: IR file not found: {ir_path}")
-    funcs = llir.parse_module(ir_path.read_text())
+    text = ir_path.read_text()
+    funcs = llir.parse_module(text)
     fn = funcs.get(case["kernel"])
     if fn is None:
         raise SystemExit(
@@ -487,7 +487,45 @@ def do_extract(case: dict, base: pathlib.Path) -> dict:
         raise SystemExit(
             f"{ERROR}: case lists {len(names)} arguments but the kernel takes "
             f"{len(fn.params)}")
+
+    # A kernel that reads `blockDim` or `gridDim` loads it from the
+    # implicit argument block. The six values are the launch's own, so
+    # they are folded in here, where the launch is known.
+    #
+    # Two things stop that. A code object version other than the one whose
+    # layout was measured, and a case that declares a family: its members
+    # have different launches while the KIR is shared, so a folded
+    # constant would be right for one member and wrong for the rest.
+    dims = None
+    cov = llir.code_object_version(text)
+    launch = case.get("launch") or {}
+    grid, block = launch.get("grid"), launch.get("block")
+    if case.get("family"):
+        dim_note = ("the case declares a family, whose members have "
+                    "different launches while the KIR is shared")
+    elif cov != llir.SUPPORTED_CODE_OBJECT:
+        dim_note = (f"the module declares code object version {cov}, and "
+                    f"the implicit argument layout was measured only for "
+                    f"{llir.SUPPORTED_CODE_OBJECT}")
+    elif not grid or not block:
+        dim_note = "the case states no launch"
+    else:
+        dim_note = ""
+        dims = {"grid_x": grid[0], "grid_y": grid[1], "grid_z": grid[2],
+                "block_x": block[0], "block_y": block[1],
+                "block_z": block[2]}
+    implicit = llir.fold_implicit_args(fn, dims)
+    for r in implicit:
+        if dim_note and "not available to fold in" in r["reason"]:
+            r["reason"] = (f"this kernel reads an implicit argument, and "
+                           f"{dim_note}")
+
     kir = slicer.build_kir(fn, names)
+    # The implicit-argument refusal goes first, because it says which
+    # value was wanted and why it is not available. The slicer's own sweep
+    # refuses the same instruction as an unmodelled call, which is true
+    # but says less.
+    kir["refusals"] = implicit + list(kir.get("refusals") or [])
     kir["target"] = case.get("target", "")
     return kir
 
@@ -1821,17 +1859,25 @@ def _parse_foot(brief: str) -> list[tuple[str, str]]:
     return out
 
 
-def _one_range(text: str, what: str, buf: int) -> tuple[int, int] | None:
+def _ranges(text: str, what: str, buf: int) -> list[tuple[int, int]]:
+    """Every range of one direction of one buffer.
+
+    A node of P0-14 or P0-16 carries a list, so pieces stay apart. They
+    are never widened to the range that spans them: that would cover
+    bytes the kernel never touches, and a conflict with a byte a kernel
+    never touched is a correct program reported as broken.
+    """
     if text == "none":
-        return None
+        return []
     if text.startswith("pieces:"):
         raise FootRefusal(
             f"buffer {buf} is {what} in {text.split(':')[1]} separate "
-            f"ranges, and this model carries them, but widening them to "
-            f"the range that spans them would cover bytes the kernel "
-            f"never touches")
-    lo, _, hi = text.partition("-")
-    return int(lo), int(hi) - int(lo)
+            f"ranges, past the number this model writes into a literal")
+    out = []
+    for part in text.split("|"):
+        lo, _, hi = part.partition("-")
+        out.append((int(lo), int(hi) - int(lo)))
+    return out
 
 
 def launch_footprint(rec: dict, ir: str, kernel: str, target: str,
@@ -1880,19 +1926,17 @@ def launch_footprint(rec: dict, ir: str, kernel: str, target: str,
 
     reads, writes = [], []
     for buf, (r, w) in enumerate(pairs):
-        rr = _one_range(r, "read", buf)
-        ww = _one_range(w, "written", buf)
-        if rr is None and ww is None:
+        rr = _ranges(r, "read", buf)
+        ww = _ranges(w, "written", buf)
+        if not rr and not ww:
             continue
         if buf not in base_of:
             raise FootRefusal(
                 f"buffer {buf} is touched but no pointer argument maps to "
                 f"it, so its bytes have no device address")
         p = base_of[buf]
-        if rr:
-            reads.append((p + rr[0], rr[1]))
-        if ww:
-            writes.append((p + ww[0], ww[1]))
+        reads += [(p + lo, ln) for lo, ln in rr]
+        writes += [(p + lo, ln) for lo, ln in ww]
     return reads, writes
 
 

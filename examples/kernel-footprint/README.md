@@ -64,15 +64,53 @@ cover the same bytes as `[0,8)`. Ranges that do not meet are **kept
 apart**, and a node carries a list of them, because folding them into the
 range that spans them would cover bytes the kernel never touches.
 
+## `blockDim` is read, not refused
+
+`scale` takes its block size from a constant. The natural way to write the
+same kernel takes it from the launch:
+
+    __global__ void scale_dyn(float *out, const float *in, int n) {
+      int i = blockIdx.x * blockDim.x + threadIdx.x;
+      if (i < n) out[i] = in[i] * 2.0f;
+    }
+
+`blockDim` is not in a register. The compiler calls
+`llvm.amdgcn.implicitarg.ptr` and loads it out of a block the runtime
+fills in, and the launch is what fills it. So the six values are folded in
+where the launch is known.
+
+The layout was **measured, not recalled**. The same kernel was compiled for
+gfx906, gfx90a, gfx942, gfx1030, gfx1100 and gfx1200. Every one emitted
+the same offsets and widths, with no arithmetic between the load and the
+use:
+
+| Offset | Width | HIP calls it |
+|---|---|---|
+| 0, 4, 8 | `i32` | `gridDim.x`, `.y`, `.z` (the block counts) |
+| 12, 14, 16 | `i16` | `blockDim.x`, `.y`, `.z` (the group sizes) |
+
+All six declared code object version 600. The layout differs in earlier
+versions, so a module that declares another one is refused rather than
+read with these offsets.
+
+`scale_dyn.gfx906.ll` is here, and P0-17 gives it the same footprint as
+`scale`: bytes 0 to 1024 written in `out`, bytes 0 to 1024 read in `in`.
+Two kernels written differently, the same answer.
+
 ## What is still refused
 
-- **A footprint in pieces, past what the ordering specs carry.** The
-  refusal says how many pieces it found.
-- **A kernel that reads its block dimension from the implicit-argument
-  block.** `blockDim` lowers to a load from a block whose layout this
-  model does not know, and guessing those offsets would put a wrong value
-  into an address. Every example here uses a compile-time block size for
-  the same reason.
+- **A kernel whose footprint runs to more than 64 separate ranges.**
+  Pieces are kept apart, not widened to the range that spans them,
+  because widening would cover bytes the kernel never touches. The cap is
+  only on the size of the literal the driver writes, and the refusal says
+  how many ranges it found.
+- **A case that declares a family, when the kernel reads a launch
+  dimension.** The members have different launches while the KIR is
+  shared, so a folded constant would be right for one member and wrong
+  for the rest.
+- **A module whose code object version is not the one measured above.**
+- **Any other use of the implicit-argument pointer**, including a read at
+  an offset or width that is not one of the six.
 - **A trace that launches more than one kernel**, when only one IR file
   was given: they cannot be told apart.
 - **An argument the capture could not read**, including a pointer whose
@@ -86,3 +124,6 @@ range that spans them would cover bytes the kernel never touches.
     python3 rkv.py streams --trace examples/kernel-footprint/k_bug.jsonl \
         --ir examples/kernel-footprint/scale.gfx906.ll \
         --kernel _Z5scalePfPKfi --target gfx906
+    python3 rkv.py streams --trace examples/kernel-footprint/k_bug.jsonl \
+        --ir examples/kernel-footprint/scale_dyn.gfx906.ll \
+        --kernel _Z9scale_dynPfPKfi --target gfx906

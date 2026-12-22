@@ -1373,6 +1373,24 @@ them would cover bytes the kernel never touches.
 access is private to a work group, so no other operation in a trace can
 see it. `barrier_adds_nothing` and `lds_adds_nothing` say so.
 
+**Launch dimensions.** A kernel that reads `blockDim` or `gridDim` does
+not get them in a register. The compiler calls
+`llvm.amdgcn.implicitarg.ptr` and loads them out of a block the runtime
+fills in, and the launch is what fills it, so the six values are folded in
+where the launch is known.
+
+The layout was measured, not recalled. The same kernel was compiled for
+gfx906, gfx90a, gfx942, gfx1030, gfx1100 and gfx1200, and every one
+emitted the same offsets and widths with no arithmetic between the load
+and the use:
+
+| Offset | Width | HIP calls it |
+|---|---|---|
+| 0, 4, 8 | `i32` | `gridDim.x`, `.y`, `.z` -- the block counts |
+| 12, 14, 16 | `i16` | `blockDim.x`, `.y`, `.z` -- the group sizes |
+
+All six declared code object version 600.
+
 **Frames.** A buffer's ranges are relative to the pointer the launch was
 given, and every other operation in a trace is written in device
 addresses. The driver moves them into the same frame using the pointer
@@ -1382,8 +1400,10 @@ the capture recorded for that argument.
 
 | Refusal | Why |
 |---|---|
-| a footprint in more pieces than the ordering specs carry | widening it would cover bytes the kernel never touches |
-| a kernel that reads `blockDim` | it lowers to a load from the implicit-argument block, whose layout this model does not know, and a guessed offset would put a wrong value into an address |
+| a footprint of more than 64 separate ranges | pieces are kept apart rather than widened to the range that spans them, and the cap is only on the size of the literal the driver writes |
+| a module whose code object version is not 600 | the implicit-argument layout was measured only for that version, and earlier ones differ |
+| a case that declares a family, when the kernel reads a launch dimension | its members have different launches while the KIR is shared, so a folded constant would be right for one member and wrong for the rest |
+| any other use of the implicit-argument pointer | including a read at an offset or width that is not one of the six |
 | a work item the model cannot run | an access it never saw is not the same as no access |
 | a pointer argument whose allocation size the runtime will not state | what it may touch is not bounded |
 | a trace that launches more than one kernel, with one IR file | they cannot be told apart |

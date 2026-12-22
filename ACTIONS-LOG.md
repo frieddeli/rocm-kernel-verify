@@ -295,6 +295,51 @@ are closed and the third -- an address read from a loaded value -- is
 refused here and upstream alike.
 
 
+## 0.49.0 — the two refusals 0.48 left behind
+
+0.48 closed the ordering pair's footprint limit and left two refusals in
+place. Both were closable, and one of them was an inconsistency of my own.
+
+The inconsistency first. 0.48 changed a node to carry a list of ranges,
+precisely so pieces need not be folded together -- and then the driver
+still refused anything past one range. Every range is now written out. A
+cap of 64 remains, but it is a cap on the size of the literal the driver
+writes, not on what the model can say, and the refusal says how many
+ranges it found.
+
+The second was `blockDim`. A kernel that reads it does not get it in a
+register: the compiler calls `llvm.amdgcn.implicitarg.ptr` and loads it
+out of a block the runtime fills in. The launch is what fills that block,
+and the launch is known, so the values can be folded in.
+
+The layout was measured rather than recalled, which matters because a
+wrong offset would put a wrong value into an address, and a wrong address
+is how a tool like this gives a wrong PASS. The same kernel was compiled
+for gfx906, gfx90a, gfx942, gfx1030, gfx1100 and gfx1200. All six emitted
+the same offsets and widths -- block counts as i32 at 0, 4 and 8, group
+sizes as i16 at 12, 14 and 16 -- with no division or multiplication
+between the load and the use, and all six declared code object version
+600.
+
+The check that convinced me: the same kernel written with `blockDim.x`
+and written with a constant 64 produce the same footprint, byte for byte.
+
+Three refusals stay, each for a stated reason. A code object version
+outside the measurement, because earlier layouts differ. A case that
+declares a family, because its members have different launches while the
+KIR is shared, so a folded constant would be right for one member and
+wrong for the rest. And any other use of the pointer, including a read at
+an offset or width that is not one of the six.
+
+One small thing found on the way: the slicer's refusal read "`None` is not
+modelled", because a call carries its callee where other instructions carry
+a head. It names the callee now.
+
+1268 checks pass, 277 theorems. Of the limits the README named, the only
+one left is an address read from a loaded value, and that one is refused
+upstream as well.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

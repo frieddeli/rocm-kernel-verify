@@ -1577,8 +1577,12 @@ def test_a_kernel_has_a_footprint() -> None:
           "lds_adds_nothing" in lean)
     check("a barrier is proved to add no global footprint",
           "barrier_adds_nothing" in lean)
-    check("a footprint in pieces is refused, not widened",
-          "oneRange_refuses" in lean)
+    # Pieces are kept apart, not widened: a node carries a list. Only a
+    # footprint past the cap on the literal's size is refused.
+    check("every range of a footprint is written out",
+          "dirStr_lists_them" in lean)
+    check("a footprint past the cap is refused, not widened",
+          "dirStr_refuses" in lean)
     check("an unrunnable work item is never read as an empty footprint",
           "footBrief_of_error" in lean)
 
@@ -1593,11 +1597,97 @@ def test_a_kernel_has_a_footprint() -> None:
 
     ir = (d / "scale.gfx906.ll").read_text()
     check("the kernel's IR is here", "_Z5scalePfPKfi" in ir)
-    # blockDim would be read from the implicit-argument block, whose
-    # layout this model does not know.
     body = ir.split("define protected amdgpu_kernel", 1)[-1].split("\n}", 1)[0]
-    check("the kernel reads no implicit argument",
+    check("the constant-block kernel reads no implicit argument",
           "implicitarg" not in body)
+
+    # The same kernel written with blockDim, which is the natural form.
+    # It reads the implicit argument block, and the launch is folded in.
+    import tempfile
+    sys.path.insert(0, str(ROOT / "frontend"))
+    import importlib
+    rk = importlib.import_module("rkv")
+    dyn = d / "scale_dyn.gfx906.ll"
+    check("the blockDim kernel's IR is here", dyn.exists())
+    if not dyn.exists():
+        return
+    dtext = dyn.read_text()
+    check("it does read the implicit argument block",
+          "implicitarg" in dtext)
+    check("and it declares the code object version that was measured",
+          rk.llir.code_object_version(dtext)
+          == rk.llir.SUPPORTED_CODE_OBJECT)
+
+    base = {"case": "t", "kernel": "_Z9scale_dynPfPKfi", "target": "gfx906",
+            "ir": str(dyn), "args": ["a0", "a1", "a2"],
+            "launch": {"grid": [4, 1, 1], "block": [64, 1, 1]},
+            "values": {"a2": 256},
+            "buffers": {"a0": {"bytes": 1024}, "a1": {"bytes": 1024}},
+            "spec": {"p0_1": {}}}
+    kir = rk.do_extract(base, ROOT)
+    check("with the launch known, the blockDim kernel is not refused",
+          not kir["refusals"],
+          str(kir["refusals"][:1]))
+
+    # These need no Lean, so they run in the fast suite too. They are
+    # placed before the guard above would have stopped them.
+    fam = dict(base)
+    fam["family"] = {"members": []}
+    r = rk.do_extract(fam, ROOT)["refusals"]
+    check("a family that reads a launch dimension is refused", bool(r))
+    check("and the refusal says the family is why",
+          r and "family" in r[0]["reason"])
+
+    # The layout differs in earlier code object versions.
+    td = pathlib.Path(tempfile.mkdtemp())
+    (td / "cov.ll").write_text(dtext.replace("i32 600", "i32 500"))
+    cov = dict(base)
+    cov["ir"] = str(td / "cov.ll")
+    r2 = rk.do_extract(cov, ROOT)["refusals"]
+    check("another code object version is refused", bool(r2))
+    check("and the refusal says the version is why",
+          r2 and "code object version 500" in r2[0]["reason"])
+
+    # The six offsets and widths, as measured.
+    fields = rk.llir._IMPLICIT_FIELD
+    check("the layout holds six fields", len(fields) == 6)
+    check("the block counts are i32 at 0, 4 and 8",
+          fields.get((0, 4)) == "grid_x" and fields.get((4, 4)) == "grid_y"
+          and fields.get((8, 4)) == "grid_z")
+    check("the group sizes are i16 at 12, 14 and 16",
+          fields.get((12, 2)) == "block_x"
+          and fields.get((14, 2)) == "block_y"
+          and fields.get((16, 2)) == "block_z")
+
+    # The two kernels must agree. One takes its block size from a
+    # constant and the other from the launch; the footprint is the same
+    # or the fold is wrong. Computing it runs Lean, so the fast suite
+    # stops here.
+    if not (ROOT / "lean/.build/RKV").exists():
+        check("the footprint comparison was skipped, no Lean build",
+              True, "")
+        return
+    rec = {"grid": [4, 1, 1], "block": [64, 1, 1],
+           "args": [{"ptr": 1000, "bytes": 1024},
+                    {"ptr": 9000, "bytes": 1024}, {"value": 256}]}
+    got = {}
+    for name, k in (("const", "_Z5scalePfPKfi"),
+                    ("dyn", "_Z9scale_dynPfPKfi")):
+        f = str(d / ("scale.gfx906.ll" if name == "const"
+                     else "scale_dyn.gfx906.ll"))
+        got[name] = rk.launch_footprint(rec, f, k, "gfx906", ROOT,
+                                        100000, 900)
+    check(f"the constant-block kernel touches {got['const']}",
+          got["const"] == ([(9000, 1024)], [(1000, 1024)]))
+    check("and the blockDim kernel touches the same bytes",
+          got["dyn"] == got["const"])
+
+    doc_m = (d / "README.md").read_text()
+    check("the example names every target the layout was measured on",
+          all(t in doc_m for t in ("gfx906", "gfx90a", "gfx942",
+                                   "gfx1030", "gfx1100", "gfx1200")))
+    check("and says the layout was measured, not recalled",
+          "measured, not recalled" in doc_m)
 
     doc = (d / "README.md").read_text()
     check("the example quotes the limit it closes",
@@ -2077,8 +2167,16 @@ def test_an_unmodelled_instruction_is_refused_not_dropped() -> None:
             for b in g.blocks.values():
                 for ins in b.instrs:
                     if ins.op == "opaque":
-                        seen.add(ins.attrs.get("head"))
-    unexpected = seen - set(safe) - {"atomicrmw"}
+                        # A call carries its callee where other
+                        # instructions carry a head, and the sweep now
+                        # names whichever it has.
+                        seen.add(ins.attrs.get("head")
+                                 or ins.attrs.get("callee"))
+    # `atomicrmw` is the index-table example, refused on purpose. The
+    # implicit argument pointer is folded away before the sweep runs,
+    # when the launch is known, and refused by name when it is not.
+    unexpected = seen - set(safe) - {"atomicrmw",
+                                     "llvm.amdgcn.implicitarg.ptr"}
     check(f"no other example trips the sweep: {sorted(unexpected)}",
           not unexpected)
 

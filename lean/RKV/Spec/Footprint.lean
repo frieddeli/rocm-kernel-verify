@@ -103,21 +103,19 @@ def footprintOf (k : Kernel) (l : Launch) (nbuf fuel : Nat) :
                     fs := noteEvent fs e
     return .ok fs
 
-/-- One contiguous range, or none at all.
-
-    `none` means the list held more than one range. P0-14 and P0-16 carry
-    one span per direction, so a footprint in pieces is refused rather
-    than widened to the range that spans them: widening it would invent
-    bytes the kernel never touches, and a conflict with an invented byte
-    is a correct program reported as broken. -/
-def oneRange (l : List Iv) : Option (Option Iv) :=
-  match l with
-  | []  => some none
-  | [x] => some (some x)
-  | _   => none
-
-/-- How many separate ranges a direction holds, for the refusal to say. -/
+/-- How many separate ranges a direction holds. -/
 def pieces (l : List Iv) : Nat := l.length
+
+/-- The most ranges one direction may hold.
+
+    A node of P0-14 or P0-16 carries a list, so pieces are kept apart
+    rather than widened to the range that spans them: widening would
+    cover bytes the kernel never touches, and a conflict with a byte a
+    kernel never touched is a correct program reported as broken.
+
+    The cap is only on the size of the literal the driver writes. A
+    footprint past it is refused and says how many ranges it found. -/
+def rangeCap : Nat := 64
 
 /-- One direction of one buffer, as the driver reads it.
 
@@ -125,10 +123,9 @@ def pieces (l : List Iv) : Nat := l.length
     `pieces:n` when the footprint is in `n` separate ranges, which the
     ordering specs refuse rather than widen. -/
 def dirStr (l : List Iv) : String :=
-  match oneRange l with
-  | some none     => "none"
-  | some (some x) => s!"{x.lo}-{x.hi}"
-  | none          => s!"pieces:{pieces l}"
+  if pieces l == 0 then "none"
+  else if rangeCap < pieces l then s!"pieces:{pieces l}"
+  else String.intercalate "|" (l.map (fun x => s!"{x.lo}-{x.hi}"))
 
 /-- The whole footprint, one buffer per field, for the driver to read. -/
 def footBrief : Except Err (Array BufFoot) → String
@@ -242,27 +239,36 @@ theorem lds_adds_nothing (fs : Array BufFoot) (e : Event)
   · cases hk : e.kind <;> rw [hk] at h <;> simp_all [EvKind.isLds]
   · rfl
 
-theorem oneRange_nil : oneRange [] = some none := rfl
-
-theorem oneRange_single (x : Iv) : oneRange [x] = some (some x) := rfl
-
-/-- A footprint in more than one piece is refused, not widened. -/
-theorem oneRange_refuses {l : List Iv} (h : 2 ≤ l.length) :
-    oneRange l = none := by
-  match l with
-  | [] => simp at h
-  | [_] => simp at h
-  | _ :: _ :: _ => rfl
-
 theorem pieces_nil : pieces [] = 0 := rfl
 
 theorem dirStr_nil : dirStr [] = "none" := rfl
 
-/-- A footprint in pieces says so, and says how many. -/
-theorem dirStr_refuses {l : List Iv} (h : 2 ≤ l.length) :
-    dirStr l = s!"pieces:{pieces l}" := by
+/-- A footprint of one range is written as that range, not as a count. -/
+theorem dirStr_single (x : Iv) : dirStr [x] = s!"{x.lo}-{x.hi}" := by
   unfold dirStr
-  rw [oneRange_refuses h]
+  simp [pieces, rangeCap]
+
+/-- A footprint past the cap is refused, and says how many ranges it
+    found. It is never widened to the range that spans them. -/
+theorem dirStr_refuses {l : List Iv} (h : rangeCap < l.length) :
+    dirStr l = s!"pieces:{pieces l}" := by
+  unfold dirStr pieces
+  split
+  · rename_i h0; simp only [beq_iff_eq] at h0; omega
+  · rfl
+
+/-- Every range of a footprint inside the cap is written out, so pieces
+    are reported as pieces. -/
+theorem dirStr_lists_them {l : List Iv}
+    (hne : l.length ≠ 0) (hcap : l.length ≤ rangeCap) :
+    dirStr l = String.intercalate "|"
+      (l.map (fun x => s!"{x.lo}-{x.hi}")) := by
+  unfold dirStr pieces
+  split
+  · rename_i h0; simp only [beq_iff_eq] at h0; omega
+  · split
+    · rename_i h1; omega
+    · rfl
 
 /-- A footprint this model could not compute is never read as empty. -/
 theorem footBrief_of_error (e : Err) :

@@ -582,9 +582,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.48. Eighteen specs, twenty-one worked examples, three wait-counter
+Version 0.49. Eighteen specs, twenty-one worked examples, three wait-counter
 families, forty-seven targets measured, a host capture through thirty-four
-entry points, and two hundred and seventy-eight theorems in the Lean kernel.
+entry points, and two hundred and seventy-seven theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -604,13 +604,14 @@ ordering between launches, and reading a location before anything wrote it
 An empty roadmap is not a claim that nothing is missing, because the
 roadmap is written here. These are the limits worth stating:
 
-- **A kernel whose footprint is in pieces, or whose block dimension comes
-  from the implicit-argument block.** P0-17 states what a kernel touches
-  from its own accesses, so a launch can be ordered against the copies
-  around it. Two kinds are still refused by name: a footprint in more
-  separate ranges than the ordering specs carry, which is refused rather
-  than widened to the range that spans them, and a kernel that reads
-  `blockDim` from a block whose layout this model does not know.
+- **A launch dimension outside the layout that was measured.** A kernel
+  that reads `blockDim` or `gridDim` loads it from the implicit-argument
+  block, and P0-17 folds in the launch's own values. The six offsets and
+  widths were measured across gfx906, gfx90a, gfx942, gfx1030, gfx1100
+  and gfx1200, all declaring code object version 600. A module declaring
+  another version is refused rather than read with those offsets, and so
+  is a case that declares a family, whose members have different launches
+  while the KIR is shared.
 - **An address that comes from a loaded value.** This model holds no data,
   so an index read from a table is refused rather than guessed (E2). The
   parent refuses the same shape.

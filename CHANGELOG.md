@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.49.0
+
+### Added: `blockDim` and `gridDim` are read, not refused
+
+0.48 closed the ordering pair's footprint limit but left two refusals
+behind, and both were closable.
+
+A kernel that reads `blockDim` does not get it in a register. The compiler
+calls `llvm.amdgcn.implicitarg.ptr` and loads it out of a block the runtime
+fills in -- and the launch is what fills it. So the six values are folded
+in where the launch is known.
+
+The layout was measured, not recalled. The same kernel was compiled for
+gfx906, gfx90a, gfx942, gfx1030, gfx1100 and gfx1200. Every one emitted
+the same offsets and widths, with no arithmetic between the load and the
+use: the block counts as `i32` at 0, 4 and 8, and the group sizes as `i16`
+at 12, 14 and 16. All six declared code object version 600, and a module
+declaring another version is refused rather than read with those offsets.
+
+`examples/kernel-footprint/scale_dyn.gfx906.ll` is the same kernel written
+with `blockDim.x` instead of a constant. P0-17 gives it the same footprint
+as the constant version: bytes 0 to 1024 written in `out`, bytes 0 to 1024
+read in `in`.
+
+Still refused, by name: a case that declares a family, whose members have
+different launches while the KIR is shared; a code object version outside
+the measurement; and any other use of the pointer, including a read at an
+offset or width that is not one of the six.
+
+### Fixed: a footprint in pieces was refused for no reason
+
+0.48 made a node carry a list of ranges and then did not use it: the
+driver still refused anything past one range. Every range is now written
+out, and only a footprint past 64 of them is refused -- a cap on the size
+of the literal, not on what the model can say. Pieces are still never
+widened to the range that spans them.
+
+### Fixed: an unmodelled call named nothing
+
+The slicer's refusal read "`None` is not modelled", because a call carries
+its callee where other instructions carry a head. It now names the callee.
+
 ## 0.48.0
 
 ### Added: P0-17, a kernel's footprint
