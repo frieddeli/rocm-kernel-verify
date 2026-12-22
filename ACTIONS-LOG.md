@@ -340,6 +340,52 @@ one left is an address read from a loaded value, and that one is refused
 upstream as well.
 
 
+## 0.50.0 — measuring the version I had refused
+
+0.49 refused every code object version but 600, on the grounds that the
+layout was measured only for that one. That is a fair refusal, but it is
+also a thing I could simply go and measure, so I did: `hipcc` takes
+`-mcode-object-version`.
+
+Version 500 turned out to emit byte-for-byte the same loads as 600.
+
+Version 400 was the useful one. It calls a different intrinsic --
+`llvm.amdgcn.dispatch.ptr` rather than `llvm.amdgcn.implicitarg.ptr` --
+reads the HSA dispatch packet, and its `i32` fields hold the grid size in
+work items rather than in blocks. The compiler divides by the group size
+to get a block count.
+
+That is exactly the kind of thing worth measuring rather than assuming. If
+I had carried the 600 offsets across to 400, the model would have read a
+work-item count as a block count: a wrong value, in an address, which is
+the shape a wrong PASS comes in.
+
+The division needed nothing: `udiv` is already modelled, so supplying the
+work-item count lets the existing arithmetic do the rest.
+
+The check that settles it: three compilations of the same kernel -- a
+constant block size, the implicit argument block, and the dispatch packet
+-- give one footprint, byte for byte.
+
+Two test claims of mine were wrong and the suite caught both. I asserted
+that version 500 is refused, which stopped being true in this release. And
+I asserted the older compilation divides, which it does not: that kernel
+reads only `blockDim.x` and never asks for a block count, so no division
+appears. The division is what the measurement showed for a kernel that
+reads `gridDim`. Both claims are now what the files actually say.
+
+One limit I decided not to close, and I want the reason on record rather
+than implied. A family whose kernel reads a launch dimension is refused,
+because its members have different launches while the KIR is shared.
+Closing it means carrying the dimension as a per-member initial value
+instead of a constant, which is a change to the slicer's register model --
+and the slicer is where this project's one historical wrong PASS came
+from. The refusal is correct, it fires on no example here, and the docs now
+say what closing it would take.
+
+1298 checks pass, 277 theorems.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

@@ -172,17 +172,48 @@ def _operand(tok: str) -> str:
 # differs in earlier versions, so a module that does not declare 600 is
 # refused rather than read with these offsets.
 IMPLICIT_ARG_PTR = "llvm.amdgcn.implicitarg.ptr"
+DISPATCH_PTR = "llvm.amdgcn.dispatch.ptr"
 
-# (byte offset, load width in bytes) -> which dimension.
+# (byte offset, load width in bytes) -> which value.
+#
+# Code object 500 and 600 read the implicit argument block, and emitted
+# byte-for-byte the same loads as each other. The three `i32` fields are
+# the block counts, which is what HIP calls `gridDim`, and no arithmetic
+# followed them.
 _IMPLICIT_FIELD = {
     (0, 4): "grid_x", (4, 4): "grid_y", (8, 4): "grid_z",
     (12, 2): "block_x", (14, 2): "block_y", (16, 2): "block_z",
 }
 
+# Code object 400 reads the HSA dispatch packet instead, through a
+# different intrinsic, and its `i32` fields are the grid size in **work
+# items**, not in blocks. The compiler divides by the group size to get
+# `gridDim`, and that division is an ordinary `udiv` this model already
+# handles -- so the value supplied here is the work-item count and the
+# division does the rest.
+_DISPATCH_FIELD = {
+    (4, 2): "block_x", (6, 2): "block_y", (8, 2): "block_z",
+    (12, 4): "items_x", (16, 4): "items_y", (20, 4): "items_z",
+}
+
 CODE_OBJECT_VERSION = re.compile(
     r'!"amdhsa_code_object_version",\s*i32\s*(\d+)')
 
+# Every version whose layout was measured. 500 and 600 share one layout
+# and 400 has its own; a version outside this set is refused rather than
+# read with either.
+MEASURED_CODE_OBJECTS = {400, 500, 600}
+
 SUPPORTED_CODE_OBJECT = 600
+
+
+def layout_for(cov: int | None) -> tuple[str, dict] | None:
+    """The intrinsic and field table for a code object version."""
+    if cov in (500, 600):
+        return IMPLICIT_ARG_PTR, _IMPLICIT_FIELD
+    if cov == 400:
+        return DISPATCH_PTR, _DISPATCH_FIELD
+    return None
 
 
 def code_object_version(text: str) -> int | None:
@@ -198,7 +229,8 @@ class ImplicitArgRefusal(Exception):
         self.where = where
 
 
-def fold_implicit_args(fn: "Function", dims: dict | None) -> list[dict]:
+def fold_implicit_args(fn: "Function", dims: dict | None,
+                       layout: tuple[str, dict] | None = None) -> list[dict]:
     """Replace a read of a launch dimension with the value it has.
 
     `dims` holds the six values for this launch, or is `None` when they
@@ -211,14 +243,24 @@ def fold_implicit_args(fn: "Function", dims: dict | None) -> list[dict]:
     the slicer's own sweep does not silently drop it.
     """
     refusals: list[dict] = []
-    # Register -> byte offset into the implicit argument block.
+    # Register -> byte offset into the block the intrinsic points at.
     off: dict[str, int] = {}
     consumed: set[str] = set()
+    intrinsic, fields = layout or (IMPLICIT_ARG_PTR, _IMPLICIT_FIELD)
 
     for label in fn.order:
         for ins in fn.blocks[label].instrs:
             if ins.op == "opaque" and \
-                    ins.attrs.get("callee") == IMPLICIT_ARG_PTR:
+                    ins.attrs.get("callee") in (IMPLICIT_ARG_PTR,
+                                                DISPATCH_PTR):
+                if ins.attrs.get("callee") != intrinsic:
+                    refusals.append({
+                        "reason": f"this kernel reads "
+                                  f"`{ins.attrs.get('callee')}`, which is "
+                                  f"not the intrinsic this module's code "
+                                  f"object version uses",
+                        "where": ins.raw})
+                    continue
                 if ins.dst is None:
                     continue
                 if dims is None:
@@ -258,13 +300,13 @@ def fold_implicit_args(fn: "Function", dims: dict | None) -> list[dict]:
                 width = int_width(ins.attrs.get("value_ty") or "")
                 bytes_ = (width // 8) if width else None
                 key = (off[base], bytes_)
-                field = _IMPLICIT_FIELD.get(key)
+                field = fields.get(key)
                 if field is None:
                     refusals.append({
-                        "reason": f"a read of the implicit argument block "
-                                  f"at byte {off[base]} of width "
-                                  f"{bytes_}, which is not one of the six "
-                                  f"fields this model knows",
+                        "reason": f"a read of the launch block at byte "
+                                  f"{off[base]} of width {bytes_}, which "
+                                  f"is not one of the six fields this "
+                                  f"model knows",
                         "where": ins.raw})
                     continue
                 ins.op = "copy"
@@ -274,6 +316,7 @@ def fold_implicit_args(fn: "Function", dims: dict | None) -> list[dict]:
 
             # Any other use of the pointer leaves the model, and an
             # address built from a value it never saw cannot be bounded.
+            # `intrinsic` is named in the refusals above.
             for a in ins.args:
                 if a in off:
                     refusals.append({

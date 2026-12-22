@@ -79,23 +79,56 @@ same kernel takes it from the launch:
 fills in, and the launch is what fills it. So the six values are folded in
 where the launch is known.
 
-The layout was **measured, not recalled**. The same kernel was compiled for
-gfx906, gfx90a, gfx942, gfx1030, gfx1100 and gfx1200. Every one emitted
-the same offsets and widths, with no arithmetic between the load and the
-use:
+The layout was **measured, not recalled**, and measuring it mattered,
+because the compiler does not always use the same one.
+
+The same kernel was compiled for gfx906, gfx90a, gfx942, gfx1030, gfx1100
+and gfx1200. Every one emitted the same offsets and widths, with no
+arithmetic between the load and the use, and every one declared code
+object version 600:
 
 | Offset | Width | HIP calls it |
 |---|---|---|
-| 0, 4, 8 | `i32` | `gridDim.x`, `.y`, `.z` (the block counts) |
-| 12, 14, 16 | `i16` | `blockDim.x`, `.y`, `.z` (the group sizes) |
+| 0, 4, 8 | `i32` | `gridDim.x`, `.y`, `.z` -- the block counts |
+| 12, 14, 16 | `i16` | `blockDim.x`, `.y`, `.z` -- the group sizes |
 
-All six declared code object version 600. The layout differs in earlier
-versions, so a module that declares another one is refused rather than
-read with these offsets.
+Version 500 emits byte-for-byte the same loads.
 
-`scale_dyn.gfx906.ll` is here, and P0-17 gives it the same footprint as
-`scale`: bytes 0 to 1024 written in `out`, bytes 0 to 1024 read in `in`.
-Two kernels written differently, the same answer.
+**Version 400 does something else entirely.** It calls
+`llvm.amdgcn.dispatch.ptr` instead, reads the HSA dispatch packet, and its
+`i32` fields are the grid size in **work items** rather than in blocks:
+
+| Offset | Width | What it holds |
+|---|---|---|
+| 4, 6, 8 | `i16` | the group sizes, `blockDim.x`, `.y`, `.z` |
+| 12, 16, 20 | `i32` | the grid size in work items |
+
+So `gridDim.x` is not read at all there; the compiler emits
+`udiv grid_items_x, blockDim.x`. Guessing that the two versions shared a
+layout would have put a work-item count where a block count belongs.
+Nothing special is needed for the division: `udiv` is an ordinary
+instruction this model already handles, so the work-item count is supplied
+and the division does the rest.
+
+The kernel below never asks for a block count -- it reads only
+`blockDim.x` -- so no division appears in its IR. The division is what the
+measurement showed for a kernel that reads `gridDim`, and it is why the
+table records work-item counts rather than block counts.
+
+A module declaring any other version is refused rather than read with
+either layout.
+
+### Three compilations, one answer
+
+| File | How the block size is read | Code object |
+|---|---|---|
+| `scale.gfx906.ll` | a constant in the source | 600 |
+| `scale_dyn.gfx906.ll` | `blockDim.x`, implicit argument block | 600 |
+| `scale_dyn_cov4.gfx906.ll` | `blockDim.x`, dispatch packet | 400 |
+
+P0-17 gives all three the same footprint: bytes 0 to 1024 written in
+`out`, bytes 0 to 1024 read in `in`. That agreement is the check that the
+folded values are right.
 
 ## What is still refused
 
@@ -107,8 +140,12 @@ Two kernels written differently, the same answer.
 - **A case that declares a family, when the kernel reads a launch
   dimension.** The members have different launches while the KIR is
   shared, so a folded constant would be right for one member and wrong
-  for the rest.
-- **A module whose code object version is not the one measured above.**
+  for the rest. This one is structural rather than unfinished: closing it
+  means carrying the dimension as a per-member initial value instead of a
+  constant, which is a change to the slicer's register model. Neither
+  family example reads a dimension, so the refusal does not fire today.
+- **A module whose code object version is none of 400, 500 and 600**, the
+  three that were measured.
 - **Any other use of the implicit-argument pointer**, including a read at
   an offset or width that is not one of the six.
 - **A trace that launches more than one kernel**, when only one IR file

@@ -1638,26 +1638,76 @@ def test_a_kernel_has_a_footprint() -> None:
     check("and the refusal says the family is why",
           r and "family" in r[0]["reason"])
 
-    # The layout differs in earlier code object versions.
+    # 500 shares the implicit argument layout, so it must be accepted.
     td = pathlib.Path(tempfile.mkdtemp())
-    (td / "cov.ll").write_text(dtext.replace("i32 600", "i32 500"))
-    cov = dict(base)
-    cov["ir"] = str(td / "cov.ll")
-    r2 = rk.do_extract(cov, ROOT)["refusals"]
-    check("another code object version is refused", bool(r2))
+    (td / "cov5.ll").write_text(dtext.replace("i32 600", "i32 500"))
+    cov5 = dict(base)
+    cov5["ir"] = str(td / "cov5.ll")
+    check("code object 500 is read, not refused",
+          not rk.do_extract(cov5, ROOT)["refusals"])
+    # A version outside the three that were measured is refused.
+    (td / "cov7.ll").write_text(dtext.replace("i32 600", "i32 700"))
+    cov7 = dict(base)
+    cov7["ir"] = str(td / "cov7.ll")
+    r2 = rk.do_extract(cov7, ROOT)["refusals"]
+    check("an unmeasured code object version is refused", bool(r2))
     check("and the refusal says the version is why",
-          r2 and "code object version 500" in r2[0]["reason"])
+          r2 and "code object version 700" in r2[0]["reason"])
 
-    # The six offsets and widths, as measured.
+    # Two layouts were measured, because the compiler uses two.
     fields = rk.llir._IMPLICIT_FIELD
-    check("the layout holds six fields", len(fields) == 6)
-    check("the block counts are i32 at 0, 4 and 8",
+    check("the implicit argument layout holds six fields", len(fields) == 6)
+    check("its block counts are i32 at 0, 4 and 8",
           fields.get((0, 4)) == "grid_x" and fields.get((4, 4)) == "grid_y"
           and fields.get((8, 4)) == "grid_z")
-    check("the group sizes are i16 at 12, 14 and 16",
+    check("its group sizes are i16 at 12, 14 and 16",
           fields.get((12, 2)) == "block_x"
           and fields.get((14, 2)) == "block_y"
           and fields.get((16, 2)) == "block_z")
+
+    disp = rk.llir._DISPATCH_FIELD
+    check("the dispatch packet layout holds six fields", len(disp) == 6)
+    check("its group sizes are i16 at 4, 6 and 8",
+          disp.get((4, 2)) == "block_x" and disp.get((6, 2)) == "block_y"
+          and disp.get((8, 2)) == "block_z")
+    # Its i32 fields are the grid size in work items, not in blocks. The
+    # compiler divides by the group size, and reading them as block counts
+    # would put a work-item count where a block count belongs.
+    check("its i32 fields are work-item counts at 12, 16 and 20",
+          disp.get((12, 4)) == "items_x" and disp.get((16, 4)) == "items_y"
+          and disp.get((20, 4)) == "items_z")
+
+    check("500 and 600 share the implicit argument layout",
+          rk.llir.layout_for(500) == rk.llir.layout_for(600)
+          == (rk.llir.IMPLICIT_ARG_PTR, fields))
+    check("400 reads the dispatch packet instead",
+          rk.llir.layout_for(400) == (rk.llir.DISPATCH_PTR, disp))
+    check("any other version has no layout",
+          rk.llir.layout_for(700) is None
+          and rk.llir.layout_for(None) is None)
+
+    # The older compilation is here and must agree with the other two.
+    old = d / "scale_dyn_cov4.gfx906.ll"
+    check("the older compilation is here", old.exists())
+    if old.exists():
+        otext = old.read_text()
+        check("it declares code object version 400",
+              rk.llir.code_object_version(otext) == 400)
+        check("and it reads the dispatch packet, not the implicit args",
+              rk.llir.DISPATCH_PTR in otext
+              and rk.llir.IMPLICIT_ARG_PTR not in otext)
+        # This kernel reads only the group size, so no division appears:
+        # it never asks for a block count. The division is what the
+        # measurement showed for a kernel that reads `gridDim`, and the
+        # layout table records the work-item counts for that reason.
+        check("it reads the group size at byte 4 of the packet",
+              "i64 4" in otext and "load i16" in otext)
+        check("and widens it before using it", "zext i16" in otext)
+        oc = dict(base)
+        oc["ir"] = str(old)
+        check("with the launch known it is not refused",
+              not rk.do_extract(oc, ROOT)["refusals"],
+              str(rk.do_extract(oc, ROOT)["refusals"][:1]))
 
     # The two kernels must agree. One takes its block size from a
     # constant and the other from the launch; the footprint is the same
@@ -1681,11 +1731,25 @@ def test_a_kernel_has_a_footprint() -> None:
           got["const"] == ([(9000, 1024)], [(1000, 1024)]))
     check("and the blockDim kernel touches the same bytes",
           got["dyn"] == got["const"])
+    # Three compilations, one answer. That agreement is the check that the
+    # folded values are right: a constant in the source, the implicit
+    # argument block, and the dispatch packet with a division.
+    if (d / "scale_dyn_cov4.gfx906.ll").exists():
+        old_f = rk.launch_footprint(
+            rec, str(d / "scale_dyn_cov4.gfx906.ll"),
+            "_Z9scale_dynPfPKfi", "gfx906", ROOT, 100000, 900)
+        check("and so does the older compilation, through a different "
+              "intrinsic and a division",
+              old_f == got["const"])
 
     doc_m = (d / "README.md").read_text()
     check("the example names every target the layout was measured on",
           all(t in doc_m for t in ("gfx906", "gfx90a", "gfx942",
                                    "gfx1030", "gfx1100", "gfx1200")))
+    check("the example states that the compiler uses two layouts",
+          "Version 400 does something else entirely" in doc_m)
+    check("and says the family refusal is structural",
+          "structural rather than unfinished" in doc_m)
     check("and says the layout was measured, not recalled",
           "measured, not recalled" in doc_m)
 
@@ -2172,11 +2236,12 @@ def test_an_unmodelled_instruction_is_refused_not_dropped() -> None:
                         # names whichever it has.
                         seen.add(ins.attrs.get("head")
                                  or ins.attrs.get("callee"))
-    # `atomicrmw` is the index-table example, refused on purpose. The
-    # implicit argument pointer is folded away before the sweep runs,
-    # when the launch is known, and refused by name when it is not.
+    # `atomicrmw` is the index-table example, refused on purpose. Both
+    # launch-block pointers are folded away before the sweep runs, when
+    # the launch is known, and refused by name when it is not.
     unexpected = seen - set(safe) - {"atomicrmw",
-                                     "llvm.amdgcn.implicitarg.ptr"}
+                                     "llvm.amdgcn.implicitarg.ptr",
+                                     "llvm.amdgcn.dispatch.ptr"}
     check(f"no other example trips the sweep: {sorted(unexpected)}",
           not unexpected)
 

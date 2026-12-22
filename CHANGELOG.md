@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.50.0
+
+### Added: the older launch-block layout, measured
+
+0.49 folded in `blockDim` and `gridDim` from the implicit argument block
+and refused every code object version but 600. Two of the refused ones
+turned out to be readable, and measuring them showed why guessing would
+have been wrong.
+
+Version 500 emits byte-for-byte the same loads as 600, so it shares the
+layout.
+
+Version 400 does something else entirely. It calls
+`llvm.amdgcn.dispatch.ptr` rather than `llvm.amdgcn.implicitarg.ptr`,
+reads the HSA dispatch packet, and its `i32` fields are the grid size in
+**work items** rather than in blocks -- the compiler emits
+`udiv grid_items, blockDim` to get a block count. Assuming the two
+versions shared a layout would have put a work-item count where a block
+count belongs, which is a wrong value in an address.
+
+The division needs nothing special: `udiv` is an ordinary instruction this
+model already handles, so the work-item count is supplied and the division
+does the rest.
+
+`examples/kernel-footprint/scale_dyn_cov4.gfx906.ll` is the same kernel
+compiled with `-mcode-object-version=4`. P0-17 gives all three
+compilations the same footprint: a constant block size, the implicit
+argument block, and the dispatch packet. That agreement is the check that
+the folded values are right.
+
+A version outside 400, 500 and 600 is still refused rather than read with
+either layout.
+
+### Changed: the family refusal says what closing it would take
+
+A family whose kernel reads a launch dimension is still refused: its
+members have different launches while the KIR is shared. The docs now say
+that closing it means carrying the dimension as a per-member initial value
+rather than a constant, which is a change to the slicer's register model,
+and that the refusal fires on no example here.
+
 ## 0.49.0
 
 ### Added: `blockDim` and `gridDim` are read, not refused

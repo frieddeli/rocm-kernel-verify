@@ -406,7 +406,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.49.0"
+VERSION = "0.50.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -498,23 +498,30 @@ def do_extract(case: dict, base: pathlib.Path) -> dict:
     # constant would be right for one member and wrong for the rest.
     dims = None
     cov = llir.code_object_version(text)
+    layout = llir.layout_for(cov)
     launch = case.get("launch") or {}
     grid, block = launch.get("grid"), launch.get("block")
     if case.get("family"):
         dim_note = ("the case declares a family, whose members have "
                     "different launches while the KIR is shared")
-    elif cov != llir.SUPPORTED_CODE_OBJECT:
+    elif layout is None:
         dim_note = (f"the module declares code object version {cov}, and "
-                    f"the implicit argument layout was measured only for "
-                    f"{llir.SUPPORTED_CODE_OBJECT}")
+                    f"the launch block's layout was measured only for "
+                    f"{', '.join(str(v) for v in sorted(llir.MEASURED_CODE_OBJECTS))}")
     elif not grid or not block:
         dim_note = "the case states no launch"
     else:
         dim_note = ""
+        # Code object 400 reads the grid size in work items and divides
+        # by the group size, so both forms are supplied and whichever
+        # the layout names is the one used.
         dims = {"grid_x": grid[0], "grid_y": grid[1], "grid_z": grid[2],
                 "block_x": block[0], "block_y": block[1],
-                "block_z": block[2]}
-    implicit = llir.fold_implicit_args(fn, dims)
+                "block_z": block[2],
+                "items_x": grid[0] * block[0],
+                "items_y": grid[1] * block[1],
+                "items_z": grid[2] * block[2]}
+    implicit = llir.fold_implicit_args(fn, dims, layout)
     for r in implicit:
         if dim_note and "not available to fold in" in r["reason"]:
             r["reason"] = (f"this kernel reads an implicit argument, and "
