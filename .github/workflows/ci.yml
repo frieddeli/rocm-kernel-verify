@@ -830,5 +830,44 @@ jobs:
           python3 rkv.py build
           python3 tests/run_tests.py --only test_p0_8_answers_about_a_range
 
+      - name: Every module must come after the modules it imports
+        # MODULES is a build order, not a set. A module listed before
+        # something it imports still builds locally, because the earlier
+        # olean is on disk; a clean clone fails. That shipped once: P0-15
+        # was listed before RKV.Wir, every local build passed, and the
+        # release gate failed on a fresh tree with five specs missing.
+        run: python3 tests/run_tests.py --only test_modules_are_in_import_order
+
+      - name: An unmodelled instruction must be refused, not dropped
+        # This step exists because the tool once gave a wrong PASS. An
+        # atomicrmw whose result nothing used was never reached by the
+        # backward slice, so the check that refuses an unmodelled
+        # instruction never ran on it, and the access left the model.
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_an_unmodelled_instruction_is_refused_not_dropped
+
+      - name: An LDS byte must be written before it is read
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_an_lds_byte_is_written_before_it_is_read
+
+      - name: A graph's nodes must be ordered by its edges
+        # The trace is from a real run. The third graph's edge was added
+        # after both nodes existed, so the add-node hooks saw nothing:
+        # before hipGraphAddDependencies was interposed it read as
+        # unordered, failing a correct graph.
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_a_graph_is_ordered_by_its_edges
+
+      - name: A direct-to-LDS load must land before its data is touched
+        # s_barrier does not wait for it: the load is vector memory that
+        # writes LDS, tracked by vmcnt. The two fixtures differ by that
+        # one instruction.
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_a_direct_to_lds_load_has_landed
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

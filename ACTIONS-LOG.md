@@ -125,6 +125,74 @@ or refused with a stated reason. What is left is stated as three limits
 with a refusal behind each, not as an empty roadmap.
 
 
+## 0.46.0 — reading the standard properly
+
+Why: the completeness claim rested on the parent's fourteen evidence rows,
+and those are only half of what its section 3 states. The other half is a
+list of specs, and the document says which of them are built: the P0
+heading reads "P0 (implemented by this skill)", and exactly two of eleven
+P1 bullets carry the word "Implemented".
+
+That makes the standard nine specs, not seven, and P1-2 was the one with no
+answer here. It is about an asynchronous memory operation whose completion
+a counter tracks -- nothing about it needs a tensor descriptor.
+
+Measured first. `buffer_load_dword ... lds` assembles for gfx906, gfx90a,
+gfx942, gfx950 and gfx1030; `global_load_lds_dword` for gfx942 and gfx950;
+gfx11 and gfx12 take neither. The counter is vmcnt on gfx9 and loadcnt on
+gfx12.
+
+The hazard is sharper than it first looks. A direct-to-LDS load writes LDS
+but is a vector-memory instruction, so `s_barrier` does not wait for it.
+A kernel can synchronise every work item in the group and still read data
+that has not arrived, and P0-4 cannot catch that: the barrier is real,
+reached by everyone, and irrelevant. `barrier_does_not_clear` is a theorem
+for exactly that reason.
+
+Built P0-15 with ten theorems, reusing the counter discipline P0-5 already
+had for registers, keyed on LDS bytes instead. Two fixtures one instruction
+apart, assembled and disassembled back to prove the encodings.
+
+One design decision worth recording. A direct-to-LDS load writes LDS at
+`m0`, and reading `m0` in general needs a value analysis the ISA frontend
+does not have. The fixtures set it with an immediate so the bytes are
+exact, and a landing whose `m0` cannot be read is refused. A guessed offset
+would pass a kernel that is wrong, which is the one outcome to avoid. The
+test removes the `m0` write and checks that the refusal appears.
+
+Two parsing faults found by running it. `split_operands` splits on commas,
+so the address modifiers arrive as one token `0 offen lds` and a check for
+a bare `lds` operand never matched. And `llvm-mc` needs
+`-triple=amdgcn-amd-amdhsa`, not `-arch=amdgcn`, or the `.amdgcn_target`
+directive is rejected.
+
+Then the gate failed, and two faults of my own came out of it.
+
+The first it caught directly: `MODULES` is a build order, and
+`RKV/Spec/Landing.lean` imports `RKV.Wir` but was listed before it. Every
+local build passed because the earlier olean was already on disk. A clean
+tree failed, with five specs reported missing. The suite now checks every
+module against everything it imports, so the next one costs a second.
+
+The second I found while fixing the first. Five tests added over 0.43 to
+0.46 were defined and never called: `main()` names its tests explicitly and
+I had not added them. The suite's total rose each time anyway, because the
+doc checks count worked examples and each release added one. That masked
+it, and I reported those counts as evidence the tests passed.
+
+Running them found two real failures in the tests themselves. An assembly
+filter dropped lines ending in a colon, but a label line carries a trailing
+comment, so the label survived and the one-instruction diff had two
+entries. And a doc check quoted a phrase that wraps across a line break in
+the README.
+
+All five now run, each with a CI step of its own. The fast suite went from
+1015 checks to 1184. The difference is what had not been running.
+
+1184 checks pass, 242 theorems. Every spec the parent marks implemented is
+answered, and so is every defect it cites.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

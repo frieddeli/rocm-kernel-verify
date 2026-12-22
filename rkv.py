@@ -72,6 +72,7 @@ MODULES = ["RKV/Ops.lean",
            "RKV/Spec/Order.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Expcnt.lean",
+           "RKV/Spec/Landing.lean",
            "RKV/Spec/Waitcnt.lean",
            "RKV/WirProofs.lean"]
 
@@ -79,6 +80,19 @@ MODULES = ["RKV/Ops.lean",
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
 # audit` checks that, because the difference is the whole trust argument.
 CLASS_A = [
+    # P0-15, direct-to-LDS loads. The theorem that matters is
+    # `barrier_does_not_clear`: a barrier orders LDS instructions against
+    # each other and does not wait for a vector-memory write into LDS.
+    "RKV.Landing.lPending_init",
+    "RKV.Landing.lMerge_keeps_stricter",
+    "RKV.Landing.lWait_zero",
+    "RKV.Landing.lWait_none",
+    "RKV.Landing.barrier_does_not_clear",
+    "RKV.Landing.read_of_no_bytes_ok",
+    "RKV.Landing.lBump_keeps_pending",
+    "RKV.Landing.nothing_pending_after_wait_zero",
+    "RKV.Landing.landed_iff",
+    "RKV.Landing.landed_of_no_blocks",
     # P0-14, ordering between launches. The edge census is what makes a
     # verdict possible: a graph whose records do not add up to the
     # runtime's own edge count is refused, not judged.
@@ -346,7 +360,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.45.0"
+VERSION = "0.46.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -489,6 +503,8 @@ SPEC_TITLE = {
     "p0_4": "P0-4 LDS accesses are ordered by a barrier",
     "p0_13": "P0-13 an LDS byte is written before it is read",
     "p0_14": "P0-14 a graph's nodes are ordered by its edges",
+    "p0_15": "P0-15 a direct-to-LDS load has landed before "
+             "its data is touched",
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
     "p0_7": "P0-7 in bounds for every work item of each launch",
@@ -881,7 +897,8 @@ def cmd_audit(args) -> int:
              "import RKV.Spec.NamedBarrier",
              "import RKV.Spec.Mfma",
              "import RKV.Spec.Init",
-             "import RKV.Spec.Order"]
+             "import RKV.Spec.Order",
+             "import RKV.Spec.Landing"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1589,6 +1606,116 @@ def cmd_expcnt(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_landing(args: argparse.Namespace) -> int:
+    """P0-15: a direct-to-LDS load has landed before its data is touched.
+
+    The parent project's taxonomy lists P1-2 as implemented: a write of the
+    memory an asynchronous operation reads must follow a wait that
+    completed it. Its P1 list names the other direction too, "the
+    data-ready side of loads". Neither needs a tensor descriptor; both are
+    about an asynchronous memory operation a counter tracks.
+
+    AMD has one. `buffer_load_* ... lds` writes LDS without passing through
+    a register, and so does `global_load_lds_*` on gfx942 and gfx950. It is
+    tracked by `vmcnt`, which is the trap: `s_barrier` orders LDS
+    instructions against each other and does not wait for a vector-memory
+    write into LDS. A kernel can synchronise every work item and still read
+    data that has not arrived.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    sys.path.insert(0, str(root))
+    from frontend import landing as lf
+
+    text = pathlib.Path(args.isa).read_text()
+    w = lf.from_text(text, args.kernel)
+    if w["refusals"]:
+        print(f"{UNDECIDED}: {SPEC_TITLE['p0_15']}")
+        for r in w["refusals"]:
+            print(f"  refused : {r['reason']}")
+            if r.get("where"):
+                print(f"      {r['where'].strip()}")
+        return 0
+
+    landings = sum(1 for b in w["blocks"] for s in b["steps"]
+                   if s["kind"] == "landing")
+    if landings == 0:
+        print(f"{UNDECIDED}: {SPEC_TITLE['p0_15']}")
+        print("  This kernel has no direct-to-LDS load, so the spec has "
+              "nothing to decide.")
+        return 0
+
+    def steps_of(b):
+        out = []
+        for st in b["steps"]:
+            k = st["kind"]
+            if k in ("landing", "lread", "lwrite"):
+                out.append(".%s #[%s] %d"
+                           % (k, ", ".join(str(x) for x in st["bytes"]),
+                              st["site"]))
+            elif k == "lwait":
+                n = "none" if st["n"] is None else f"(some {st['n']})"
+                out.append(f".lwait {n} {st['site']}")
+            else:
+                out.append(f".{k} {st['site']}")
+        return out
+
+    blocks = []
+    for b in w["blocks"]:
+        blocks.append(
+            "{ steps := #[%s], succs := #[%s], preds := #[%s] }"
+            % (", ".join(steps_of(b)),
+               ", ".join(str(x) for x in b["succs"]),
+               ", ".join(str(x) for x in b["preds"])))
+
+    mod = ["import RKV.Spec.Landing", "open RKV.Landing", "",
+           "def rkvLwir : LWir :=",
+           "  { nbytes := %d, entry := %d," % (w["nbytes"], w["entry"]),
+           "    gfx12 := %s," % ("true" if w["gfx12"] else "false"),
+           "    sites := #[%s],"
+           % ", ".join(json.dumps(x) for x in w["sites"]),
+           "    blocks := #[%s] }"
+           % ",\n              ".join(blocks), "",
+           f'#eval IO.println ("RKV p0_15 " ++ '
+           f'landBriefOf (landingSafe? rkvLwir {args.fuel}))',
+           "", "theorem p0_15_data_has_landed :",
+           f"    landed rkvLwir {args.fuel} = true := by native_decide",
+           "", "#print axioms p0_15_data_has_landed", ""]
+
+    with tempfile.TemporaryDirectory() as td:
+        gen = pathlib.Path(td) / "Landing.lean"
+        gen.write_text("\n".join(mod))
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(BUILD_DIR)
+        out = subprocess.run(["lean", str(gen)], cwd=root / "lean",
+                             capture_output=True, text=True, env=env,
+                             timeout=args.timeout)
+    text_out = out.stdout + out.stderr
+    line = next((l for l in text_out.splitlines()
+                 if l.strip().startswith("RKV p0_15")), None)
+    if line is None:
+        print(f"{ERROR}: Lean gave no verdict for P0-15")
+        print(text_out.strip()[-700:])
+        return 1
+    tail = line.strip()[len("RKV p0_15 "):]
+    counter = "loadcnt" if w["gfx12"] else "vmcnt"
+    if tail == "ok":
+        print(f"{PASS}: {SPEC_TITLE['p0_15']}")
+        print(f"  {landings} direct-to-LDS load(s), each retired by a "
+              f"wait on {counter} before its data is touched.")
+        return 0
+    print(f"{FAIL}: {SPEC_TITLE['p0_15']}")
+    print(f"  counterexample: {tail}")
+    barriers = sum(1 for b in w["blocks"] for s in b["steps"]
+                   if s["kind"] == "lbarrier")
+    if barriers:
+        print(f"  The kernel has {barriers} barrier(s), and none of them "
+              f"helps: `s_barrier`")
+        print(f"  orders LDS instructions against each other, while a "
+              f"direct-to-LDS load")
+        print(f"  is a vector-memory instruction tracked by {counter}.")
+    return 0
+
+
 def cmd_order(args: argparse.Namespace) -> int:
     """P0-14: every conflicting pair of graph nodes is ordered by an edge.
 
@@ -2242,6 +2369,15 @@ def main(argv: list[str] | None = None) -> int:
     od.add_argument("--trace", required=True,
                     help="a trace from the capture library")
     od.set_defaults(func=cmd_order)
+
+    ld = sub.add_parser("landing",
+                        help="P0-15: a direct-to-LDS load has landed "
+                             "before its data is touched")
+    ld.add_argument("--isa", required=True, help="an assembly file")
+    ld.add_argument("--kernel", required=True)
+    ld.add_argument("--fuel", type=int, default=64)
+    ld.add_argument("--timeout", type=int, default=600)
+    ld.set_defaults(func=cmd_landing)
 
     ec = sub.add_parser("expcnt",
                         help="P0-10: nothing is overwritten while an export "

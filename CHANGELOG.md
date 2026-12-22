@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.46.0
+
+### Added: P0-15, a direct-to-LDS load has landed before its data is touched
+
+The parent project's taxonomy heads one list "P0 (implemented by this
+skill)" and marks exactly two of its eleven P1 bullets "Implemented". The
+rest of that list, and all of P2, is its own future work. So the standard
+is its nine implemented specs plus the fourteen cited defects, and P1-2 was
+the last of the nine without an answer here.
+
+P1-2 is about an asynchronous memory operation whose completion a counter
+tracks. AMD has one: `buffer_load_* ... lds` writes LDS without passing
+through a register, and `global_load_lds_*` does the same on gfx942 and
+gfx950. Measured to assemble for gfx906, gfx90a, gfx942, gfx950 and
+gfx1030; gfx11 and gfx12 do not take the `lds` form.
+
+It is tracked by `vmcnt`, and that is the trap. `s_barrier` orders LDS
+instructions against each other, and a direct-to-LDS load is a
+vector-memory instruction that happens to write LDS, so a barrier does not
+wait for it. A kernel can synchronise every work item and still read data
+that has not arrived -- which is also why P0-4 cannot catch it: the barrier
+is real, reached by every work item, and irrelevant.
+`barrier_does_not_clear` is the theorem that states it.
+
+Ten theorems. `examples/lds-landing` holds two gfx906 fixtures that differ
+by one instruction, `s_waitcnt vmcnt(0)` against `s_barrier`. Both were
+assembled with `llvm-mc` and disassembled back, so every encoding is real.
+The first passes; the second fails, naming the site and the byte, and the
+report says how many barriers the kernel has and why none of them helps.
+
+A landing whose `m0` the frontend cannot read is refused, not guessed: the
+load writes LDS at `m0`, and an assumed offset would pass a kernel that is
+wrong.
+
+### Fixed: two faults in this project's own process
+
+- **`MODULES` was out of import order.** `RKV/Spec/Landing.lean` imports
+  `RKV.Wir` and was listed before it. Every local build passed, because the
+  earlier `.olean` was already on disk; the release gate failed on a clean
+  tree with five specs reported missing. The suite now checks the whole
+  list -- every module against every module it imports -- so the next one
+  costs a second rather than a fifty-minute gate.
+
+- **Five tests were defined and never called.** `main()` names its tests
+  explicitly, and the tests added in 0.43 through 0.46 were not added to
+  it. The suite's total still rose each time, because the doc checks count
+  worked examples and each release added one, which hid it. Running them
+  found two real failures in the tests themselves: a label line with a
+  trailing comment survived an assembly filter, and a doc check quoted a
+  phrase that wraps across a line break.
+
+  All five are now called, and each has a step of its own in CI. The fast
+  suite went from 1015 checks to 1184: the difference is what was not
+  being run.
+
+### Changed
+
+- `README.md` states the standard as both halves of the parent's section 3:
+  every spec it marks implemented, and every defect it cites. It now maps
+  P1-1 and P1-2 as well as the P0 set, and names the nine unimplemented P1
+  bullets as out of scope for either project.
+
 ## 0.45.0
 
 ### Added: P0-14, ordering between launches

@@ -576,9 +576,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.45. Fifteen specs, eighteen worked examples, three wait-counter
+Version 0.46. Sixteen specs, nineteen worked examples, three wait-counter
 families, forty-seven targets measured, a host capture through twenty-seven
-entry points, and two hundred and thirty-two theorems in the Lean kernel.
+entry points, and two hundred and forty-two theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -1297,10 +1297,18 @@ building or by measuring.
 A project that writes its own roadmap can always declare itself done, so
 the measure here is someone else's.
 
-**This project is feature complete when every defect in
-[`references/bug_taxonomy.md`][tax0] of the project it forked from is
-either decided by a spec here or refused with a stated reason, and the
-refusal says what the tool cannot know.**
+**This project is feature complete when every spec the project it forked
+from marks as implemented, and every defect its
+[`references/bug_taxonomy.md`][tax0] cites, is either decided by a spec
+here or refused with a stated reason, and the refusal says what the tool
+cannot know.**
+
+Both halves of that are read off the same document, not chosen here. Its
+section 3 heads one list **"P0 (implemented by this skill)"** and marks
+exactly two of its eleven P1 bullets **"Implemented"**; the rest of that
+list, and all of P2, is the parent's own future work, unimplemented there
+as well. So the standard is its P0 set plus P1-1 and P1-2 -- nine specs --
+together with the fourteen cited defects of its section 2.
 
 That list holds fourteen real, public, cited defects in PyTorch,
 FlashAttention and CUTLASS. It was written by other people about kernels
@@ -1309,9 +1317,10 @@ self-assessment. The table below reports every row with the verdict this
 tool actually gives, and `tests/run_tests.py` pins each one to a worked
 example.
 
-As of version 0.45 that condition is met: thirteen rows are decided and one
-is refused, and the refusal -- an address read from a table this model
-cannot see -- is the same one the parent project makes.
+As of version 0.46 both halves are met. Thirteen of the fourteen cited
+defects are decided and one is refused, and that refusal -- an address read
+from a table this model cannot see -- is the same one the parent makes. All
+nine implemented specs are answered, the last of them by P0-15.
 
 Three things that condition deliberately does **not** mean:
 
@@ -1326,6 +1335,26 @@ Three things that condition deliberately does **not** mean:
 
 [tax0]: https://github.com/facebookresearch/lean_kernel_verify/blob/main/references/bug_taxonomy.md
 
+
+### The two P1 specs the parent marks as implemented
+
+Its P1 list has eleven bullets. Two carry the word **Implemented**; the
+other nine are its own future work. Those two are part of the standard,
+and the nine are not -- for either project.
+
+| LKV spec | Here | How |
+|---|---|---|
+| P1-1 TMEM reuse ordered | **P0-12** | AMD has no tensor memory, but it has the hazard the spec is about: the operative sentence is that a register dependency does not prevent a WAR hazard, and `v_mfma_*` writes its accumulator over many cycles without interlocking every case. Forty-four wait-state counts measured over gfx90a, gfx942 and gfx950. |
+| P1-2 async store sources reuse ordered | **P0-15** | An asynchronous memory operation whose completion a counter tracks. On AMD that is `buffer_load_* ... lds`, tracked by `vmcnt`. The trap is that `s_barrier` does not wait for it, so a kernel can synchronise every work item and still read data that has not arrived. |
+
+The nine unimplemented bullets are listed there as TMA descriptor legality,
+cluster and 2-CTA data flow, mbarrier lifecycle, completion/wait work-item
+correspondence, whole-kernel IR scans, global deadlock freedom beyond the
+lockstep cases, writer/reader index-map agreement, buffer reuse beyond bulk
+store sources, and proxy fences. Several have no AMD counterpart at all
+(there is no TMA and no mbarrier); of the rest, buffer reuse is P0-4 here,
+index-map agreement is P0-3, and the lockstep deadlock cases are P0-2 and
+P0-11.
 ## The same question, asked with real bugs
 
 The comparison above maps spec to spec, and the mapping is this project's

@@ -1243,6 +1243,52 @@ their footprint is known and empty.
 **Example.** `examples/graph-order`.
 
 
+## P0-15: a direct-to-LDS load has landed before its data is touched
+
+**Claim.** For every direct-to-LDS load, no LDS byte it will write is read
+or overwritten before a wait that retires it, on any path.
+
+**Why it exists.** The parent project's taxonomy marks P1-2, "async store
+sources reuse ordered", as implemented, and its P1 list names the
+data-ready side of loads too. Neither depends on a tensor descriptor; both
+are about an asynchronous memory operation whose completion a counter
+tracks.
+
+AMD has one. `buffer_load_* ... lds` writes LDS without passing through a
+register, and `global_load_lds_*` does the same on gfx942 and gfx950. Both
+were measured to assemble for gfx906, gfx90a, gfx942, gfx950 and gfx1030;
+gfx11 and gfx12 do not take the `lds` form.
+
+**Why a barrier does not help, and why P0-4 cannot catch it.** The load is
+tracked by `vmcnt`, spelled `loadcnt` on gfx12. `s_barrier` orders LDS
+instructions against each other, and a direct-to-LDS load is a
+vector-memory instruction that happens to write LDS, so a barrier does not
+wait for it. A kernel can synchronise every work item in the group and
+still read data that has not arrived.
+
+P0-4 orders LDS accesses by barriers. Here the barrier is real, reached by
+every work item, and irrelevant. `barrier_does_not_clear` is the theorem
+that states it.
+
+| Finding | Meaning |
+|---|---|
+| `readTooSoon site byte` | LDS was read before the load filling it had landed |
+| `clobbered site byte` | LDS was written while a landing was still going to write it, so which value survives is unspecified |
+
+**What is refused.** A direct-to-LDS load writes LDS at the address in
+`m0`. An `m0` this frontend cannot read is refused, because tracking it in
+general needs a value analysis the ISA frontend does not have. Guessing the
+offset would pass a kernel that is wrong, so it is never guessed. An LDS
+read or write whose address cannot be read is refused for the same reason,
+as is a width the model does not hold.
+
+`lBump_keeps_pending` states the other half of the counter discipline:
+issuing more memory operations moves an outstanding count further back in
+the queue and never clears it. Only a wait clears anything.
+
+**Example.** `examples/lds-landing`.
+
+
 ## P2-1: the writes to one element land in an order that does not matter
 
 Opt-in, and it changes no P0 verdict. Many kernels add floating-point values

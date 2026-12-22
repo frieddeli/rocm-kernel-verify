@@ -1509,6 +1509,132 @@ def test_p0_7_covers_every_family_member() -> None:
               "launch n=" in str(why), str(why))
 
 
+def test_modules_are_in_import_order() -> None:
+    """Every module comes after the modules it imports.
+
+    `MODULES` is a build order, not a set. A module placed before something
+    it imports still builds here, because the earlier `.olean` is already
+    on disk from a previous run; a clean clone fails. That is exactly what
+    happened when P0-15 was added: `RKV/Spec/Landing.lean` imports
+    `RKV.Wir` and was listed before it, every local build passed, and the
+    release gate failed on a fresh tree with five specs reported missing.
+
+    This check is cheap and runs with the fast suite, so the next one is
+    caught in a second rather than in a fifty-minute gate.
+    """
+    src = (ROOT / "rkv.py").read_text()
+    block = re.search(r"MODULES = \[(.*?)\]", src, re.S)
+    check("rkv.py states a module list", block is not None)
+    if block is None:
+        return
+    order = re.findall(r'"([^"]+\.lean)"', block.group(1))
+    check(f"the list is not empty: {len(order)} modules", len(order) > 0)
+    pos = {m: i for i, m in enumerate(order)}
+
+    for m in order:
+        path = ROOT / "lean" / m
+        check(f"{m} is on disk", path.exists())
+        if not path.exists():
+            continue
+        for imp in re.findall(r"^import (RKV[\w.]*)", path.read_text(),
+                              re.M):
+            dep = imp.replace(".", "/") + ".lean"
+            if dep not in pos:
+                continue
+            check(f"{m} comes after {dep}, which it imports",
+                  pos[dep] < pos[m],
+                  f"{dep} is at {pos[dep]}, {m} at {pos[m]}")
+
+
+def test_a_direct_to_lds_load_has_landed() -> None:
+    """P0-15: the parent's P1-2, on the AMD operation that has the hazard.
+
+    The taxonomy lists P1-2 as implemented: a write of the memory an
+    asynchronous operation reads must follow a wait that completed it. Its
+    P1 list names the data-ready side of loads too. Neither needs a tensor
+    descriptor.
+
+    `buffer_load_dword ... lds` writes LDS without passing through a
+    register and is tracked by `vmcnt`. That is the trap: `s_barrier`
+    orders LDS instructions against each other, and a direct-to-LDS load is
+    a vector-memory instruction, so the barrier does not wait for it. A
+    kernel can synchronise every work item and still read data that has not
+    arrived -- which is also why P0-4 cannot catch it.
+    """
+    sys.path.insert(0, str(ROOT))
+    from frontend import landing as lf
+
+    ok = (ROOT / "examples/lds-landing/landing_ok.s").read_text()
+    bug = (ROOT / "examples/lds-landing/landing_bug.s").read_text()
+
+    # One line apart: that is the whole point of the pair.
+    def code(text: str) -> list[str]:
+        out = []
+        for line in text.splitlines():
+            # A label line carries a trailing comment, so the comment goes
+            # first or the label survives the filter.
+            bare = line.split(";", 1)[0].strip()
+            if not bare or bare.startswith(".") or bare.endswith(":"):
+                continue
+            out.append(bare)
+        return out
+    a, b = code(ok), code(bug)
+    check(f"the two fixtures have the same number of instructions: "
+          f"{len(a)} vs {len(b)}", len(a) == len(b))
+    diff = [(x, y) for x, y in zip(a, b) if x != y]
+    check(f"they differ in exactly one instruction: {diff}", len(diff) == 1)
+    check("and that instruction is the wait against the barrier",
+          diff and diff[0][0].startswith("s_waitcnt vmcnt")
+          and diff[0][1] == "s_barrier")
+
+    for name, text in (("landing_ok", ok), ("landing_bug", bug)):
+        w = lf.from_text(text, name)
+        check(f"{name} is read without a refusal", not w["refusals"])
+        check(f"{name} is gfx906", w["target"] == "gfx906")
+        kinds = [s["kind"] for blk in w["blocks"] for s in blk["steps"]]
+        check(f"{name} holds one direct-to-LDS load",
+              kinds.count("landing") == 1)
+        check(f"{name} holds one LDS read", kinds.count("lread") == 1)
+        # The landing and the read must cover the same bytes, or the pair
+        # would prove nothing.
+        land = [s for blk in w["blocks"] for s in blk["steps"]
+                if s["kind"] == "landing"][0]
+        read = [s for blk in w["blocks"] for s in blk["steps"]
+                if s["kind"] == "lread"][0]
+        check(f"{name}: the read covers the bytes the load lands",
+              land["bytes"] == read["bytes"] == [0, 1, 2, 3])
+
+    okw = lf.from_text(ok, "landing_ok")
+    bugw = lf.from_text(bug, "landing_bug")
+    okk = [s["kind"] for blk in okw["blocks"] for s in blk["steps"]]
+    bugk = [s["kind"] for blk in bugw["blocks"] for s in blk["steps"]]
+    check("the correct one waits on the counter", "lwait" in okk)
+    check("the correct one needs no barrier", "lbarrier" not in okk)
+    check("the faulty one has a barrier instead", "lbarrier" in bugk)
+    check("and no wait at all", "lwait" not in bugk)
+
+    # An `m0` the frontend cannot read is refused, never guessed. A
+    # landing assumed to target bytes it does not would pass a wrong
+    # kernel, which is the one outcome this tool must never produce.
+    no_m0 = ok.replace("\ts_mov_b32 m0, 0\n", "")
+    check("the fixture really carried an m0 write", no_m0 != ok)
+    w2 = lf.from_text(no_m0, "landing_ok")
+    check("without it the landing is refused", bool(w2["refusals"]))
+    check("and the refusal says m0 is why",
+          any("m0" in r["reason"] for r in w2["refusals"]))
+
+    lean = (ROOT / "lean/RKV/Spec/Landing.lean").read_text()
+    check("a barrier is proved not to clear a landing",
+          "barrier_does_not_clear" in lean)
+    check("more memory operations are proved not to land data",
+          "lBump_keeps_pending" in lean)
+
+    doc = (ROOT / "examples/lds-landing/README.md").read_text()
+    check("the example names the upstream spec", "P1-2" in doc)
+    check("the example says why P0-4 cannot catch it",
+          "P0-4 cannot catch it" in doc)
+
+
 def test_a_graph_is_ordered_by_its_edges() -> None:
     """P0-14: ordering between launches, the last row neither project had.
 
@@ -1598,7 +1724,7 @@ def test_a_graph_is_ordered_by_its_edges() -> None:
     doc = (ROOT / "examples/graph-order/README.md").read_text()
     check("the example names the upstream report", "2760" in doc)
     check("the example says why graph 3 matters",
-          "would have been reported **FAIL**" in doc)
+          "A correct graph read as broken" in doc)
 
 
 def test_an_lds_byte_is_written_before_it_is_read() -> None:
@@ -4978,6 +5104,11 @@ def main() -> int:
     test_slicer()
     test_emitter()
     test_docs()
+    test_modules_are_in_import_order()
+    test_an_unmodelled_instruction_is_refused_not_dropped()
+    test_an_lds_byte_is_written_before_it_is_read()
+    test_a_graph_is_ordered_by_its_edges()
+    test_a_direct_to_lds_load_has_landed()
     test_capture()
     test_capture_isa()
     test_capture_module()
