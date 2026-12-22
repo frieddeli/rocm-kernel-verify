@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Twenty-five entry points
+## Twenty-seven entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,7 +145,7 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes twenty-five entry points. Six carry kernel parameters:
+It interposes twenty-seven entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
@@ -169,6 +169,37 @@ Two more are a graph's own allocations:
 
 A refused extent carries its pointer for this reason: without it the
 allocation node and the copy node could not be joined.
+
+Two record a graph's edges, which are the whole of the ordering between its
+nodes and so the whole of spec P0-14:
+
+| Entry point | What it records |
+|---|---|
+| `hipGraphAddDependencies` | Each edge it adds, one record per edge. Without this hook an edge made after its nodes exist is invisible, and the graph that carries it reads as unordered: a correct graph reported as broken. |
+| `hipGraphRemoveDependencies` | That an edge was removed. There is no sound way to subtract one record from another here, so the removal is recorded and P0-14 refuses the graph. |
+
+Every graph-add entry point also records the dependency array it was given,
+so a node's edges are recorded wherever they are declared.
+
+## The edge census
+
+Hooking one more entry point does not prove the record is complete. Stream
+capture builds a graph's edges from stream order and never passes a
+dependency array at all, so a fully ordered graph can carry no dependency
+record whatsoever.
+
+So at instantiate the library asks the runtime itself, with
+`hipGraphGetEdges`, and records the answer beside the node census:
+
+    {"record":"edgecensus","entry":"hipGraphInstantiate",...,"edges":1}
+
+P0-14 refuses any graph whose recorded dependencies do not add up to that
+count.
+
+This matters more than the node census does, and in a different direction.
+A node nobody saw makes a verdict incomplete, which is a gap. An edge
+nobody saw makes a correct graph look broken, which is a false fault. The
+count is what turns the second into a refusal.
 
 Two more replace an extent in an executable graph, after any verdict about
 it:

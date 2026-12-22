@@ -77,6 +77,54 @@ refused with a stated reason; E12 and E14 are decided here and listed
 upstream as not covered; E13 stays named as a gap.
 
 
+## 0.45.0 — the last row
+
+Why: E13 was the one row of the evidence table that neither project
+decided, and calling it a gap was accurate but not finished.
+
+The row is about programmatic dependent launch, which ROCm does not have,
+so there is no missing call to look for. What the row is really about is a
+reader running before a writer's writes are visible. On ROCm that ordering
+comes from stream order, an event, or a graph edge. A graph gave the
+tractable case, and the capture library already recorded nodes.
+
+It did not record edges. Added that: every graph-add hook now records its
+dependency array, and `hipGraphAddDependencies` is interposed because it
+creates edges after the nodes exist, where the add-node hooks see nothing.
+
+Then the harder question: how do you know the edge record is complete?
+Stream capture builds edges from stream order and never passes a
+dependency array. A record drawn only from the hooks would call such a
+graph unordered and fail a correct program. So the library now asks the
+runtime itself with `hipGraphGetEdges` at instantiate, and records that
+count beside the node count. P0-14 refuses any graph whose records do not
+add up.
+
+Built an exercise with three graphs of two nodes each -- a memset that
+fills a buffer and a copy that reads it -- differing only in how the edge
+was made: declared, absent, or added afterwards. Ran it on a real card.
+The runtime reported 1, 0 and 1 edges, and the records matched each time.
+
+Verdicts: PASS, FAIL naming both nodes and the byte, PASS. The third is the
+one that matters: before `hipGraphAddDependencies` was hooked it looked
+exactly like the second and would have been reported FAIL. A correct graph
+read as broken. Not a wrong PASS, but wrong.
+
+Two faults found on the way. The capture would not compile against the
+image's ROCm without `-D__HIP_PLATFORM_AMD__`, and the generated Lean
+literal put continuation lines at column 0, which ends a definition as far
+as Lean is concerned.
+
+One parser detail worth recording: a memset's record carries the same
+pointer in `src` and `dst`, because the capture writes the destination into
+both. Taken at face value every memset would read the buffer it fills, and
+every memset would conflict with itself. Its read span is empty instead.
+
+1010 checks pass, 232 theorems. All fourteen cited defects are now decided
+or refused with a stated reason. What is left is stated as three limits
+with a refusal behind each, not as an empty roadmap.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

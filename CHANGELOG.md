@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.45.0
+
+### Added: P0-14, ordering between launches
+
+The last row of the parent project's evidence table that neither project
+decided (E13, cutlass#2760). SM90 array and grouped GEMMs never called
+`wait_on_dependent_grids()`, so under programmatic dependent launch they
+could read their inputs before the previous kernel's writes were visible.
+
+ROCm has no programmatic dependent launch, so there is no call to leave
+out. Ordering between launches comes from stream order, from an event, or
+-- in a graph -- from an edge. A node that reads a buffer another node
+writes, with no path between them, is the same defect here.
+
+P0-14 decides it from a capture, with fourteen theorems.
+`examples/graph-order` carries a trace from a real gfx906 run under ROCm
+7.14: three graphs of two nodes each, differing only in how the edge was
+made. The declared edge passes, the missing edge fails naming both nodes
+and the byte, and the edge added afterwards passes.
+
+### Added to the capture: a graph's edges
+
+- `hipGraphAddDependencies` is now interposed. Without it an edge made
+  after its nodes exist is invisible, and the graph carrying it reads as
+  unordered: a correct graph reported as broken. The third graph of the
+  example is exactly that case, and it is why the hook exists.
+- `hipGraphRemoveDependencies` is interposed. A removed edge makes every
+  earlier record of it stale, and there is no sound way to subtract one
+  record from another, so P0-14 refuses the graph.
+- Every graph-add entry point records the dependency array it was given.
+- **An edge census.** Hooking one more entry point does not prove the
+  record is complete: stream capture builds edges from stream order and
+  passes no dependency array at all. So at instantiate the library asks
+  the runtime with `hipGraphGetEdges` and records the answer beside the
+  node census. P0-14 refuses any graph whose records do not add up to it.
+
+  This matters more than the node census, and in the other direction. A
+  node nobody saw makes a verdict incomplete. An edge nobody saw makes a
+  correct graph look broken.
+
+Twenty-seven entry points, up from twenty-five. `make -C host check`
+passes with `-Werror`, and the library was rebuilt and rerun against the
+real runtime to produce the trace.
+
+### Status
+
+All fourteen cited defects in the evidence table are now decided or
+refused with a stated reason. Three of them -- E12, E13 and E14 -- are
+decided here and listed upstream as not covered. E2 is the one refusal:
+its address comes from a value loaded at run time, and the parent refuses
+that shape for the same reason.
+
+What is still not covered is now stated as three limits with a refusal
+behind each, rather than an empty roadmap: a kernel node's footprint
+inside a graph, ordering outside a graph, and an address that comes from a
+loaded value.
+
 ## 0.44.0
 
 ### Added: P0-13, an LDS byte is written before it is read

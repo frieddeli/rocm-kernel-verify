@@ -667,6 +667,85 @@ void recordCensus(const char *entry, const void *graph, size_t nodes,
   g_inside.store(false);
 }
 
+// The dependencies declared for one node when it was added.
+//
+// A graph's edges are what order one launch against another, and ordering
+// is the whole of spec P0-14. Without them a reader of a buffer and the
+// writer of that buffer cannot be told apart from two nodes that run at
+// once.
+// Called from inside an interposer's re-entry guard, so it takes the
+// output lock and not that guard, as `recordCopyOn` does.
+void recordDeps(const char *entry, const void *graph, const void *node,
+                const void *const *deps, size_t n) {
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"edge\",\"entry\":");
+    emitJsonString(f, entry);
+    recordHandle(f, "graph", graph);
+    recordHandle(f, "node", node);
+    fprintf(f, ",\"deps\":[");
+    // A null array with a nonzero count is the caller's bug, not this
+    // library's; record the count as unread rather than reading it.
+    if (deps) {
+      for (size_t i = 0; i < n; ++i)
+        fprintf(f, "%s%llu", i ? "," : "",
+                (unsigned long long)(uintptr_t)deps[i]);
+    }
+    fprintf(f, "]");
+    if (!deps && n)
+      fprintf(f, ",\"refused\":\"the dependency array was null with a "
+                 "nonzero count\"");
+    fprintf(f, "}\n");
+    fflush(f);
+  }
+}
+
+// Take the re-entry guard and record one node's dependencies.
+// Every graph-add interposer calls this, so the edge record is as complete
+// as the node record is.
+static void noteDeps(const char *entry, const void *graph, const void *node,
+                     const hipGraphNode_t *deps, size_t n) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  recordDeps(entry, graph, node, (const void *const *)deps, n);
+  g_inside.store(false);
+}
+
+// How many edges the runtime says the graph has.
+//
+// The node census exists because a node this library does not interpose is
+// worse than one it refuses. The same holds for an edge, and more sharply:
+// a missing node makes a verdict incomplete, while a missing edge makes a
+// correct graph look unordered. Stream capture builds edges from stream
+// order and never calls an add-node entry point with a dependency array,
+// so the count the runtime reports is the only way to know whether this
+// library saw them all.
+void recordEdgeCensus(const char *entry, const void *graph, size_t edges,
+                      bool known) {
+  bool expected = false;
+  if (g_closed.load() ||
+      !g_inside.compare_exchange_strong(expected, true))
+    return;
+  FILE *f = out();
+  {
+    std::lock_guard<std::mutex> g(lock());
+    fprintf(f, "{\"record\":\"edgecensus\",\"entry\":");
+    emitJsonString(f, entry);
+    recordHandle(f, "graph", graph);
+    if (known)
+      fprintf(f, ",\"edges\":%zu", edges);
+    else
+      fprintf(f, ",\"refused\":\"the runtime would not count the "
+                 "graph's edges\"");
+    fprintf(f, "}\n");
+    fflush(f);
+  }
+  g_inside.store(false);
+}
+
 void recordLink(const char *entry, const void *exec, const void *graph) {
   bool expected = false;
   if (g_closed.load() ||
@@ -863,6 +942,8 @@ hipError_t hipGraphAddKernelNode(hipGraphNode_t *pGraphNode,
   const void *node =
       (rc == hipSuccess && pGraphNode) ? (const void *)*pGraphNode : nullptr;
   recordNode(pNodeParams, "hipGraphAddKernelNode", graph, node, nullptr);
+  noteDeps("hipGraphAddKernelNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -910,6 +991,13 @@ hipError_t hipGraphAddMemcpyNode1D(hipGraphNode_t *pGraphNode,
                (unsigned)kind);
     g_inside.store(false);
   }
+  // `node` is scoped to the guard above, so the handle is read
+  // again here under the same condition.
+  noteDeps("hipGraphAddMemcpyNode1D", graph,
+           (rc == hipSuccess && pGraphNode)
+               ? (const void *)*pGraphNode
+               : nullptr,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -934,6 +1022,8 @@ hipError_t hipGraphAddHostNode(hipGraphNode_t *pGraphNode, hipGraph_t graph,
                          ? (const void *)*pGraphNode : nullptr;
   recordOpaque("hipGraphAddHostNode", "host", graph, node,
                pNodeParams ? (const void *)pNodeParams->fn : nullptr);
+  noteDeps("hipGraphAddHostNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -972,6 +1062,13 @@ hipError_t hipGraphAddMemsetNode(hipGraphNode_t *pGraphNode,
                pNodeParams->dst, bytes, 0);
     g_inside.store(false);
   }
+  // `node` is scoped to the guard above, so the handle is read
+  // again here under the same condition.
+  noteDeps("hipGraphAddMemsetNode", graph,
+           (rc == hipSuccess && pGraphNode)
+               ? (const void *)*pGraphNode
+               : nullptr,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -992,6 +1089,8 @@ hipError_t hipGraphAddEmptyNode(hipGraphNode_t *pGraphNode, hipGraph_t graph,
   const void *node = (rc == hipSuccess && pGraphNode)
                          ? (const void *)*pGraphNode : nullptr;
   recordOpaque("hipGraphAddEmptyNode", "empty", graph, node, nullptr);
+  noteDeps("hipGraphAddEmptyNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -1001,6 +1100,83 @@ typedef hipError_t (*GraphGetNodesFn)(hipGraph_t, hipGraphNode_t *,
 // Ask the runtime how many nodes a graph really holds. Compared against
 // what was recorded, this is what turns "the trace saw two nodes" into
 // "the graph has two nodes".
+typedef hipError_t (*GraphGetEdgesFn)(hipGraph_t, hipGraphNode_t *,
+                                      hipGraphNode_t *, size_t *);
+
+// The runtime's own edge count, beside its node count.
+//
+// This is the check that keeps spec P0-14 honest. Stream capture builds a
+// graph's edges from stream order without ever passing a dependency array,
+// so a graph can be fully ordered and have no `deps` record at all. A
+// verdict drawn from the records alone would call that graph unordered and
+// fail a correct program. Comparing the records against this count turns
+// that into a refusal.
+static void edgeCensusOf(const char *entry, hipGraph_t graph) {
+  static GraphGetEdgesFn fn = real<GraphGetEdgesFn>("hipGraphGetEdges");
+  size_t n = 0;
+  bool known = false;
+  if (fn) {
+    // Null arrays ask for the count alone, as with the node census.
+    known = (fn(graph, nullptr, nullptr, &n) == hipSuccess);
+  }
+  recordEdgeCensus(entry, graph, n, known);
+}
+
+typedef hipError_t (*GraphAddDependenciesFn)(hipGraph_t,
+                                             const hipGraphNode_t *,
+                                             const hipGraphNode_t *, size_t);
+
+// Edges added after the nodes were created. Without this hook an edge set
+// this way is invisible, and a correctly ordered graph reads as unordered.
+hipError_t hipGraphAddDependencies(hipGraph_t graph,
+                                   const hipGraphNode_t *from,
+                                   const hipGraphNode_t *to,
+                                   size_t numDependencies) {
+  mark("hipGraphAddDependencies: entered");
+  static GraphAddDependenciesFn fn =
+      real<GraphAddDependenciesFn>("hipGraphAddDependencies");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc = fn(graph, from, to, numDependencies);
+  bool expected = false;
+  if (rc == hipSuccess && !g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    // One record per edge, each naming the node that must wait and the
+    // node it waits for, so the shape matches the `deps` records.
+    if (from && to) {
+      for (size_t i = 0; i < numDependencies; ++i) {
+        const void *one = (const void *)to[i];
+        const void *dep = (const void *)from[i];
+        recordDeps("hipGraphAddDependencies", graph, one, &dep, 1);
+      }
+    }
+    g_inside.store(false);
+  }
+  return rc;
+}
+
+typedef hipError_t (*GraphRemoveDependenciesFn)(hipGraph_t,
+                                                const hipGraphNode_t *,
+                                                const hipGraphNode_t *,
+                                                size_t);
+
+// Removing an edge makes every earlier record of it stale. There is no
+// sound way to subtract one record from another here, so the removal is
+// recorded as a refusal and P0-14 declines the graph.
+hipError_t hipGraphRemoveDependencies(hipGraph_t graph,
+                                      const hipGraphNode_t *from,
+                                      const hipGraphNode_t *to,
+                                      size_t numDependencies) {
+  mark("hipGraphRemoveDependencies: entered");
+  static GraphRemoveDependenciesFn fn =
+      real<GraphRemoveDependenciesFn>("hipGraphRemoveDependencies");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc = fn(graph, from, to, numDependencies);
+  // `recordOpaque` takes the re-entry guard itself, so none is taken here.
+  recordOpaque("hipGraphRemoveDependencies", "edgeRemoved", graph, nullptr,
+               nullptr);
+  return rc;
+}
+
 static void censusOf(const char *entry, hipGraph_t graph) {
   static GraphGetNodesFn fn = real<GraphGetNodesFn>("hipGraphGetNodes");
   size_t n = 0;
@@ -1028,6 +1204,7 @@ hipError_t hipGraphExecKernelNodeSetParams(
 
 // Defined below, beside the instantiate hooks it also serves.
 static void censusOf(const char *entry, hipGraph_t graph);
+static void edgeCensusOf(const char *entry, hipGraph_t graph);
 
 typedef hipError_t (*AddMemcpyNodeFn)(hipGraphNode_t *, hipGraph_t,
                                       const hipGraphNode_t *, size_t,
@@ -1076,6 +1253,13 @@ hipError_t hipGraphAddMemcpyNode(hipGraphNode_t *pGraphNode,
                    nullptr);
     g_inside.store(false);
   }
+  // `node` is scoped to the guard above, so the handle is read
+  // again here under the same condition.
+  noteDeps("hipGraphAddMemcpyNode", graph,
+           (rc == hipSuccess && pGraphNode)
+               ? (const void *)*pGraphNode
+               : nullptr,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -1099,6 +1283,8 @@ hipError_t hipGraphAddEventRecordNode(hipGraphNode_t *pGraphNode,
   const void *node = (rc == hipSuccess && pGraphNode)
                          ? (const void *)*pGraphNode : nullptr;
   recordOpaque("hipGraphAddEventRecordNode", "event", graph, node, nullptr);
+  noteDeps("hipGraphAddEventRecordNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -1116,6 +1302,8 @@ hipError_t hipGraphAddEventWaitNode(hipGraphNode_t *pGraphNode,
   const void *node = (rc == hipSuccess && pGraphNode)
                          ? (const void *)*pGraphNode : nullptr;
   recordOpaque("hipGraphAddEventWaitNode", "event", graph, node, nullptr);
+  noteDeps("hipGraphAddEventWaitNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -1145,6 +1333,9 @@ hipError_t hipGraphAddChildGraphNode(hipGraphNode_t *pGraphNode,
   // is counted here instead, which is what lets a child whose own nodes
   // all add up be decided rather than refused.
   censusOf("hipGraphAddChildGraphNode", childGraph);
+    edgeCensusOf("hipGraphAddChildGraphNode", childGraph);
+  noteDeps("hipGraphAddChildGraphNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -1177,6 +1368,8 @@ hipError_t hipGraphAddMemAllocNode(hipGraphNode_t *pGraphNode,
                 pNodeParams->bytesize);
   else
     recordAlloc("hipGraphAddMemAllocNode", graph, node, nullptr, 0);
+  noteDeps("hipGraphAddMemAllocNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -1197,6 +1390,8 @@ hipError_t hipGraphAddMemFreeNode(hipGraphNode_t *pGraphNode,
   const void *node = (rc == hipSuccess && pGraphNode)
                          ? (const void *)*pGraphNode : nullptr;
   recordOpaque("hipGraphAddMemFreeNode", "memfree", graph, node, dev_ptr);
+  noteDeps("hipGraphAddMemFreeNode", graph, node,
+           pDependencies, numDependencies);
   return rc;
 }
 
@@ -1368,6 +1563,7 @@ hipError_t hipGraphInstantiate(hipGraphExec_t *pGraphExec, hipGraph_t graph,
   if (rc == hipSuccess && pGraphExec) {
     recordLink("hipGraphInstantiate", (const void *)*pGraphExec, graph);
     censusOf("hipGraphInstantiate", graph);
+    edgeCensusOf("hipGraphInstantiate", graph);
   }
   return rc;
 }
@@ -1384,6 +1580,7 @@ hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t *pGraphExec,
     recordLink("hipGraphInstantiateWithFlags", (const void *)*pGraphExec,
                graph);
     censusOf("hipGraphInstantiateWithFlags", graph);
+    edgeCensusOf("hipGraphInstantiateWithFlags", graph);
   }
   return rc;
 }

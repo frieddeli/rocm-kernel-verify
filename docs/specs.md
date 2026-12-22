@@ -1191,6 +1191,58 @@ report PASS over a kernel it could not read.
 **Example.** `examples/lds-init`.
 
 
+## P0-14: a graph's nodes are ordered by its edges
+
+**Claim.** For every pair of nodes in an instantiated graph where one writes
+a byte the other touches, some path of edges runs between them.
+
+**Why it exists.** The project this one forked from lists a defect it does
+not cover: SM90 array and grouped GEMMs never called
+`wait_on_dependent_grids()`, so under programmatic dependent launch they
+could read their inputs before the previous kernel's writes were visible.
+
+ROCm has no programmatic dependent launch, so there is no call to leave
+out. Ordering between launches comes from stream order, from an event, or
+-- in a graph -- from an edge. A node that reads a buffer another node
+writes, with no path between them, is the same defect in the form this
+hardware has.
+
+**How it is decided.** From a capture, not from source. Each node's
+footprint comes from the entry point that created it, and each node's
+dependencies from the dependency array it was given, plus any edge added
+later by `hipGraphAddDependencies`. A pair conflicts when one node's write
+span overlaps the other's read or write span. A conflict with no path in
+either direction is a fault.
+
+**The edge census is what makes the verdict possible.** A graph's edges are
+the whole of its ordering, and two things could hide one. Edges added after
+the nodes exist are invisible to the add-node hooks, and stream capture
+builds edges from stream order without passing a dependency array at all.
+Either would make a correctly ordered graph read as unordered -- a false
+fault rather than a wrong PASS, and still wrong.
+
+So the capture records the runtime's own edge count, from
+`hipGraphGetEdges`, beside its node count, and this spec refuses any graph
+whose recorded dependencies do not add up to it.
+
+This is the opposite failure direction from the node census. A node nobody
+saw makes a verdict incomplete; an edge nobody saw makes a correct graph
+look broken.
+
+| Finding | Meaning |
+|---|---|
+| `unordered writer reader byte` | one writes a byte the other touches, and neither waits for the other |
+| `incomplete recorded runtime` | the records do not add up to the runtime's edge count |
+| `edgesMoved` | an edge was removed after it was recorded |
+| `footprintUnknown node` | the capture could not state what this node touches |
+
+**What is refused.** A kernel node, a host callback, a child graph, and an
+allocation or free. An empty node and an event node touch no buffer, so
+their footprint is known and empty.
+
+**Example.** `examples/graph-order`.
+
+
 ## P2-1: the writes to one element land in an order that does not matter
 
 Opt-in, and it changes no P0 verdict. Many kernels add floating-point values

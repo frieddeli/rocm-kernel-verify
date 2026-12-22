@@ -69,6 +69,7 @@ MODULES = ["RKV/Ops.lean",
            "RKV/Spec/Mfma.lean",
            "RKV/Spec/NamedBarrier.lean",
            "RKV/Spec/Init.lean",
+           "RKV/Spec/Order.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Expcnt.lean",
            "RKV/Spec/Waitcnt.lean",
@@ -78,6 +79,23 @@ MODULES = ["RKV/Ops.lean",
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
 # audit` checks that, because the difference is the whole trust argument.
 CLASS_A = [
+    # P0-14, ordering between launches. The edge census is what makes a
+    # verdict possible: a graph whose records do not add up to the
+    # runtime's own edge count is refused, not judged.
+    "RKV.Order.overlaps_comm",
+    "RKV.Order.overlaps_of_empty_left",
+    "RKV.Order.overlaps_of_empty_right",
+    "RKV.Order.conflict_of_no_write",
+    "RKV.Order.dependsOn_zero",
+    "RKV.Order.dependsOn_of_outside",
+    "RKV.Order.dependsOn_of_dep",
+    "RKV.Order.unordered_needs_conflict",
+    "RKV.Order.pair_ok_of_no_conflict",
+    "RKV.Order.pairFaults_empty",
+    "RKV.Order.incomplete_is_a_finding",
+    "RKV.Order.moved_is_a_finding",
+    "RKV.Order.ordered_iff",
+    "RKV.Order.faults_are_named",
     # P0-13, LDS initialisation. The two sound cases are a byte nothing
     # writes and a byte written only later; a byte written in the read's
     # own epoch is left to P0-4.
@@ -328,7 +346,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.44.0"
+VERSION = "0.45.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -470,6 +488,7 @@ SPEC_TITLE = {
     "p0_2": "P0-2 barriers agree across a workgroup",
     "p0_4": "P0-4 LDS accesses are ordered by a barrier",
     "p0_13": "P0-13 an LDS byte is written before it is read",
+    "p0_14": "P0-14 a graph's nodes are ordered by its edges",
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
     "p0_7": "P0-7 in bounds for every work item of each launch",
@@ -861,7 +880,8 @@ def cmd_audit(args) -> int:
              "import RKV.Spec.Expcnt", "import RKV.Spec.Determinism",
              "import RKV.Spec.NamedBarrier",
              "import RKV.Spec.Mfma",
-             "import RKV.Spec.Init"]
+             "import RKV.Spec.Init",
+             "import RKV.Spec.Order"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1569,6 +1589,142 @@ def cmd_expcnt(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_order(args: argparse.Namespace) -> int:
+    """P0-14: every conflicting pair of graph nodes is ordered by an edge.
+
+    The last row of the parent project's evidence table that neither
+    project decided. CUTLASS issue 2760: SM90 array and grouped GEMMs never
+    called `wait_on_dependent_grids()`, so under programmatic dependent
+    launch they could read their inputs before the previous kernel's writes
+    were visible.
+
+    ROCm has no programmatic dependent launch, so there is no call to leave
+    out. Ordering between launches comes from stream order, from an event,
+    or -- in a graph -- from an edge. A node that reads a buffer another
+    node writes, with no path between them, is the same defect here.
+
+    What makes the verdict mean anything is the edge census. A graph's
+    edges are the whole of its ordering, and two things could hide one:
+    `hipGraphAddDependencies` adds edges after the nodes exist, and stream
+    capture builds them from stream order with no dependency array at all.
+    Either would make a correct graph read as unordered. So the capture
+    records the runtime's own edge count, and a graph whose records do not
+    add up to it is refused rather than judged.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    sys.path.insert(0, str(root))
+    from frontend import order as orderf
+
+    try:
+        records = orderf.load(args.trace)
+    except orderf.OrderRefusal as e:
+        print(f"{ERROR}: {e.reason}")
+        return 1
+
+    graphs = orderf.segments(records)
+    if not graphs:
+        print(f"{UNDECIDED}: the trace holds no instantiated graph, so "
+              f"there is nothing to order")
+        print("  P0-14 reads a graph at the point it is instantiated. A "
+              "trace that")
+        print("  never reaches one carries no ordering to check.")
+        return 0
+
+    worst = PASS
+    for i, g in enumerate(graphs):
+        label = f"graph {i + 1} of {len(graphs)}"
+        if g["refused"]:
+            print(f"{UNDECIDED}: {label}: {g['refused']}")
+            worst = UNDECIDED
+            continue
+        if g["census"] is None:
+            print(f"{UNDECIDED}: {label}: the runtime would not count the "
+                  f"graph's edges")
+            worst = UNDECIDED
+            continue
+
+        lits = []
+        for n in g["nodes"]:
+            rb, rl = n["reads"]
+            wb, wl = n["writes"]
+            deps = ", ".join(str(d) for d in n["deps"])
+            known = "true" if n["known"] else "false"
+            lits.append(
+                "{ reads := { base := " + str(rb) + ", len := " + str(rl)
+                + " }" + ", writes := { base := " + str(wb) + ", len := "
+                + str(wl) + " }" + ", deps := #[" + deps + "]"
+                + ", known := " + known + " }")
+        fuel = max(1, len(g["nodes"]) + 1)
+        # Every line of the literal is indented: a continuation at
+        # column 0 ends the definition as far as Lean is concerned.
+        body_lines = ["  { nodes := #["]
+        body_lines += ["      " + lit + ("," if k + 1 < len(lits) else "")
+                       for k, lit in enumerate(lits)]
+        body_lines += ["    ]",
+                       "  , recordedEdges := " + str(g["recorded"]),
+                       "  , censusEdges := " + str(g["census"]),
+                       "  , edgesStable := "
+                       + ("true" if g["stable"] else "false"),
+                       "  }"]
+        body = "\n".join(body_lines)
+        mod = ["import RKV.Spec.Order", "open RKV.Order", "",
+               "def rkvGraph : OGraph :=", body, "",
+               f"def rkvFuel : Nat := {fuel}", "",
+               "#eval IO.println (\"RKV p0_14 \" ++ "
+               "orderBriefOf (graphFaults rkvGraph rkvFuel))",
+               "", "theorem p0_14_nodes_are_ordered :",
+               "    ordered rkvGraph rkvFuel = true := by native_decide",
+               "", "#print axioms p0_14_nodes_are_ordered", ""]
+        with tempfile.TemporaryDirectory() as tmp:
+            f = pathlib.Path(tmp) / "Order.lean"
+            f.write_text("\n".join(mod))
+            env = dict(os.environ)
+            env["LEAN_PATH"] = str(root / "lean/.build")
+            out = subprocess.run(["lean", str(f)], capture_output=True,
+                                 text=True, cwd=root / "lean", env=env,
+                                 timeout=args.timeout)
+        text = out.stdout + out.stderr
+        line = next((l for l in text.splitlines()
+                     if l.strip().startswith("RKV p0_14")), None)
+        if line is None:
+            print(f"{ERROR}: Lean gave no verdict for P0-14 on {label}")
+            print(text.strip()[-600:])
+            return 1
+        tail = line.strip()[len("RKV p0_14 "):]
+        nodes = len(g["nodes"])
+        if tail == "ok":
+            print(f"{PASS}: {label}: every conflicting pair is ordered")
+            print(f"  {nodes} node(s), {g['recorded']} edge(s), and the "
+                  f"runtime agrees on the count.")
+        elif tail.startswith("unordered"):
+            print(f"{FAIL}: {label}: {tail}")
+            w = _order_field(tail, "writer")
+            r = _order_field(tail, "reader")
+            if w is not None and w < nodes:
+                print(f"  writer: {g['nodes'][w]['entry']}")
+            if r is not None and r < nodes:
+                print(f"  reader: {g['nodes'][r]['entry']}")
+            print("  Nothing in the graph says which runs first, so the "
+                  "read may land")
+            print("  before the write is visible.")
+            worst = FAIL
+        else:
+            print(f"{UNDECIDED}: {label}: {tail}")
+            if worst == PASS:
+                worst = UNDECIDED
+    return 0
+
+
+def _order_field(brief: str, name: str) -> int | None:
+    """Read `name=<number>` out of a P0-14 brief."""
+    for part in brief.split():
+        if part.startswith(name + "="):
+            try:
+                return int(part[len(name) + 1:])
+            except ValueError:
+                return None
+    return None
+
 def cmd_copies(args: argparse.Namespace) -> int:
     """P0-9: a graph's memory-copy nodes stay inside their buffers.
 
@@ -2080,6 +2236,12 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--trace", required=True,
                     help="a trace from the capture library")
     cp.set_defaults(func=cmd_copies)
+
+    od = sub.add_parser("order",
+                        help="P0-14: a graph's nodes are ordered by edges")
+    od.add_argument("--trace", required=True,
+                    help="a trace from the capture library")
+    od.set_defaults(func=cmd_order)
 
     ec = sub.add_parser("expcnt",
                         help="P0-10: nothing is overwritten while an export "

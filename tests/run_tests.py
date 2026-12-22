@@ -299,8 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes twenty-five entry points",
-          len(hooks) == 25,
+    check("the library interposes twenty-seven entry points",
+          len(hooks) == 27,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -315,7 +315,9 @@ def test_docs() -> None:
              18: "eighteen", 19: "nineteen", 20: "twenty",
              21: "twenty-one", 22: "twenty-two",
              23: "twenty-three", 24: "twenty-four",
-             25: "twenty-five", 26: "twenty-six"}
+             25: "twenty-five", 26: "twenty-six",
+             27: "twenty-seven", 28: "twenty-eight",
+             29: "twenty-nine", 30: "thirty"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
         # The count may be hyphenated ("twenty-three"), which `\w+` would
@@ -1505,6 +1507,98 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_a_graph_is_ordered_by_its_edges() -> None:
+    """P0-14: ordering between launches, the last row neither project had.
+
+    CUTLASS issue 2760: SM90 array and grouped GEMMs never called
+    `wait_on_dependent_grids()`, so under programmatic dependent launch
+    they could read their inputs before the previous kernel's writes were
+    visible. ROCm has no programmatic dependent launch; ordering comes from
+    stream order, an event, or a graph edge. A node reading what another
+    writes with no path between them is the same defect here.
+
+    The trace is from a real run on gfx906 under ROCm 7.14. Three graphs,
+    two nodes each, differing only in how the edge was made.
+
+    The third graph is the one that matters. Its edge was created by
+    `hipGraphAddDependencies` after both nodes existed, so the add-node
+    hooks saw nothing. Before that entry point was interposed it looked
+    exactly like the unordered graph and would have been reported FAIL: a
+    correct graph read as broken. Not a wrong PASS, but wrong.
+    """
+    sys.path.insert(0, str(ROOT))
+    from frontend import order as orderf
+
+    trace = ROOT / "examples/graph-order/order.jsonl"
+    check("the trace is on disk", trace.exists())
+    records = orderf.load(trace)
+    check("it came from a real run, not a hand-written fixture",
+          any(r.get("record") == "edgecensus" for r in records))
+
+    graphs = orderf.segments(records)
+    check(f"it holds three graphs: {len(graphs)}", len(graphs) == 3)
+
+    for i, g in enumerate(graphs):
+        check(f"graph {i + 1} was parsed", g["refused"] is None)
+        check(f"graph {i + 1} has two nodes", len(g["nodes"]) == 2)
+        check(f"graph {i + 1} has the runtime's edge count",
+              g["census"] is not None)
+        # The check that keeps a missing edge from reading as a correct
+        # graph: the records must add up to what the runtime reports.
+        check(f"graph {i + 1} records as many edges as the runtime counts: "
+              f"{g['recorded']} vs {g['census']}",
+              g["recorded"] == g["census"])
+
+    # The memset writes buffer a and reads nothing. Taking its record at
+    # face value would make it a reader of the buffer it fills, because the
+    # capture writes the destination into both sides.
+    ms = graphs[0]["nodes"][0]
+    check("the memset is the writer", ms["entry"] == "hipGraphAddMemsetNode")
+    check("the memset reads nothing", ms["reads"] == (0, 0))
+    check("the memset writes 1024 bytes", ms["writes"][1] == 1024)
+
+    cp = graphs[0]["nodes"][1]
+    check("the copy is the reader", cp["entry"] == "hipGraphAddMemcpyNode1D")
+    check("the copy reads what the memset wrote",
+          cp["reads"][0] == ms["writes"][0])
+    check("the copy writes somewhere else",
+          cp["writes"][0] != ms["writes"][0])
+
+    # Graph 1 declares the edge, graph 2 has none, graph 3 adds it later.
+    check("graph 1 declares the dependency", graphs[0]["nodes"][1]["deps"] == [0])
+    check("graph 2 declares none", graphs[1]["nodes"][1]["deps"] == [])
+    check("graph 3 has the edge added after the fact",
+          graphs[2]["nodes"][1]["deps"] == [0])
+    check("graph 2 is the only one the runtime counts as unordered",
+          [g["census"] for g in graphs] == [1, 0, 1])
+
+    # The hooks that make graph 3 come out right.
+    cap = (ROOT / "host/rkv_capture.cpp").read_text()
+    check("hipGraphAddDependencies is interposed",
+          "hipError_t hipGraphAddDependencies(" in cap)
+    check("hipGraphRemoveDependencies is interposed",
+          "hipError_t hipGraphRemoveDependencies(" in cap)
+    check("the runtime's edge count is recorded",
+          "hipGraphGetEdges" in cap and "edgecensus" in cap)
+    check("every graph-add hook records its dependencies",
+          cap.count("noteDeps(") >= 12)
+
+    # Refuse-by-default for a footprint the trace cannot state.
+    src = (ROOT / "frontend/order.py").read_text()
+    for kind in ("host", "child", "memfree"):
+        check(f"a {kind} node's footprint is refused", f'"{kind}"' in src)
+
+    lean = (ROOT / "lean/RKV/Spec/Order.lean").read_text()
+    check("a record that misses an edge is a finding",
+          "incomplete_is_a_finding" in lean)
+    check("a removed edge is a finding", "moved_is_a_finding" in lean)
+
+    doc = (ROOT / "examples/graph-order/README.md").read_text()
+    check("the example names the upstream report", "2760" in doc)
+    check("the example says why graph 3 matters",
+          "would have been reported **FAIL**" in doc)
 
 
 def test_an_lds_byte_is_written_before_it_is_read() -> None:

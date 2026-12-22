@@ -355,13 +355,17 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks twenty-five entry points. Three are launches: `hipLaunchKernel`,
+It hooks twenty-seven entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
 divides. Three are graph nodes: `hipGraphAddKernelNode`,
 `hipGraphKernelNodeSetParams` and `hipGraphExecKernelNodeSetParams`, which
-is where a graph's grid and arguments are actually set. Three more launch
+is where a graph's grid and arguments are actually set. Two record a graph's
+edges, which are the whole of the ordering between its nodes:
+`hipGraphAddDependencies`, without which an edge made after its nodes exist
+is invisible, and `hipGraphRemoveDependencies`, which makes P0-14 refuse
+the graph rather than trust a stale record. Three more launch
 nothing and are hooked only for their handles: `hipGraphInstantiate`,
 `hipGraphInstantiateWithFlags` and `hipGraphLaunch`, which between them say
 which run used which parameters. The last four launch nothing either and
@@ -572,9 +576,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.44. Fourteen specs, seventeen worked examples, three wait-counter
-families, forty-seven targets measured, a host capture through twenty-five
-entry points, and two hundred and eighteen theorems in the Lean kernel.
+Version 0.45. Fifteen specs, eighteen worked examples, three wait-counter
+families, forty-seven targets measured, a host capture through twenty-seven
+entry points, and two hundred and thirty-two theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -584,20 +588,29 @@ software-pipelined loops and an LDS double buffer, with every access
 inside a buffer for every work item the launch admits.
 
 An empty roadmap is not a claim that nothing is missing, because the
-roadmap is written here. One defect in the evidence table below is
-covered by neither this project nor the one it forked from, and it is the
-honest statement of what is left:
+roadmap is written here. Every defect in the evidence table below is now answered. The three the
+parent marks as not covered -- a shared-memory tile overwritten in a race,
+ordering between launches, and reading a location before anything wrote it
+-- are decided here by P0-4, P0-14 and P0-13.
 
-- **Ordering between launches.** A kernel that reads what a previous
-  launch wrote, without the wait that makes those writes visible (E13).
-  Everything here reasons inside one launch, and a launch boundary is not
-  modelled at all.
+### What is still not covered
 
-That is a gap, not an exclusion.
+An empty roadmap is not a claim that nothing is missing, because the
+roadmap is written here. These are the limits worth stating:
 
-E14, reading a location before anything wrote it, was on this list until
-P0-13 closed it. It is the second row the parent marks as not covered and
-this project decides.
+- **A kernel node's footprint inside a graph.** P0-14 orders the nodes
+  whose footprint the capture can state: copies, memsets, and the nodes
+  that touch no memory. A kernel node is refused, because bounding what it
+  touches needs the kernel's own accesses, which the trace does not carry.
+  Joining P0-1's footprints to P0-14's ordering would close it.
+- **Ordering outside a graph.** Stream order and events order launches
+  too. P0-14 reads a graph, so two kernels ordered only by a stream are
+  not decided.
+- **An address that comes from a loaded value.** This model holds no data,
+  so an index read from a table is refused rather than guessed (E2). The
+  parent refuses the same shape.
+
+Each is a stated limit with a refusal behind it, not a silent gap.
 
 ## What this covers, measured against the project it forked from
 
@@ -1279,6 +1292,40 @@ Nothing. Every entry above was closed by
 building or by measuring.
 
 
+## When this project is finished
+
+A project that writes its own roadmap can always declare itself done, so
+the measure here is someone else's.
+
+**This project is feature complete when every defect in
+[`references/bug_taxonomy.md`][tax0] of the project it forked from is
+either decided by a spec here or refused with a stated reason, and the
+refusal says what the tool cannot know.**
+
+That list holds fourteen real, public, cited defects in PyTorch,
+FlashAttention and CUTLASS. It was written by other people about kernels
+nobody here wrote, which is what makes it a test rather than a
+self-assessment. The table below reports every row with the verdict this
+tool actually gives, and `tests/run_tests.py` pins each one to a worked
+example.
+
+As of version 0.45 that condition is met: thirteen rows are decided and one
+is refused, and the refusal -- an address read from a table this model
+cannot see -- is the same one the parent project makes.
+
+Three things that condition deliberately does **not** mean:
+
+- **Not that the tool is bug-free.** Building these cases found a wrong
+  PASS in this tool, described below. The condition is about coverage, and
+  running real cases is what tests the implementation.
+- **Not that nothing is left.** Three limits are stated under
+  [Status and roadmap](#status-and-roadmap), each with a refusal behind it.
+  A refusal is a visible limit; a gap is not.
+- **Not that the parent's list is the only list.** Three specs here answer
+  hazards AMD has and NVIDIA does not, so they appear on no row of it.
+
+[tax0]: https://github.com/facebookresearch/lean_kernel_verify/blob/main/references/bug_taxonomy.md
+
 ## The same question, asked with real bugs
 
 The comparison above maps spec to spec, and the mapping is this project's
@@ -1302,7 +1349,7 @@ reported here, with the verdict this tool actually gives.
 | E10 | a lane election inside a copy ([cutlass#2879][e10]) | **FAIL** | [`examples/lane-conflict`](examples/lane-conflict): a stored value that reads a lane id. |
 | E11 | a mask-elided variant the host selects for a shape it does not fit ([flash-attention#3075][e11]) | **FAIL** | P0-8 over a declared range: [`examples/family`](examples/family). |
 | E12 | a shared-memory tile overwritten in a race ([1c41d2b][e12]) | **FAIL** | [`examples/splitk-race`](examples/splitk-race). **LKV lists this one as not covered.** |
-| E13 | a missing `wait_on_dependent_grids` under dependent launch ([cutlass#2760][e13]) | **not covered** | Not covered by LKV either. Ordering between launches, which neither models. |
+| E13 | a missing `wait_on_dependent_grids` under dependent launch ([cutlass#2760][e13]) | **FAIL** | [`examples/graph-order`](examples/graph-order), from a real run: three graphs differing only in one edge. **LKV lists this one as not covered.** |
 | E14 | an uninitialised accumulator read, zeroed by a scale by 0.0 ([flash-attention#2906][e14]) | **FAIL** | [`examples/lds-init`](examples/lds-init) names the byte and the epoch. **LKV lists this one as not covered.** |
 
 [e1]: https://github.com/pytorch/pytorch/issues/190857
@@ -1319,10 +1366,14 @@ reported here, with the verdict this tool actually gives.
 [e13]: https://github.com/NVIDIA/cutlass/issues/2760
 [e14]: https://github.com/Dao-AILab/flash-attention/pull/2906
 
-Twelve of the fourteen are decided or refused with a stated reason. Two of
-those, E12 and E14, are decided here and listed upstream as not covered.
-One, E13, is covered by neither, and is named as a gap rather than retired:
-see [Status and roadmap](#status-and-roadmap).
+All fourteen are now decided or refused with a stated reason. Three of
+them -- E12, E13 and E14 -- are decided here and listed upstream as not
+covered.
+
+E2 is the one refusal: its address comes from a value loaded at run time,
+and LKV refuses that shape for the same reason. A refusal is not a pass.
+It is the tool saying what it cannot know, which is the whole point of the
+discipline.
 
 ### What the taxonomy puts outside Lean's reach
 
