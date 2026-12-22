@@ -1,0 +1,12 @@
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":97897510002160,"flags":0}
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":97897516676256,"flags":0}
+{"record":"streamop","entry":"hipMemsetAsync","kind":"memset","stream":97897510002160,"bytes":1024,"known":true,"dst":130957329825792,"dstsize":1024}
+{"record":"eventop","entry":"hipEventRecord","kind":"record","event":97897518374096,"stream":97897510002160}
+{"record":"eventop","entry":"hipStreamWaitEvent","kind":"wait","event":97897518374096,"stream":97897516676256}
+{"record":"streamop","entry":"hipMemcpyAsync","kind":"copy","stream":97897516676256,"bytes":1024,"known":true,"dst":130957329829888,"dstsize":1024,"src":130957329825792,"srcsize":1024}
+{"record":"streamop","entry":"hipMemsetAsync","kind":"memset","stream":97897510002160,"bytes":1024,"known":true,"dst":130957329833984,"dstsize":1024}
+{"record":"streamop","entry":"hipMemcpyAsync","kind":"copy","stream":97897510002160,"bytes":1024,"known":true,"dst":130957329838080,"dstsize":1024,"src":130957329833984,"srcsize":1024}
+{"record":"streamop","entry":"hipMemsetAsync","kind":"memset","stream":97897510002160,"bytes":1024,"known":true,"dst":130957329842176,"dstsize":1024}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":97897510002160,"bytes":0,"known":true}
+{"record":"streamop","entry":"hipMemcpyAsync","kind":"copy","stream":97897516676256,"bytes":1024,"known":true,"dst":130957329846272,"dstsize":1024,"src":130957329842176,"srcsize":1024}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":97897516676256,"bytes":0,"known":true}

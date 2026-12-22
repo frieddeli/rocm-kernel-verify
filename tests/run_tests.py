@@ -299,8 +299,8 @@ def test_docs() -> None:
     cap = (ROOT / "host/rkv_capture.cpp").read_text()
     body = cap.split('extern "C" {', 1)[1]
     hooks = sorted(set(re.findall(r"^hipError_t (hip\w+)\(", body, re.M)))
-    check("the library interposes twenty-seven entry points",
-          len(hooks) == 27,
+    check("the library interposes thirty-four entry points",
+          len(hooks) == 34,
           str(hooks))
     host_doc = (ROOT / "host/README.md").read_text()
     main_doc = (ROOT / "README.md").read_text()
@@ -317,7 +317,10 @@ def test_docs() -> None:
              23: "twenty-three", 24: "twenty-four",
              25: "twenty-five", 26: "twenty-six",
              27: "twenty-seven", 28: "twenty-eight",
-             29: "twenty-nine", 30: "thirty"}
+             29: "twenty-nine", 30: "thirty",
+             31: "thirty-one", 32: "thirty-two",
+             33: "thirty-three", 34: "thirty-four",
+             35: "thirty-five", 36: "thirty-six"}
     word = words[len(hooks)]
     for rel, text in (("host/README.md", host_doc), ("README.md", main_doc)):
         # The count may be hyphenated ("twenty-three"), which `\w+` would
@@ -1507,6 +1510,92 @@ def test_p0_7_covers_every_family_member() -> None:
         check("the buggy family is declined", True, "")
         check("and the reason names the member",
               "launch n=" in str(why), str(why))
+
+
+def test_streams_and_events_order_work() -> None:
+    """P0-16: ordering outside a graph, which the README named as a limit.
+
+    Four mechanisms order work outside a graph: stream order, an event
+    recorded in one stream and waited on in another, the null stream's
+    implicit synchronisation, and a host-side synchronise. The spec builds
+    the dependency graph P0-14 already decides, from those four instead of
+    a graph's edges.
+
+    Both traces are from a real gfx906 run under ROCm 7.14.
+    """
+    sys.path.insert(0, str(ROOT))
+    from frontend import streams as sf
+
+    ok = sf.from_trace(str(ROOT / "examples/stream-order/real_stream_ok.jsonl"))
+    bug = sf.from_trace(
+        str(ROOT / "examples/stream-order/real_stream_bug.jsonl"))
+
+    for name, w in (("ok", ok), ("bug", bug)):
+        check(f"the {name} trace is read without a refusal",
+              not w["refusals"], str(w["refusals"]))
+        check(f"the {name} trace holds operations", len(w["ops"]) > 0)
+        # A stream the capture saw created with the default flags is
+        # blocking, and a blocking stream carries more ordering, so
+        # reading it that way can never turn a fault into a pass.
+        check(f"every {name} operation is on a blocking stream",
+              all(o["blocking"] for o in w["ops"]))
+        # Every dependency must point backwards, or the graph could close
+        # a cycle and the decision would mean nothing.
+        check(f"the {name} trace carries a footprint for every operation",
+              all(o["known"] for o in w["ops"]))
+
+    # The correct trace must exercise all three mechanisms it claims to.
+    entries = [o["entry"] for o in ok["ops"]]
+    check("the ok trace records an event", "hipEventRecord" in entries)
+    check("the ok trace waits on one", "hipStreamWaitEvent" in entries)
+    check("the ok trace synchronises a stream",
+          "hipStreamSynchronize" in entries)
+    check("the ok trace uses two streams",
+          len({o["stream"] for o in ok["ops"]}) == 2)
+    check("the ok trace holds three events", ok["nevents"] == 3)
+
+    # In the faulty trace the writer and the reader are on different
+    # streams with nothing between them.
+    check("the faulty trace holds four operations", len(bug["ops"]) == 4)
+    w0, r0 = bug["ops"][0], bug["ops"][1]
+    check("its first operation writes", w0["writes"][1] > 0)
+    check("its second reads what the first wrote",
+          w0["writes"] == r0["reads"])
+    check("they are on different streams", w0["stream"] != r0["stream"])
+    check("neither waits on an event",
+          not w0["waits"] and not r0["waits"])
+    # The two syncs come after both operations, so neither can order the
+    # pair. The spec is right not to count them.
+    check("the syncs come after both operations",
+          [o["entry"] for o in bug["ops"][2:]]
+          == ["hipStreamSynchronize", "hipStreamSynchronize"])
+
+    # A stream the capture never saw created is read as blocking. Taking
+    # the creation record away must not change that.
+    import json
+    lines = [json.loads(l) for l in
+             (ROOT / "examples/stream-order/real_stream_bug.jsonl")
+             .read_text().splitlines() if l.strip()]
+    kept = [r for r in lines if r.get("record") != "streamflags"]
+    check("the trace really carried stream flags", len(kept) < len(lines))
+    w2 = sf.build(kept)
+    check("without them every stream is still blocking",
+          all(o["blocking"] for o in w2["ops"]))
+
+    lean = (ROOT / "lean/RKV/Spec/Stream.lean").read_text()
+    check("the null stream's synchronisation is proved to be carried",
+          "null_waits_for_blocking" in lean)
+    check("a stream not seen created is proved to keep its edges",
+          "blocking_keeps_the_edge" in lean)
+    check("no dependency may point forwards", "deps_are_earlier" in lean)
+    check("P0-16 reuses P0-14's decision procedure",
+          "graphFaults (toGraph t) fuel" in lean)
+
+    doc = (ROOT / "examples/stream-order/README.md").read_text()
+    check("the example quotes the limit it closes",
+          "Ordering outside a graph" in doc)
+    check("the example states what is still refused",
+          "A kernel launch" in doc)
 
 
 def test_modules_are_in_import_order() -> None:
@@ -5105,6 +5194,7 @@ def main() -> int:
     test_emitter()
     test_docs()
     test_modules_are_in_import_order()
+    test_streams_and_events_order_work()
     test_an_unmodelled_instruction_is_refused_not_dropped()
     test_an_lds_byte_is_written_before_it_is_read()
     test_a_graph_is_ordered_by_its_edges()

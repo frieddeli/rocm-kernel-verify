@@ -70,6 +70,7 @@ MODULES = ["RKV/Ops.lean",
            "RKV/Spec/NamedBarrier.lean",
            "RKV/Spec/Init.lean",
            "RKV/Spec/Order.lean",
+           "RKV/Spec/Stream.lean",
            "RKV/Wir.lean",
            "RKV/Spec/Expcnt.lean",
            "RKV/Spec/Landing.lean",
@@ -80,6 +81,27 @@ MODULES = ["RKV/Ops.lean",
 # but Lean's own three axioms: no `native_decide`, no `sorryAx`. `rkv.py
 # audit` checks that, because the difference is the whole trust argument.
 CLASS_A = [
+    # P0-16, stream and event ordering. The decision procedure is
+    # P0-14's; these theorems are about the construction that turns a
+    # stream trace into the graph P0-14 decides. `null_waits_for_blocking`
+    # is the one a model is tempted to drop.
+    "RKV.Stream.blockingBefore_zero",
+    "RKV.Stream.prevOnStream_zero",
+    "RKV.Stream.lastRecord_zero",
+    "RKV.Stream.depsOf_of_outside",
+    "RKV.Stream.mem_blockingBefore_lt",
+    "RKV.Stream.mem_prevOnStream_lt",
+    "RKV.Stream.mem_lastRecord_lt",
+    "RKV.Stream.deps_are_earlier",
+    "RKV.Stream.prev_on_stream_is_a_dep",
+    "RKV.Stream.null_waits_for_blocking",
+    "RKV.Stream.wait_follows_record",
+    "RKV.Stream.blocking_keeps_the_edge",
+    "RKV.Stream.stream_graph_is_complete",
+    "RKV.Stream.toGraph_size",
+    "RKV.Stream.empty_is_ordered",
+    "RKV.Stream.ordered_iff",
+    "RKV.Stream.stream_faults_are_named",
     # P0-15, direct-to-LDS loads. The theorem that matters is
     # `barrier_does_not_clear`: a barrier orders LDS instructions against
     # each other and does not wait for a vector-memory write into LDS.
@@ -360,7 +382,7 @@ CLASS_A = [
     # is added, and a patch that matches nothing fails open.
 ]
 
-VERSION = "0.46.0"
+VERSION = "0.47.0"
 
 PASS, FAIL, UNDECIDED, ERROR = "PASS", "FAIL", "UNDECIDED", "ERROR"
 
@@ -505,6 +527,7 @@ SPEC_TITLE = {
     "p0_14": "P0-14 a graph's nodes are ordered by its edges",
     "p0_15": "P0-15 a direct-to-LDS load has landed before "
              "its data is touched",
+    "p0_16": "P0-16 operations are ordered by streams and events",
     "p0_5": "P0-5 every use is covered by an s_waitcnt",
     "p0_6": "P0-6 no two lanes write one LDS byte at one instruction",
     "p0_7": "P0-7 in bounds for every work item of each launch",
@@ -898,7 +921,8 @@ def cmd_audit(args) -> int:
              "import RKV.Spec.Mfma",
              "import RKV.Spec.Init",
              "import RKV.Spec.Order",
-             "import RKV.Spec.Landing"]
+             "import RKV.Spec.Landing",
+             "import RKV.Spec.Stream"]
     lines += [f"#print axioms {t}" for t in CLASS_A]
     body = "\n".join(lines) + "\n"
     gen = BUILD_DIR / "Audit.lean"
@@ -1716,6 +1740,117 @@ def cmd_landing(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_streams(args: argparse.Namespace) -> int:
+    """P0-16: operations ordered by streams and events.
+
+    P0-14 decides whether a graph's nodes are ordered by its edges. A
+    graph is not the only thing that orders work: stream order, an event
+    recorded in one stream and waited on in another, the null stream's
+    implicit synchronisation, and a host-side synchronise all do it too.
+
+    The claim and the decision procedure are P0-14's. What is new is the
+    construction, and `lean/RKV/Spec/Stream.lean` proves the construction
+    carries each of those four.
+    """
+    root = pathlib.Path(__file__).resolve().parent
+    sys.path.insert(0, str(root))
+    from frontend import streams as sf
+
+    try:
+        w = sf.from_trace(args.trace)
+    except sf.StreamRefusal as r:
+        print(f"{UNDECIDED}: {SPEC_TITLE['p0_16']}")
+        print(f"  refused : {r.reason}")
+        return 0
+
+    if w["refusals"]:
+        print(f"{UNDECIDED}: {SPEC_TITLE['p0_16']}")
+        for r in w["refusals"]:
+            print(f"  refused : {r['reason']}")
+            if r.get("where"):
+                print(f"      {r['where']}")
+        return 0
+
+    ops = w["ops"]
+    if not ops:
+        print(f"{UNDECIDED}: {SPEC_TITLE['p0_16']}")
+        print("  This trace holds no stream operation, so the spec has "
+              "nothing to decide.")
+        return 0
+
+    # Stream handles are pointers. Number them, so the report names a
+    # stream the reader can follow and the Lean literal stays short.
+    sids: dict[int, int] = {}
+    for o in ops:
+        sids.setdefault(o["stream"], 0 if o["stream"] == 0 else len(sids) + 1)
+
+    def lit(o: dict) -> str:
+        return ("{ stream := %d, reads := ⟨%d, %d⟩, writes := ⟨%d, %d⟩, "
+                "known := %s, blocking := %s, records := #[%s], "
+                "waits := #[%s] }"
+                % (sids[o["stream"]], o["reads"][0], o["reads"][1],
+                   o["writes"][0], o["writes"][1],
+                   "true" if o["known"] else "false",
+                   "true" if o["blocking"] else "false",
+                   ", ".join(str(x) for x in o["records"]),
+                   ", ".join(str(x) for x in o["waits"])))
+
+    body = ",\n    ".join(lit(o) for o in ops)
+    # `orderBriefOf` is P0-14's, which is the point: the verdict is
+    # reported in the same words.
+    mod = ["import RKV.Spec.Stream", "open RKV.Stream", "open RKV.Order",
+           "",
+           "def rkvTrace : Array SOp := #[",
+           "    " + body, "  ]", "",
+           f'#eval IO.println ("RKV p0_16 " ++ '
+           f'orderBriefOf (streamFaults rkvTrace {args.fuel}))',
+           "", "theorem p0_16_streams_are_ordered :",
+           f"    streamsOrdered rkvTrace {args.fuel} = true := by "
+           f"native_decide",
+           "", "#print axioms p0_16_streams_are_ordered", ""]
+
+    with tempfile.TemporaryDirectory() as td:
+        gen = pathlib.Path(td) / "Streams.lean"
+        gen.write_text("\n".join(mod))
+        env = dict(os.environ)
+        env["LEAN_PATH"] = str(BUILD_DIR)
+        out = subprocess.run(["lean", str(gen)], cwd=root / "lean",
+                             capture_output=True, text=True, env=env,
+                             timeout=args.timeout)
+    text_out = out.stdout + out.stderr
+    line = next((l for l in text_out.splitlines()
+                 if l.strip().startswith("RKV p0_16")), None)
+    if line is None:
+        print(f"{ERROR}: Lean gave no verdict for P0-16")
+        print(text_out.strip()[-700:])
+        return 1
+    tail = line.strip()[len("RKV p0_16 "):]
+
+    nstreams = len(set(sids.values()))
+    if tail == "ok":
+        print(f"{PASS}: {SPEC_TITLE['p0_16']}")
+        print(f"  {len(ops)} operations on {nstreams} stream(s), "
+              f"{w['nevents']} event(s): every conflicting pair is "
+              f"ordered.")
+        return 0
+
+    print(f"{FAIL}: {SPEC_TITLE['p0_16']}")
+    print(f"  counterexample: {tail}")
+    # Name the two operations the finding points at, so the report says
+    # which calls they were rather than only their indices.
+    m = re.search(r"writer=(\d+) reader=(\d+)", tail)
+    if m:
+        for role, idx in (("writer", int(m.group(1))),
+                          ("reader", int(m.group(2)))):
+            if idx < len(ops):
+                o = ops[idx]
+                print(f"  {role}: {o['entry']} on stream "
+                      f"{sids[o['stream']]}")
+    print("  Stream order, an event, the null stream and a host-side")
+    print("  synchronise all order work. None of them orders this pair.")
+    return 0
+
+
 def cmd_order(args: argparse.Namespace) -> int:
     """P0-14: every conflicting pair of graph nodes is ordered by an edge.
 
@@ -2378,6 +2513,14 @@ def main(argv: list[str] | None = None) -> int:
     ld.add_argument("--fuel", type=int, default=64)
     ld.add_argument("--timeout", type=int, default=600)
     ld.set_defaults(func=cmd_landing)
+
+    st = sub.add_parser("streams",
+                        help="P0-16: operations are ordered by streams "
+                             "and events")
+    st.add_argument("--trace", required=True, help="a capture trace")
+    st.add_argument("--fuel", type=int, default=64)
+    st.add_argument("--timeout", type=int, default=600)
+    st.set_defaults(func=cmd_streams)
 
     ec = sub.add_parser("expcnt",
                         help="P0-10: nothing is overwritten while an export "

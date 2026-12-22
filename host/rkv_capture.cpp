@@ -746,6 +746,70 @@ void recordEdgeCensus(const char *entry, const void *graph, size_t edges,
   g_inside.store(false);
 }
 
+// --- P0-16: stream and event ordering -------------------------------
+//
+// A graph is not the only thing that orders work. Two operations on one
+// stream run in order, an event recorded in one stream and waited on in
+// another orders them across streams, and the null stream synchronises
+// with every blocking stream.
+//
+// These records carry the stream, the event and the footprint. They do
+// not carry a kernel's footprint: a kernel node is marked unknown and
+// P0-16 refuses it, exactly as P0-14 does.
+
+// One operation on a stream, with what it touches when that is known.
+void recordStreamOp(const char *entry, const char *kind,
+                    const void *stream, const void *dst, const void *src,
+                    size_t bytes, bool known) {
+  uint64_t dbase = 0, dsize = 0, sbase = 0, ssize = 0;
+  const bool dok = dst && extentOf((uint64_t)(uintptr_t)dst, &dbase, &dsize);
+  const bool sok = src && extentOf((uint64_t)(uintptr_t)src, &sbase, &ssize);
+  FILE *f = out();
+  std::lock_guard<std::mutex> g(lock());
+  fprintf(f, "{\"record\":\"streamop\",\"entry\":");
+  emitJsonString(f, entry);
+  fprintf(f, ",\"kind\":");
+  emitJsonString(f, kind);
+  fprintf(f, ",\"stream\":%llu", (unsigned long long)(uintptr_t)stream);
+  fprintf(f, ",\"bytes\":%zu", bytes);
+  fprintf(f, ",\"known\":%s", known ? "true" : "false");
+  if (dok) fprintf(f, ",\"dst\":%llu,\"dstsize\":%llu",
+                   (unsigned long long)dbase, (unsigned long long)dsize);
+  if (sok) fprintf(f, ",\"src\":%llu,\"srcsize\":%llu",
+                   (unsigned long long)sbase, (unsigned long long)ssize);
+  fprintf(f, "}\n");
+  fflush(f);
+}
+
+// An event recorded in a stream, or waited on from one.
+void recordEventOp(const char *entry, const char *kind, const void *ev,
+                   const void *stream) {
+  FILE *f = out();
+  std::lock_guard<std::mutex> g(lock());
+  fprintf(f, "{\"record\":\"eventop\",\"entry\":");
+  emitJsonString(f, entry);
+  fprintf(f, ",\"kind\":");
+  emitJsonString(f, kind);
+  fprintf(f, ",\"event\":%llu", (unsigned long long)(uintptr_t)ev);
+  fprintf(f, ",\"stream\":%llu", (unsigned long long)(uintptr_t)stream);
+  fprintf(f, "}\n");
+  fflush(f);
+}
+
+// A stream's creation flags. A stream the capture never saw created is
+// read as blocking, because assuming it non-blocking would drop ordering
+// the runtime may have.
+void recordStreamFlags(const char *entry, const void *stream,
+                       unsigned flags) {
+  FILE *f = out();
+  std::lock_guard<std::mutex> g(lock());
+  fprintf(f, "{\"record\":\"streamflags\",\"entry\":");
+  emitJsonString(f, entry);
+  fprintf(f, ",\"stream\":%llu", (unsigned long long)(uintptr_t)stream);
+  fprintf(f, ",\"flags\":%u}\n", flags);
+  fflush(f);
+}
+
 void recordLink(const char *entry, const void *exec, const void *graph) {
   bool expected = false;
   if (g_closed.load() ||
@@ -1594,6 +1658,124 @@ hipError_t hipGraphLaunch(hipGraphExec_t graphExec, hipStream_t stream) {
   // node records tie to parameters.
   recordLink("hipGraphLaunch", (const void *)graphExec, nullptr);
   return fn(graphExec, stream);
+}
+
+// --- P0-16 interposers ----------------------------------------------
+
+typedef hipError_t (*MemcpyAsyncFn)(void *, const void *, size_t,
+                                    hipMemcpyKind, hipStream_t);
+typedef hipError_t (*MemsetAsyncFn)(void *, int, size_t, hipStream_t);
+typedef hipError_t (*EventRecordFn)(hipEvent_t, hipStream_t);
+typedef hipError_t (*StreamWaitEventFn)(hipStream_t, hipEvent_t, unsigned);
+typedef hipError_t (*StreamCreateFlagsFn)(hipStream_t *, unsigned);
+typedef hipError_t (*StreamSyncFn)(hipStream_t);
+typedef hipError_t (*DeviceSyncFn)(void);
+
+hipError_t hipMemcpyAsync(void *dst, const void *src, size_t bytes,
+                          hipMemcpyKind kind, hipStream_t stream) {
+  static MemcpyAsyncFn fn = real<MemcpyAsyncFn>("hipMemcpyAsync");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    recordStreamOp("hipMemcpyAsync", "copy", (const void *)stream,
+                   dst, src, bytes, true);
+    (void)kind;
+    g_inside.store(false);
+  }
+  return fn(dst, src, bytes, kind, stream);
+}
+
+hipError_t hipMemsetAsync(void *dst, int value, size_t bytes,
+                          hipStream_t stream) {
+  static MemsetAsyncFn fn = real<MemsetAsyncFn>("hipMemsetAsync");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    // A memset writes and reads nothing, so only `dst` is passed.
+    recordStreamOp("hipMemsetAsync", "memset", (const void *)stream,
+                   dst, nullptr, bytes, true);
+    (void)value;
+    g_inside.store(false);
+  }
+  return fn(dst, value, bytes, stream);
+}
+
+hipError_t hipEventRecord(hipEvent_t ev, hipStream_t stream) {
+  static EventRecordFn fn = real<EventRecordFn>("hipEventRecord");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    recordEventOp("hipEventRecord", "record", (const void *)ev,
+                  (const void *)stream);
+    g_inside.store(false);
+  }
+  return fn(ev, stream);
+}
+
+hipError_t hipStreamWaitEvent(hipStream_t stream, hipEvent_t ev,
+                              unsigned flags) {
+  static StreamWaitEventFn fn =
+      real<StreamWaitEventFn>("hipStreamWaitEvent");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    recordEventOp("hipStreamWaitEvent", "wait", (const void *)ev,
+                  (const void *)stream);
+    g_inside.store(false);
+  }
+  return fn(stream, ev, flags);
+}
+
+hipError_t hipStreamCreateWithFlags(hipStream_t *pStream, unsigned flags) {
+  static StreamCreateFlagsFn fn =
+      real<StreamCreateFlagsFn>("hipStreamCreateWithFlags");
+  if (!fn) return hipErrorNotSupported;
+  const hipError_t rc = fn(pStream, flags);
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    recordStreamFlags("hipStreamCreateWithFlags",
+                      (rc == hipSuccess && pStream)
+                          ? (const void *)*pStream
+                          : nullptr,
+                      flags);
+    g_inside.store(false);
+  }
+  return rc;
+}
+
+hipError_t hipStreamSynchronize(hipStream_t stream) {
+  static StreamSyncFn fn = real<StreamSyncFn>("hipStreamSynchronize");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    // A synchronise orders everything after it against everything before
+    // it on that stream. It touches no memory, so no footprint.
+    recordStreamOp("hipStreamSynchronize", "sync", (const void *)stream,
+                   nullptr, nullptr, 0, true);
+    g_inside.store(false);
+  }
+  return fn(stream);
+}
+
+hipError_t hipDeviceSynchronize(void) {
+  static DeviceSyncFn fn = real<DeviceSyncFn>("hipDeviceSynchronize");
+  if (!fn) return hipErrorNotSupported;
+  bool expected = false;
+  if (!g_closed.load() &&
+      g_inside.compare_exchange_strong(expected, true)) {
+    // A device synchronise orders against every stream, which the
+    // frontend reads as a barrier across the whole trace.
+    recordStreamOp("hipDeviceSynchronize", "devsync", nullptr,
+                   nullptr, nullptr, 0, true);
+    g_inside.store(false);
+  }
+  return fn();
 }
 
 }  // extern "C"

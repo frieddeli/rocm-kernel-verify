@@ -1289,6 +1289,61 @@ the queue and never clears it. Only a wait clears anything.
 **Example.** `examples/lds-landing`.
 
 
+## P0-16: operations are ordered by streams and events
+
+**Claim.** For every pair of operations in a trace where one writes a byte
+the other touches, a path of dependencies orders them.
+
+That is P0-14's claim word for word, and the decision procedure is
+P0-14's: `streamFaults` is `graphFaults` applied to a graph built here.
+What is new is the construction.
+
+**Why it exists.** P0-14 reads a graph's edges, and a graph is not the
+only thing that orders work. The README named the gap as a limit, and this
+spec closes it. Four mechanisms order work outside a graph:
+
+1. two operations on one stream run one after the other;
+2. an event recorded in one stream and waited on in another orders them;
+3. the null stream synchronises with every blocking stream;
+4. `hipStreamSynchronize` and `hipDeviceSynchronize` block the host, so
+   everything issued afterwards follows everything issued before.
+
+`lean/RKV/Spec/Stream.lean` proves the construction carries each one:
+`prev_on_stream_is_a_dep`, `wait_follows_record`,
+`null_waits_for_blocking` and -- for the host-side synchronises, which the
+frontend expresses as an event every later operation waits on --
+`wait_follows_record` again.
+
+**The null stream.** By default it waits for every blocking stream, and
+every blocking stream waits for it. That **adds** ordering. A model that
+ignored it would call two operations unordered when the runtime does order
+them: a false alarm, not a wrong pass, but still wrong.
+`null_waits_for_blocking` is the theorem that says this model does not
+ignore it.
+
+A stream the capture never saw created is read as **blocking**, which is
+the safe direction, because a blocking stream carries more ordering.
+`blocking_keeps_the_edge` states it.
+
+**The graph runs forward only.** `deps_are_earlier` proves every
+dependency points at an operation issued before it, so the graph cannot
+close a cycle and a path through it always means something.
+
+**Two findings cannot fire.** P0-14 reports `incomplete` when a graph's
+edge records do not add up to the runtime's census, and `edgesMoved` when
+an edge was removed. A stream trace has no separate census and nothing
+removes an edge, so both counts are one number by construction.
+`stream_graph_is_complete` says so, which means a finding here is always
+about a pair of operations.
+
+**What is refused.** A kernel launch. The trace carries its stream, so
+P0-16 knows what orders it, but not what it touches, and a pair cannot be
+judged without both footprints. A copy whose source or destination lies
+outside any allocation the capture saw is refused for the same reason.
+
+**Example.** `examples/stream-order`.
+
+
 ## P2-1: the writes to one element land in an order that does not matter
 
 Opt-in, and it changes no P0 verdict. Many kernels add floating-point values

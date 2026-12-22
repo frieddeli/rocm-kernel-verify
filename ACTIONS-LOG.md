@@ -193,6 +193,56 @@ All five now run, each with a CI step of its own. The fast suite went from
 answered, and so is every defect it cites.
 
 
+## 0.47.0 — closing a limit the README named
+
+Why: the README's "What is still not covered" section named three limits.
+One of them was a choice, not a limit, and it said so in its own words:
+P0-14 reads a graph, and a graph is not the only thing that orders work.
+
+Four mechanisms order work outside a graph. Stream order. An event
+recorded in one stream and waited on in another. The null stream, which
+synchronises with every blocking stream. And a host-side synchronise,
+which blocks the host so that everything issued afterwards follows
+everything issued before.
+
+The useful observation is that none of this needs a new claim. P0-14
+already decides whether a graph's nodes are ordered by its edges, and
+these four are edges. So P0-16's `streamFaults` is `graphFaults` applied
+to a graph built from a stream trace, and the seventeen theorems are about
+the construction rather than the decision.
+
+The null stream is the part worth being careful about. It *adds* ordering,
+so a model that ignored it would call two operations unordered when the
+runtime orders them. That is a false alarm rather than a wrong pass, but
+still wrong, so `null_waits_for_blocking` is a theorem. The same reasoning
+sets the default for a stream whose creation the capture never saw: read
+it as blocking, because blocking carries more ordering.
+
+Seven new entry points in the capture, twenty-seven to thirty-four. Built
+and run on a real gfx906 card under ROCm 7.14, one card, deleted after.
+Both traces are real: real stream handles, a real event handle, real
+device pointers.
+
+The faulty trace is worth reading. It ends with two `hipStreamSynchronize`
+calls, and they do not order the pair, because both come after both
+operations. A spec that counted any synchronise as ordering would pass it.
+
+Two small faults on the way. `Stream.lean` opened `RKV` when the types
+live in `RKV.Order`, and Lean read the unknown `Span` as an auto-bound
+universe variable, which produced a confusing error about universe level
+metavariables rather than an unknown identifier. And the generated module
+opened only `RKV.Stream`, so `orderBriefOf` was out of scope -- the
+verdict was already correct underneath.
+
+One limit of the three remains, and it is a real one: a kernel's
+footprint. The trace carries a launch's stream, so P0-16 knows what orders
+it, but not what it touches, and a pair cannot be judged without both
+footprints. The third, an address read from a loaded value, is refused
+here and upstream alike.
+
+1229 checks pass, 259 theorems.
+
+
 ## 0.1.0 — released 2026-12-18
 Expression slicing. Each global store became a closed address expression and a
 path predicate. Simple and fast, but it refused every store inside a loop.

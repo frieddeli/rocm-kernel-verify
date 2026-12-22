@@ -869,5 +869,14 @@ jobs:
           python3 rkv.py build
           python3 tests/run_tests.py --only test_a_direct_to_lds_load_has_landed
 
+      - name: Streams and events must order work outside a graph
+        # Both traces are from a real gfx906 run. The faulty one ends with
+        # two hipStreamSynchronize calls that do not order the pair,
+        # because both come after both operations: a spec that counted any
+        # synchronise as ordering would pass it.
+        run: |
+          python3 rkv.py build
+          python3 tests/run_tests.py --only test_streams_and_events_order_work
+
       - name: Hand-written theorems must add no axioms
         run: python3 rkv.py audit

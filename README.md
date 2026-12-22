@@ -355,7 +355,7 @@ python3 rkv.py capture --trace trace.jsonl --ir kernel.gfx906.ll \
     --names A,B,dst,M,N,K,ldd,kt_per,dst_z_stride --out case.json
 ```
 
-It hooks twenty-seven entry points. Three are launches: `hipLaunchKernel`,
+It hooks thirty-four entry points. Three are launches: `hipLaunchKernel`,
 `hipModuleLaunchKernel` and `hipExtModuleLaunchKernel`. The last two are
 what a framework calls when it loads a code object at run time, and the
 third takes its grid in work items rather than blocks, so the library
@@ -365,7 +365,13 @@ is where a graph's grid and arguments are actually set. Two record a graph's
 edges, which are the whole of the ordering between its nodes:
 `hipGraphAddDependencies`, without which an edge made after its nodes exist
 is invisible, and `hipGraphRemoveDependencies`, which makes P0-14 refuse
-the graph rather than trust a stale record. Three more launch
+the graph rather than trust a stale record. Seven order work outside a
+graph, which is what P0-16 reads: `hipMemcpyAsync` and `hipMemsetAsync`
+carry a footprint and a stream, `hipEventRecord` and `hipStreamWaitEvent`
+are the two halves of an event, `hipStreamCreateWithFlags` says whether a
+stream is blocking, and `hipStreamSynchronize` and `hipDeviceSynchronize`
+block the host so that everything issued afterwards follows everything
+issued before. Three more launch
 nothing and are hooked only for their handles: `hipGraphInstantiate`,
 `hipGraphInstantiateWithFlags` and `hipGraphLaunch`, which between them say
 which run used which parameters. The last four launch nothing either and
@@ -576,9 +582,9 @@ the right finding.
 
 ## Status and roadmap
 
-Version 0.46. Sixteen specs, nineteen worked examples, three wait-counter
-families, forty-seven targets measured, a host capture through twenty-seven
-entry points, and two hundred and forty-two theorems in the Lean kernel.
+Version 0.47. Seventeen specs, twenty worked examples, three wait-counter
+families, forty-seven targets measured, a host capture through thirty-four
+entry points, and two hundred and fifty-nine theorems in the Lean kernel.
 
 Every spec on the roadmap is built. A case file may ask about a declared
 set of launches or about a range of them. P0-6 decides a lane write
@@ -598,14 +604,13 @@ ordering between launches, and reading a location before anything wrote it
 An empty roadmap is not a claim that nothing is missing, because the
 roadmap is written here. These are the limits worth stating:
 
-- **A kernel node's footprint inside a graph.** P0-14 orders the nodes
-  whose footprint the capture can state: copies, memsets, and the nodes
-  that touch no memory. A kernel node is refused, because bounding what it
-  touches needs the kernel's own accesses, which the trace does not carry.
-  Joining P0-1's footprints to P0-14's ordering would close it.
-- **Ordering outside a graph.** Stream order and events order launches
-  too. P0-14 reads a graph, so two kernels ordered only by a stream are
-  not decided.
+- **A kernel's footprint in a trace.** P0-14 and P0-16 order the
+  operations whose footprint the capture can state: copies, memsets,
+  events, and the operations that touch no memory. A kernel is refused,
+  because bounding what it touches needs the kernel's own accesses, which
+  the trace does not carry. Joining P0-1's footprints to either spec's
+  ordering would close it, and it is the one limit of the pair that
+  remains.
 - **An address that comes from a loaded value.** This model holds no data,
   so an index read from a table is refused rather than guessed (E2). The
   parent refuses the same shape.

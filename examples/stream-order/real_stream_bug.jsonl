@@ -1,0 +1,6 @@
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":96917907709424,"flags":0}
+{"record":"streamflags","entry":"hipStreamCreateWithFlags","stream":96917907944560,"flags":0}
+{"record":"streamop","entry":"hipMemsetAsync","kind":"memset","stream":96917907709424,"bytes":1024,"known":true,"dst":126734309548032,"dstsize":1024}
+{"record":"streamop","entry":"hipMemcpyAsync","kind":"copy","stream":96917907944560,"bytes":1024,"known":true,"dst":126734309552128,"dstsize":1024,"src":126734309548032,"srcsize":1024}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":96917907709424,"bytes":0,"known":true}
+{"record":"streamop","entry":"hipStreamSynchronize","kind":"sync","stream":96917907944560,"bytes":0,"known":true}

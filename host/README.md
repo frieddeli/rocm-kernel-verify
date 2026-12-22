@@ -39,7 +39,7 @@ Then check it as usual:
 
     python3 rkv.py check --case case.json
 
-## Twenty-seven entry points
+## Thirty-four entry points
 
 | Entry point | Grid is in | Arguments | Read? |
 |---|---|---|---|
@@ -145,7 +145,7 @@ Every other launch is then passed through untouched. Run once without
 
 ## What it hooks, and what it does not
 
-It interposes twenty-seven entry points. Six carry kernel parameters:
+It interposes thirty-four entry points. Six carry kernel parameters:
 `hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`,
 `hipGraphAddKernelNode`, `hipGraphKernelNodeSetParams` and
 `hipGraphExecKernelNodeSetParams`. Three carry only handles, to tie a run
@@ -180,6 +180,25 @@ nodes and so the whole of spec P0-14:
 
 Every graph-add entry point also records the dependency array it was given,
 so a node's edges are recorded wherever they are declared.
+
+## Ordering outside a graph
+
+P0-16 reads these seven. A graph's edges are not the only thing that
+orders work, and none of what follows involves a graph at all.
+
+| Entry point | What it records |
+|---|---|
+| `hipMemcpyAsync` | The stream, and both footprints when the runtime will state them. A copy whose source or destination lies outside any allocation the capture saw is refused, not guessed. |
+| `hipMemsetAsync` | The stream and the destination footprint. A memset reads nothing, so its read span is empty. |
+| `hipEventRecord` | That this point in this stream records this event. |
+| `hipStreamWaitEvent` | That this point in this stream waits for that event. The pair is what orders two streams against each other. |
+| `hipStreamCreateWithFlags` | The flags, which say whether the stream takes part in the null stream's implicit synchronisation. A stream the capture never saw created is read as **blocking**, because that keeps ordering rather than dropping it. |
+| `hipStreamSynchronize` | That the host waited for one stream, so everything issued afterwards follows everything issued before it on that stream. |
+| `hipDeviceSynchronize` | The same across every stream. |
+
+A kernel launch is recorded with its stream, so P0-16 knows what orders
+it. It is still refused, because the trace does not carry what a kernel
+touches, and a pair cannot be judged without both footprints.
 
 ## The edge census
 

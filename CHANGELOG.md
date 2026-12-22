@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.47.0
+
+### Added: P0-16, operations are ordered by streams and events
+
+The README named this as a limit, in these words:
+
+> **Ordering outside a graph.** Stream order and events order launches
+> too. P0-14 reads a graph, so two kernels ordered only by a stream are
+> not decided.
+
+It is closed. Four mechanisms order work outside a graph: stream order, an
+event recorded in one stream and waited on in another, the null stream's
+implicit synchronisation, and a host-side synchronise. P0-16 builds the
+dependency graph P0-14 already decides, from those four instead of a
+graph's edges, so the claim and the decision procedure do not change.
+
+Seventeen theorems, about the construction rather than the decision.
+`null_waits_for_blocking` is the one a model is tempted to drop: the null
+stream waits for every blocking stream, which *adds* ordering, and a model
+that ignored it would call two operations unordered when the runtime does
+order them. `blocking_keeps_the_edge` states the other side: a stream the
+capture never saw created is read as blocking, because that keeps ordering
+rather than dropping it. `deps_are_earlier` proves the graph runs forward
+only, so a path through it always means something.
+
+Seven new entry points, twenty-seven to thirty-four: `hipMemcpyAsync`,
+`hipMemsetAsync`, `hipEventRecord`, `hipStreamWaitEvent`,
+`hipStreamCreateWithFlags`, `hipStreamSynchronize` and
+`hipDeviceSynchronize`.
+
+`examples/stream-order` holds two traces from a real gfx906 run under ROCm
+7.14, with real stream handles, a real event handle and real device
+pointers. The first exercises three of the four mechanisms, each on its
+own pair of buffers; it passes. The second drops everything between a
+memset on one stream and a copy on another; it fails, naming both calls
+and their streams.
+
+The two `hipStreamSynchronize` calls at the end of the faulty run do not
+help, and the spec is right not to count them: both come after both
+operations.
+
+### Changed
+
+- `README.md` no longer lists ordering outside a graph as a limit, and the
+  remaining footprint limit is stated for both specs rather than for P0-14
+  alone.
+
 ## 0.46.0
 
 ### Added: P0-15, a direct-to-LDS load has landed before its data is touched
